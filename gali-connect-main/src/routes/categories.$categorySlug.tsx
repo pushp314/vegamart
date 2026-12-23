@@ -275,7 +275,7 @@ function CategoryPage() {
 
       <div className="flex-1 flex overflow-hidden">
         {/* Left Sidebar */}
-        <aside className="w-[85px] lg:w-[100px] shrink-0 bg-white border-r overflow-y-auto no-scrollbar shadow-sm z-10">
+        <aside className="w-[85px] lg:w-[100px] shrink-0 bg-card border-r border-border overflow-y-auto no-scrollbar shadow-sm z-10">
           <div className="flex flex-col py-2">
             {isShowingSubcategories && (
               <Link
@@ -367,15 +367,18 @@ function CategoryPage() {
           </div>
 
           <div className="p-3 lg:p-4 space-y-3">
-            {viewMode === "products" && (
-              <div className="space-y-3 pb-1">
-                <BudgetFilter
-                  maxPrice={maxPrice}
-                  onChange={(next) => {
-                    setMaxPrice(next);
-                    setProductsPage(1);
-                  }}
-                />
+            <div className="space-y-3 pb-1">
+              <BudgetFilter
+                maxPrice={maxPrice}
+                onChange={(next) => {
+                  setMaxPrice(next);
+                  setProductsPage(1);
+                  if (next !== null && viewMode !== "products") {
+                    setViewMode("products");
+                  }
+                }}
+              />
+              {viewMode === "products" && (
                 <ActiveFilterSummary
                   categoryName={activeFilterCategoryLabel}
                   onClearCategory={
@@ -400,8 +403,8 @@ function CategoryPage() {
                   onClearAll={resetCategoryProductsFilters}
                   resultCount={products.length}
                 />
-              </div>
-            )}
+              )}
+            </div>
             {viewMode === "vendors" ? (
               loadingVendors ? (
                 <div className="mt-10 text-center text-sm text-muted-foreground">Loading vendors...</div>

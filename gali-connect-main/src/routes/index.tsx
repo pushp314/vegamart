@@ -35,11 +35,6 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { ProductCard } from "@/components/marketplace/product-card";
-import {
-  ActiveFilterSummary,
-  BudgetFilter,
-  VisualCategoryFilter,
-} from "@/components/marketplace/filters";
 import type { Product } from "@/types";
 import { PullToRefresh } from "@/components/system/pull-to-refresh";
 import { Button } from "@/components/ui/button";
@@ -1145,7 +1140,6 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
 }
 
 function Categories() {
-  const { activeAddress, selectedCity } = useLocation();
   const { data: res, isLoading } = useQuery({
     queryKey: ["publicCategories"],
     queryFn: async () => {
@@ -1160,211 +1154,91 @@ function Categories() {
   });
 
   const dbCats = res?.data || [];
-  const activeCats = useMemo(
-    () => dbCats.filter((c: any) => c.is_active !== false && !c.parent_id),
-    [dbCats],
-  );
-
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
-  const [maxPrice, setMaxPrice] = useState<number | null>(null);
-  const [page, setPage] = useState(1);
-
-  const hasFiltersActive = selectedCategoryId !== null || maxPrice !== null;
-
-  const selectedCategoryObj = useMemo(
-    () => (selectedCategoryId ? activeCats.find((c: any) => c.id === selectedCategoryId) || null : null),
-    [activeCats, selectedCategoryId],
-  );
-
-  const hasCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
-  const { data: filteredProductsRes, isLoading: loadingFiltered } = useQuery({
-    queryKey: [
-      "homeFilteredProducts",
-      selectedCategoryId || "all",
-      maxPrice ?? "any",
-      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity || "",
-      page,
-    ],
-    queryFn: () => {
-      const params = new URLSearchParams({
-        per_page: "16",
-        page: String(page),
-      });
-      if (hasCoords) {
-        params.set("lat", String(activeAddress!.latitude));
-        params.set("lng", String(activeAddress!.longitude));
-      } else if (selectedCity) {
-        params.set("city", selectedCity);
-      }
-      if (selectedCategoryId) params.set("vendor_category_id", selectedCategoryId);
-      if (maxPrice !== null) params.set("max_price", String(maxPrice));
-      return api.get<Product[]>(`/products?${params.toString()}`);
-    },
-    enabled: hasFiltersActive,
-    staleTime: 2 * 60 * 1000,
-  });
-
-  const filteredProducts = useMemo(() => {
-    const raw = Array.isArray(filteredProductsRes?.data) ? filteredProductsRes.data : [];
-    const seen = new Set<string>();
-    return raw.filter((p) => {
-      if (!p?.id || seen.has(p.id)) return false;
-      seen.add(p.id);
-      const d = checkProductDeliverability(p, activeAddress);
-      return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
-    });
-  }, [filteredProductsRes?.data, activeAddress]);
-
-  const totalPages = filteredProductsRes?.pagination?.total_pages ?? 1;
-
-  const clearFilters = () => {
-    setSelectedCategoryId(null);
-    setMaxPrice(null);
-    setPage(1);
-  };
-
-  const liveVendorCard = (
-    <Link
-      to="/street-vendors"
-      className="group shrink-0 snap-start w-[88px] sm:w-[98px] rounded-2xl border border-border bg-card p-2 flex flex-col items-center gap-2 shadow-xs hover:border-emerald-500/60 hover:shadow-sm transition-all text-center"
-    >
-      <div className="grid h-14 w-14 sm:h-16 sm:w-16 place-items-center rounded-xl bg-emerald-700 text-white shadow-xs">
-        <MapPin className="h-6 w-6 sm:h-7 sm:w-7" strokeWidth={1.75} />
-      </div>
-      <span className="text-[11px] sm:text-xs font-semibold text-foreground leading-tight line-clamp-2">
-        Live Vendor
-      </span>
-    </Link>
-  );
+  const activeCats = dbCats.filter((c: any) => c.is_active !== false && !c.parent_id);
+  const VISIBLE_COUNT = 6;
+  const [showAll, setShowAll] = useState(false);
+  const hasMore = activeCats.length > VISIBLE_COUNT;
+  const visibleCats = !showAll && hasMore ? activeCats.slice(0, VISIBLE_COUNT) : activeCats;
 
   return (
-    <section className="px-4 md:px-0 pt-6 md:pt-10 space-y-4">
-      <VisualCategoryFilter
-        title="Categories"
-        subtitle="Everything your gali offers"
-        seeAllLabel="See All"
-        seeAllTo="/categories/$categorySlug"
-        seeAllParams={{ categorySlug: "all" }}
-        items={activeCats}
-        selectedId={selectedCategoryId}
-        onSelect={(nextId) => {
-          setSelectedCategoryId(nextId);
-          setPage(1);
-        }}
-        allLabel="All"
-        leadingSlot={liveVendorCard}
-        isLoading={isLoading}
-      />
-
-      <BudgetFilter
-        maxPrice={maxPrice}
-        onChange={(next) => {
-          setMaxPrice(next);
-          setPage(1);
-        }}
-      />
-
-      {hasFiltersActive && (
-        <div className="space-y-4 pt-1">
-          <ActiveFilterSummary
-            categoryName={selectedCategoryObj?.name}
-            onClearCategory={
-              selectedCategoryId
-                ? () => {
-                    setSelectedCategoryId(null);
-                    setPage(1);
-                  }
-                : undefined
-            }
-            maxPrice={maxPrice}
-            onClearBudget={
-              maxPrice !== null
-                ? () => {
-                    setMaxPrice(null);
-                    setPage(1);
-                  }
-                : undefined
-            }
-            onClearAll={clearFilters}
-            resultCount={filteredProducts.length}
-          />
-
-          {loadingFiltered ? (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <div key={idx} className="rounded-2xl border bg-card p-3 animate-pulse">
-                  <div className="aspect-square rounded-xl bg-muted" />
-                  <div className="mt-3 h-3.5 w-3/4 rounded-full bg-muted" />
-                  <div className="mt-2 h-3 w-1/2 rounded-full bg-muted" />
-                </div>
-              ))}
-            </div>
-          ) : filteredProducts.length === 0 ? (
-            <div className="rounded-3xl border border-dashed bg-card/60 p-8 text-center space-y-2.5">
-              <p className="text-sm font-bold text-foreground">
-                No products match your selected category and budget
-              </p>
-              <p className="text-xs text-muted-foreground">
-                Try increasing your budget filter or switching to another category.
-              </p>
-              <button
-                type="button"
-                onClick={clearFilters}
-                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
-              >
-                Clear Filters
-              </button>
-            </div>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
-                {filteredProducts.map((p) => (
-                  <ProductCard key={p.id} product={p} />
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                {totalPages > 1 ? (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-bold disabled:opacity-40 hover:bg-muted"
-                    >
-                      Previous
-                    </button>
-                    <span className="text-xs font-bold text-muted-foreground">
-                      Page {page} of {totalPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={page >= totalPages}
-                      onClick={() => setPage((p) => p + 1)}
-                      className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-bold disabled:opacity-40 hover:bg-muted"
-                    >
-                      Next
-                    </button>
-                  </div>
-                ) : (
-                  <div />
-                )}
-
-                <Link
-                  to="/products"
-                  search={{
-                    category: selectedCategoryObj?.name,
-                    max_price: maxPrice ?? undefined,
-                  }}
-                  className="text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
-                >
-                  Open full catalog with these filters →
-                </Link>
-              </div>
-            </>
-          )}
+    <section className="px-4 md:px-0 pt-6 md:pt-10">
+      <div className="flex items-end justify-between">
+        <div>
+          <h2 className="font-display text-[22px] md:text-3xl font-bold tracking-tight">
+            Shop by category
+          </h2>
+          <p className="text-[13px] md:text-sm text-muted-foreground">Everything your gali offers</p>
         </div>
-      )}
+        <Link
+          to="/categories/$categorySlug"
+          params={{ categorySlug: "all" }}
+          className="text-sm md:text-base font-semibold text-primary"
+        >
+          All →
+        </Link>
+      </div>
+      <div className="mt-4 grid grid-cols-4 md:grid-cols-8 gap-4 md:gap-6 px-1">
+        <Link
+          to="/street-vendors"
+          className="flex flex-col items-center gap-1.5 md:gap-2 tap-highlight-none"
+        >
+          <div className="grid aspect-square w-full place-items-center rounded-2xl bg-emerald-700 text-white shadow-sm">
+            <MapPin className="h-7 w-7 md:h-8 md:w-8" strokeWidth={1.75} />
+          </div>
+          <span className="text-[11.5px] md:text-[13px] font-medium text-center leading-tight">
+            Live Vendor
+          </span>
+        </Link>
+        {isLoading && activeCats.length === 0 && (
+          <>
+            {[1, 2, 3, 4, 5, 6, 7].map((i) => (
+              <div key={i} className="flex flex-col items-center gap-1.5 md:gap-2 animate-pulse">
+                <div className="grid aspect-square w-full place-items-center rounded-2xl bg-muted" />
+                <div className="h-3 w-12 rounded bg-muted/60" />
+              </div>
+            ))}
+          </>
+        )}
+        {visibleCats.map((c: any) => (
+          <Link
+            key={c.id}
+            to="/categories/$categorySlug"
+            params={{ categorySlug: c.slug }}
+            className="flex flex-col items-center gap-1.5 md:gap-2 tap-highlight-none"
+          >
+            <div className="grid aspect-square w-full place-items-center rounded-2xl bg-muted text-muted-foreground overflow-hidden shadow-sm">
+              {c.image_url ? (
+                <img src={c.image_url} alt={c.name} className="w-full h-full object-cover" />
+              ) : c.icon ? (
+                <span className="text-3xl md:text-4xl">{c.icon}</span>
+              ) : (
+                <ShoppingBasket className="h-7 w-7 md:h-8 md:w-8" strokeWidth={1.75} />
+              )}
+            </div>
+            <span className="text-[11.5px] md:text-[13px] font-medium text-center leading-tight">
+              {c.name}
+            </span>
+          </Link>
+        ))}
+        {hasMore && (
+          <button
+            type="button"
+            onClick={() => setShowAll((v) => !v)}
+            className="flex flex-col items-center gap-1.5 md:gap-2 tap-highlight-none"
+          >
+            <div className="grid aspect-square w-full place-items-center rounded-2xl bg-emerald-50 text-primary shadow-sm">
+              {showAll ? (
+                <ChevronUp className="h-7 w-7 md:h-8 md:w-8" strokeWidth={2} />
+              ) : (
+                <Plus className="h-7 w-7 md:h-8 md:w-8" strokeWidth={2} />
+              )}
+            </div>
+            <span className="text-[11.5px] md:text-[13px] font-medium text-center leading-tight">
+              {showAll ? "Show less" : "Show more"}
+            </span>
+          </button>
+        )}
+      </div>
     </section>
   );
 }
