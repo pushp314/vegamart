@@ -10,7 +10,6 @@ import {
   CLOSE_UP_SHOP_ZOOM,
   DEFAULT_MAP_LAYER,
   MAP_LAYERS,
-  PASSIVE_EMBED_MAP_OPTIONS,
   type MapLayerType,
 } from "@/components/maps/map-layers";
 
@@ -237,12 +236,12 @@ export function StreetVendorMap() {
         center: [userLoc.lat, userLoc.lng],
         zoom: CLOSE_UP_SHOP_ZOOM,
         zoomControl: false,
-        dragging: PASSIVE_EMBED_MAP_OPTIONS.dragging,
-        scrollWheelZoom: PASSIVE_EMBED_MAP_OPTIONS.scrollWheelZoom,
-        touchZoom: PASSIVE_EMBED_MAP_OPTIONS.touchZoom,
-        doubleClickZoom: PASSIVE_EMBED_MAP_OPTIONS.doubleClickZoom,
-        boxZoom: PASSIVE_EMBED_MAP_OPTIONS.boxZoom,
-        keyboard: PASSIVE_EMBED_MAP_OPTIONS.keyboard,
+        dragging: true,
+        scrollWheelZoom: true,
+        touchZoom: true,
+        doubleClickZoom: true,
+        boxZoom: true,
+        keyboard: true,
       });
 
       L.control.zoom({ position: "bottomright" }).addTo(map);
@@ -661,7 +660,7 @@ export function StreetVendorMap() {
 
   // ── Render ────────────────────────────────────────────────────────
   return (
-    <div className="vegamart-passive-map relative h-full w-full bg-[#e5e3df] overflow-hidden">
+    <div className="relative h-full w-full bg-[#e5e3df] overflow-hidden">
       {!ready && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-900/90 text-white gap-3">
           <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
