@@ -64,56 +64,38 @@ export function buildVendorManifest(vendor: {
   const shortName = deriveShortStoreName(name);
   const description =
     vendor.description?.trim() ||
-    `Shop directly from ${name} on Vegamart.`;
+    `Shop directly from ${name}.`;
 
-  const icons: ManifestIconEntry[] = [];
-  if (vendor.logo_url) {
-    const inferredType = inferImageMimeType(vendor.logo_url);
-    icons.push(
-      {
-        src: `/store/${slug}/logo?size=192`,
-        sizes: "192x192",
-        ...(inferredType ? { type: inferredType } : {}),
-        purpose: "any",
-      },
-      {
-        src: `/store/${slug}/logo?size=512`,
-        sizes: "512x512",
-        ...(inferredType ? { type: inferredType } : {}),
-        purpose: "any",
-      },
-    );
-  } else {
-    icons.push(
-      {
-        src: "/icons/icon-192.png",
-        sizes: "192x192",
-        type: "image/png",
-        purpose: "any",
-      },
-      {
-        src: "/icons/icon-512.png",
-        sizes: "512x512",
-        type: "image/png",
-        purpose: "any",
-      },
-    );
-  }
-
-  icons.push(
+  // All icon entries point to the vendor-specific icon endpoint (which renders
+  // PNG 192x192 / 512x512 + maskable safe-zone variants from the vendor's
+  // approved logo, or a vendor-branded monogram icon when no logo is set —
+  // never VegaMart global branding).
+  const icons: ManifestIconEntry[] = [
     {
-      src: "/icons/maskable-192.png",
+      src: `/store/${slug}/logo?size=192`,
+      sizes: "192x192",
+      type: "image/png",
+      purpose: "any",
+    },
+    {
+      src: `/store/${slug}/logo?size=512`,
+      sizes: "512x512",
+      type: "image/png",
+      purpose: "any",
+    },
+    {
+      src: `/store/${slug}/logo?size=192&purpose=maskable`,
       sizes: "192x192",
       type: "image/png",
       purpose: "maskable",
     },
     {
-      src: "/icons/maskable-512.png",
+      src: `/store/${slug}/logo?size=512&purpose=maskable`,
       sizes: "512x512",
       type: "image/png",
       purpose: "maskable",
     },
-  );
+  ];
 
   return {
     id: storeScope,

@@ -477,6 +477,7 @@ model VendorProfile {
   vendor_category    Category?               @relation(fields: [category_id], references: [id], onDelete: SetNull)
   membership_plan    VendorMembershipPlan?   @relation(fields: [membership_plan_id], references: [id], onDelete: SetNull)
   custom_categories  VendorCustomCategory[]
+  social_links       VendorSocialLink[]
   products           Product[]
   orders             Order[]
   broadcasts         Broadcast[]
@@ -699,6 +700,24 @@ model VendorCustomCategory {
   @@unique([vendor_id, name])
   @@index([vendor_id])
   @@map("vendor_custom_categories")
+}
+
+model VendorSocialLink {
+  id         String   @id @default(uuid()) @db.Uuid
+  vendor_id  String   @db.Uuid
+  platform   String   @db.VarChar(40)
+  label      String?  @db.VarChar(120)
+  url        String   @db.VarChar(500)
+  is_active  Boolean  @default(true)
+  sort_order Int      @default(0)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  vendor VendorProfile @relation(fields: [vendor_id], references: [id], onDelete: Cascade)
+
+  @@index([vendor_id, sort_order])
+  @@index([vendor_id, is_active])
+  @@map("vendor_social_links")
 }
 
 model Product {

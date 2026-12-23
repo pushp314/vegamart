@@ -7,6 +7,13 @@ import {
   resolveCategoryInfo,
   vendorCategoryFilter,
 } from "../utils/category-filter";
+import {
+  boundingBox,
+  DEFAULT_DELIVERY_RADIUS_KM,
+  evaluateVendorCoverage,
+  hasValidCoordinates,
+  resolveVendorCoordinates,
+} from "../utils/geo";
 
 const baseSelect = {
   id: true,
@@ -340,6 +347,8 @@ export async function updateVendor(id: string, data: Prisma.VendorProfileUpdateI
 export interface VendorFilter {
   q?: string;
   city?: string;
+  lat?: number;
+  lng?: number;
   category?: string;
   category_id?: string;
   subcategory_id?: string;
@@ -361,7 +370,8 @@ async function buildVendorWhere(
     where.status = filter.status;
   }
 
-  if (filter.city) {
+  // Only apply city fallback filter when valid customer coordinates are absent
+  if (filter.city && !hasValidCoordinates(filter.lat, filter.lng)) {
     where.city = { contains: filter.city, mode: "insensitive" };
   }
   if (filter.category && normalizeCategoryToken(filter.category) !== "all") {
@@ -414,6 +424,65 @@ async function buildVendorWhere(
   return { where, empty: false };
 }
 
+export async function getMaxApprovedRadiusKm(): Promise<number> {
+  try {
+    const agg = await prisma.vendorProfile.aggregate({
+      where: { deleted_at: null, status: "APPROVED" },
+      _max: { delivery_radius_km: true },
+    });
+    const maxVal = Number(agg?._max?.delivery_radius_km);
+    return Number.isFinite(maxVal) && maxVal > 0 ? maxVal : DEFAULT_DELIVERY_RADIUS_KM;
+  } catch {
+    return DEFAULT_DELIVERY_RADIUS_KM;
+  }
+}
+
+export async function attachFreshRoamingLocations<T extends { id: string; roaming?: boolean | null; latitude: number | null; longitude: number | null }>(
+  rows: T[]
+): Promise<Array<T & { daily_locations?: any[]; distance_km?: number }>> {
+  const roamingIds = rows.filter((r) => r.roaming).map((r) => r.id);
+  if (roamingIds.length === 0) return rows;
+  try {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const dailyLocs = await prisma.vendorDailyLocation.findMany({
+      where: {
+        vendor_id: { in: roamingIds },
+        broadcast_date: today,
+        is_active: true,
+      },
+      orderBy: { updated_at: "desc" },
+      select: {
+        vendor_id: true,
+        latitude: true,
+        longitude: true,
+        broadcast_date: true,
+        is_active: true,
+        updated_at: true,
+      },
+    });
+    const byVendor = new Map<string, typeof dailyLocs>();
+    for (const loc of dailyLocs) {
+      const list = byVendor.get(loc.vendor_id) ?? [];
+      list.push(loc);
+      byVendor.set(loc.vendor_id, list);
+    }
+    return rows.map((row) => {
+      const locs = byVendor.get(row.id);
+      if (!locs || locs.length === 0) return row;
+      const resolved = resolveVendorCoordinates({ ...row, daily_locations: locs });
+      return {
+        ...row,
+        daily_locations: locs,
+        latitude: resolved.latitude ?? row.latitude,
+        longitude: resolved.longitude ?? row.longitude,
+      };
+    });
+  } catch {
+    return rows;
+  }
+}
+
 export async function listVendors(
   filter: VendorFilter,
   skip: number,
@@ -422,6 +491,78 @@ export async function listVendors(
   const { where, empty } = await buildVendorWhere(filter);
   if (empty) {
     return { rows: [], total: 0 };
+  }
+
+  if (hasValidCoordinates(filter.lat, filter.lng)) {
+    const custLat = Number(filter.lat);
+    const custLng = Number(filter.lng);
+    const maxRadius = Math.max(DEFAULT_DELIVERY_RADIUS_KM, await getMaxApprovedRadiusKm());
+    const bounds = boundingBox(custLat, custLng, maxRadius);
+    const bboxAnd: Prisma.VendorProfileWhereInput = {
+      OR: [
+        {
+          latitude: { not: null, gte: bounds.minLat, lte: bounds.maxLat },
+          longitude: { not: null, gte: bounds.minLng, lte: bounds.maxLng },
+        },
+        { roaming: true },
+      ],
+    };
+    const scopedWhere: Prisma.VendorProfileWhereInput = {
+      ...where,
+      AND: [
+        ...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
+        bboxAnd,
+      ],
+    };
+
+    const candidateRows = await prisma.vendorProfile.findMany({
+      where: scopedWhere,
+      select: baseSelect,
+      orderBy: [{ is_sponsored: "desc" }, { sponsored_priority: "desc" }, { is_open: "desc" }, { rating: "desc" }, { created_at: "desc" }],
+    });
+
+    const deduped = dedupeById(candidateRows as unknown as VendorRow[]);
+    const withRoaming = await attachFreshRoamingLocations(deduped);
+
+    const coveredWithDist = withRoaming
+      .map((vendor) => {
+        const coords = resolveVendorCoordinates(vendor);
+        if (!hasValidCoordinates(coords.latitude, coords.longitude)) {
+          return null;
+        }
+        const coverage = evaluateVendorCoverage({
+          customerLat: custLat,
+          customerLng: custLng,
+          customerCity: filter.city,
+          vendorLat: coords.latitude,
+          vendorLng: coords.longitude,
+          vendorCity: vendor.city,
+          deliveryRadiusKm: vendor.delivery_radius_km,
+        });
+        if (!coverage.isCovered) return null;
+        return {
+          vendor: {
+            ...vendor,
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            distance_km: coverage.roundedDistanceKm ?? undefined,
+          } as VendorRow & { distance_km?: number },
+          distanceKm: coverage.distanceKm ?? Infinity,
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+    coveredWithDist.sort((a, b) => {
+      const sDiff = Number(Boolean(b.vendor.is_sponsored)) - Number(Boolean(a.vendor.is_sponsored));
+      if (sDiff !== 0) return sDiff;
+      const oDiff = Number(Boolean(b.vendor.is_open)) - Number(Boolean(a.vendor.is_open));
+      if (oDiff !== 0) return oDiff;
+      return a.distanceKm - b.distanceKm;
+    });
+
+    const total = coveredWithDist.length;
+    const paged = coveredWithDist.slice(skip, skip + take).map((e) => e.vendor);
+    return { rows: paged, total };
   }
 
   const [rows, total] = await Promise.all([
@@ -514,8 +655,13 @@ export async function listWithinBoundingBox(
   const where: Prisma.VendorProfileWhereInput = {
     deleted_at: null,
     status: "APPROVED",
-    latitude: { not: null, gte: bounds.minLat, lte: bounds.maxLat },
-    longitude: { not: null, gte: bounds.minLng, lte: bounds.maxLng },
+    OR: [
+      {
+        latitude: { not: null, gte: bounds.minLat, lte: bounds.maxLat },
+        longitude: { not: null, gte: bounds.minLng, lte: bounds.maxLng },
+      },
+      { roaming: true },
+    ],
   };
   if (isOpenOnly) {
     where.is_open = true;
@@ -525,7 +671,7 @@ export async function listWithinBoundingBox(
     select: baseSelect,
     orderBy: [{ is_sponsored: "desc" }, { rating: "desc" }, { review_count: "desc" }],
   });
-  return rows as unknown as VendorRow[];
+  return attachFreshRoamingLocations(dedupeById(rows as unknown as VendorRow[]));
 }
 
 export async function countApproved(): Promise<number> {

@@ -1,7 +1,11 @@
 import { Prisma } from "@prisma/client";
 
 import prisma from "../database/prisma";
-import { haversineDistanceKm, boundingBox } from "../utils/geo";
+import {
+  boundingBox,
+  evaluateVendorCoverage,
+  isDailyLocationFresh,
+} from "../utils/geo";
 
 const baseSelect = {
   id: true,
@@ -138,8 +142,8 @@ export async function findNearby(
   opts: { category?: string; is_open?: boolean; page?: number; per_page?: number } = {},
 ): Promise<{ items: NearbyDailyLocationResult[]; total: number }> {
   const bounds = boundingBox(lat, lng, radiusKm);
-  const page = opts.page ?? 1;
-  const per_page = opts.per_page ?? 20;
+  const page = Math.max(1, opts.page ?? 1);
+  const per_page = Math.min(100, Math.max(1, opts.per_page ?? 20));
   const skip = (page - 1) * per_page;
 
   const where: Prisma.VendorDailyLocationWhereInput = {
@@ -156,53 +160,64 @@ export async function findNearby(
     },
   };
 
-  const [rows, total] = await Promise.all([
-    prisma.vendorDailyLocation.findMany({
-      where,
-      select: {
-        ...baseSelect,
-        vendor: {
-          select: {
-            business_name: true,
-            slug: true,
-            category: true,
-            logo_url: true,
-            rating: true,
-            review_count: true,
-            is_open: true,
-            is_verified: true,
-            roaming: true,
-          },
+  const rows = await prisma.vendorDailyLocation.findMany({
+    where,
+    select: {
+      ...baseSelect,
+      vendor: {
+        select: {
+          business_name: true,
+          slug: true,
+          category: true,
+          city: true,
+          delivery_radius_km: true,
+          logo_url: true,
+          rating: true,
+          review_count: true,
+          is_open: true,
+          is_verified: true,
+          roaming: true,
         },
       },
-      skip,
-      take: per_page,
-    }),
-    prisma.vendorDailyLocation.count({ where }),
-  ]);
+    },
+  });
 
-  const items: NearbyDailyLocationResult[] = rows
+  const filtered = rows
     .map((row) => {
-      const distance = haversineDistanceKm(lat, lng, row.latitude, row.longitude);
-      if (distance > radiusKm) return null;
+      if (!isDailyLocationFresh(row)) return null;
+      const coverage = evaluateVendorCoverage({
+        customerLat: lat,
+        customerLng: lng,
+        vendorLat: row.latitude,
+        vendorLng: row.longitude,
+        vendorCity: row.vendor.city,
+        deliveryRadiusKm: row.vendor.delivery_radius_km,
+      });
+      if (!coverage.isCovered || coverage.distanceKm === null) return null;
+      if (coverage.distanceKm > radiusKm + 1e-6) return null;
       const { vendor, ...location } = row;
       return {
-        ...location,
-        distance_km: Math.round(distance * 100) / 100,
-        business_name: vendor.business_name,
-        slug: vendor.slug,
-        category: vendor.category,
-        logo_url: vendor.logo_url,
-        rating: vendor.rating,
-        review_count: vendor.review_count,
-        is_open: vendor.is_open,
-        is_verified: vendor.is_verified,
-        roaming: vendor.roaming,
-      } as NearbyDailyLocationResult;
+        row: {
+          ...location,
+          distance_km: Math.round(coverage.distanceKm * 100) / 100,
+          business_name: vendor.business_name,
+          slug: vendor.slug,
+          category: vendor.category,
+          logo_url: vendor.logo_url,
+          rating: vendor.rating,
+          review_count: vendor.review_count,
+          is_open: vendor.is_open,
+          is_verified: vendor.is_verified,
+          roaming: vendor.roaming,
+        } as NearbyDailyLocationResult,
+        rawDist: coverage.distanceKm,
+      };
     })
-    .filter((item): item is NearbyDailyLocationResult => item !== null);
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
-  items.sort((a, b) => a.distance_km - b.distance_km);
+  filtered.sort((a, b) => a.rawDist - b.rawDist);
+  const total = filtered.length;
+  const items = filtered.slice(skip, skip + per_page).map((e) => e.row);
 
   return { items, total };
 }

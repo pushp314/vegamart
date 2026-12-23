@@ -10,6 +10,11 @@ export const vendorSlugParamsSchema = z.object({
   slug: z.string().min(1).max(180),
 }).strict();
 
+export const vendorIconQuerySchema = z.object({
+  size: z.enum(["192", "512"]).optional().default("512"),
+  purpose: z.enum(["any", "maskable"]).optional().default("any"),
+}).strict();
+
 export const createVendorSchema = z.object({
   business_name: z.string().trim().min(2, "Business name must be at least 2 characters.").max(160),
   description: z.string().max(5000).optional().nullable(),
@@ -183,6 +188,8 @@ export const listVendorsQuerySchema = z.object({
   per_page: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
   q: z.string().trim().max(160).optional(),
   city: z.string().trim().max(100).optional(),
+  lat: z.coerce.number().min(-90).max(90).optional(),
+  lng: z.coerce.number().min(-180).max(180).optional(),
   category: z.string().trim().max(120).optional(),
   category_id: z.string().uuid().optional(),
   subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional(),
@@ -200,6 +207,7 @@ export const nearbyVendorsQuerySchema = z.object({
   per_page: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
   category: z.string().trim().max(120).optional(),
   category_id: z.string().uuid("category_id must be a valid UUID.").optional(),
+  subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional(),
   is_open: z.enum(["true", "false"]).optional(),
 }).strict();
 

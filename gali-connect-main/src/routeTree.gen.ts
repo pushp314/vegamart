@@ -85,6 +85,7 @@ import { Route as VendorOrdersRouteImport } from './routes/vendor.orders'
 import { Route as VendorProductsRouteImport } from './routes/vendor.products'
 import { Route as VendorReviewsRouteImport } from './routes/vendor.reviews'
 import { Route as VendorSettingsRouteImport } from './routes/vendor.settings'
+import { Route as VendorSocialMediaRouteImport } from './routes/vendor.social-media'
 import { Route as VendorsIndexRouteImport } from './routes/vendors.index'
 import { Route as VendorsVendorIdRouteImport } from './routes/vendors.$vendorId'
 import { Route as OrdersOrderIdTrackRouteImport } from './routes/orders.$orderId.track'
@@ -481,6 +482,11 @@ const VendorSettingsRoute = VendorSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => VendorRoute,
 } as any)
+const VendorSocialMediaRoute = VendorSocialMediaRouteImport.update({
+  id: '/social-media',
+  path: '/social-media',
+  getParentRoute: () => VendorRoute,
+} as any)
 const VendorsIndexRoute = VendorsIndexRouteImport.update({
   id: '/vendors/',
   path: '/vendors/',
@@ -637,6 +643,7 @@ export interface FileRoutesByFullPath {
   '/vendor/products': typeof VendorProductsRoute
   '/vendor/reviews': typeof VendorReviewsRoute
   '/vendor/settings': typeof VendorSettingsRoute
+  '/vendor/social-media': typeof VendorSocialMediaRoute
   '/vendors/$vendorId': typeof VendorsVendorIdRoute
   '/admin/': typeof AdminIndexRoute
   '/vendor/': typeof VendorIndexRoute
@@ -726,6 +733,7 @@ export interface FileRoutesByTo {
   '/vendor/products': typeof VendorProductsRoute
   '/vendor/reviews': typeof VendorReviewsRoute
   '/vendor/settings': typeof VendorSettingsRoute
+  '/vendor/social-media': typeof VendorSocialMediaRoute
   '/vendors/$vendorId': typeof VendorsVendorIdRoute
   '/admin': typeof AdminIndexRoute
   '/vendor': typeof VendorIndexRoute
@@ -820,6 +828,7 @@ export interface FileRoutesById {
   '/vendor/products': typeof VendorProductsRoute
   '/vendor/reviews': typeof VendorReviewsRoute
   '/vendor/settings': typeof VendorSettingsRoute
+  '/vendor/social-media': typeof VendorSocialMediaRoute
   '/vendors/$vendorId': typeof VendorsVendorIdRoute
   '/admin/': typeof AdminIndexRoute
   '/vendor/': typeof VendorIndexRoute
@@ -915,6 +924,7 @@ export interface FileRouteTypes {
     | '/vendor/products'
     | '/vendor/reviews'
     | '/vendor/settings'
+    | '/vendor/social-media'
     | '/vendors/$vendorId'
     | '/admin/'
     | '/vendor/'
@@ -1004,6 +1014,7 @@ export interface FileRouteTypes {
     | '/vendor/products'
     | '/vendor/reviews'
     | '/vendor/settings'
+    | '/vendor/social-media'
     | '/vendors/$vendorId'
     | '/admin'
     | '/vendor'
@@ -1097,6 +1108,7 @@ export interface FileRouteTypes {
     | '/vendor/products'
     | '/vendor/reviews'
     | '/vendor/settings'
+    | '/vendor/social-media'
     | '/vendors/$vendorId'
     | '/admin/'
     | '/vendor/'
@@ -1690,6 +1702,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof VendorSettingsRouteImport
       parentRoute: typeof VendorRoute
     }
+    '/vendor/social-media': {
+      id: '/vendor/social-media'
+      path: '/social-media'
+      fullPath: '/vendor/social-media'
+      preLoaderRoute: typeof VendorSocialMediaRouteImport
+      parentRoute: typeof VendorRoute
+    }
     '/vendors/': {
       id: '/vendors/'
       path: '/vendors'
@@ -1922,6 +1941,7 @@ interface VendorRouteChildren {
   VendorProductsRoute: typeof VendorProductsRoute
   VendorReviewsRoute: typeof VendorReviewsRoute
   VendorSettingsRoute: typeof VendorSettingsRoute
+  VendorSocialMediaRoute: typeof VendorSocialMediaRoute
   VendorIndexRoute: typeof VendorIndexRoute
 }
 
@@ -1937,6 +1957,7 @@ const VendorRouteChildren: VendorRouteChildren = {
   VendorProductsRoute: VendorProductsRoute,
   VendorReviewsRoute: VendorReviewsRoute,
   VendorSettingsRoute: VendorSettingsRoute,
+  VendorSocialMediaRoute: VendorSocialMediaRoute,
   VendorIndexRoute: VendorIndexRoute,
 }
 

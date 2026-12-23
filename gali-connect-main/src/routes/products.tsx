@@ -1,14 +1,24 @@
-import { createFileRoute, useNavigate, useSearch, Outlet } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  useNavigate,
+  useSearch,
+  Outlet,
+  useRouterState,
+} from "@tanstack/react-router";
 import { useMemo, useState, useEffect, useCallback } from "react";
-import { Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useLocation } from "@/hooks/use-location";
-import { checkProductDeliverability } from "@/lib/deliverability";
+import { checkProductDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import type { Category, Product, ProductImage } from "@/types";
 import { ProductCard } from "@/components/marketplace/product-card";
-import { useRouterState } from "@tanstack/react-router";
+import {
+  ActiveFilterSummary,
+  BudgetFilter,
+  VisualCategoryFilter,
+} from "@/components/marketplace/filters";
 
 type ProductRow = {
   id: string;
@@ -29,44 +39,88 @@ type ProductRow = {
     business_name: string;
     logo_url?: string | null;
     is_sponsored?: boolean;
+    city?: string | null;
+    latitude?: number | null;
+    longitude?: number | null;
+    delivery_radius_km?: number | null;
     profile?: {
       logo_url?: string | null;
+      city?: string | null;
     };
   };
 };
 
+const PER_PAGE = 24;
+
 export const Route = createFileRoute("/products")({
   head: () => ({ meta: [{ title: "Products — Vegamart" }] }),
-  validateSearch: (search: Record<string, unknown>): { category?: string; q?: string } => ({
-    category: typeof search.category === "string" ? search.category : undefined,
-    q: typeof search.q === "string" ? search.q : undefined,
-  }),
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { category?: string; q?: string; max_price?: number; page?: number } => {
+    const rawMax = search.max_price !== undefined ? Number(search.max_price) : NaN;
+    const rawPage = search.page !== undefined ? Number(search.page) : NaN;
+    return {
+      category: typeof search.category === "string" ? search.category : undefined,
+      q: typeof search.q === "string" ? search.q : undefined,
+      max_price: Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : undefined,
+      page: Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : undefined,
+    };
+  },
   component: ProductsPage,
 });
 
 function ProductsPage() {
   const navigate = useNavigate();
-  const { category, q } = useSearch({ from: "/products" });
+  const {
+    category,
+    q,
+    max_price: maxPriceParam,
+    page: pageParam,
+  } = useSearch({ from: "/products" });
   const [input, setInput] = useState(q || "");
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { selectedCity, activeAddress } = useLocation();
+  const currentPage = pageParam ?? 1;
+  const maxPrice = maxPriceParam ?? null;
 
-  const setSearch = useCallback((updates: { category?: string; q?: string }) => {
-    navigate({
-      to: "/products",
-      search: (prev) => ({ ...prev, ...updates }),
-      replace: true,
-    });
-  }, [navigate]);
+  useEffect(() => {
+    setInput(q || "");
+  }, [q]);
 
-  const { data: catsRes } = useQuery({
+  const setSearch = useCallback(
+    (updates: { category?: string; q?: string; max_price?: number; page?: number }) => {
+      navigate({
+        to: "/products",
+        search: (prev) => ({
+          ...prev,
+          ...updates,
+        }),
+        replace: true,
+      });
+    },
+    [navigate],
+  );
+
+  useEffect(() => {
+    const trimmed = input.trim();
+    const timer = setTimeout(() => {
+      if ((q || "") !== trimmed) {
+        setSearch({ q: trimmed || undefined, page: undefined });
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [input, q, setSearch]);
+
+  const { data: catsRes, isLoading: catsLoading } = useQuery({
     queryKey: ["categories"],
     queryFn: () => api.get<Category[]>("/categories"),
+    staleTime: 5 * 60 * 1000,
   });
   const categories = useMemo(
     () => (catsRes?.data || []).filter((c) => c.is_active !== false),
     [catsRes?.data],
   );
+  const topLevelCategories = useMemo(() => categories.filter((c) => !c.parent_id), [categories]);
 
   const activeCategory = useMemo(() => {
     const normalizedCat = category?.trim().toLowerCase();
@@ -81,16 +135,34 @@ function ProductsPage() {
     );
   }, [categories, category]);
 
+  const hasCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
   const { data: productsRes, isLoading } = useQuery({
-    queryKey: ["products", activeCategory?.id || "all", q, selectedCity],
+    queryKey: [
+      "products",
+      "gallery",
+      activeCategory?.id || "all",
+      q || "",
+      maxPrice ?? "any",
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity || "",
+      currentPage,
+    ],
     queryFn: () => {
-      const params = new URLSearchParams({ per_page: "60" });
-      if (selectedCity) params.set("city", selectedCity);
+      const params = new URLSearchParams({
+        per_page: String(PER_PAGE),
+        page: String(currentPage),
+      });
+      if (hasCoords) {
+        params.set("lat", String(activeAddress!.latitude));
+        params.set("lng", String(activeAddress!.longitude));
+      } else if (selectedCity) {
+        params.set("city", selectedCity);
+      }
       if (activeCategory) params.set("vendor_category_id", activeCategory.id);
+      if (maxPrice !== null) params.set("max_price", String(maxPrice));
       if (q) params.set("q", q);
       return api.get<ProductRow[]>(`/products?${params.toString()}`);
     },
-    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
+    staleTime: 2 * 60 * 1000,
   });
 
   const products = useMemo(() => {
@@ -104,24 +176,24 @@ function ProductsPage() {
   }, [productsRes?.data]);
 
   const filtered = useMemo(() => {
-    const qn = q?.trim().toLowerCase();
-    let rows = products.filter((p) => {
+    const rows = products.filter((p) => {
       const d = checkProductDeliverability(p, activeAddress);
       return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
     });
-    if (qn) {
-      rows = rows.filter((p) => {
-        const vendorName = p.vendor?.business_name || "";
-        return p.name.toLowerCase().includes(qn) || vendorName.toLowerCase().includes(qn);
-      });
-    }
     return [...rows].sort(
       (a, b) => Number(b.vendor?.is_sponsored) - Number(a.vendor?.is_sponsored),
     );
-  }, [products, q, activeAddress]);
+  }, [products, activeAddress]);
 
-  // If we're on a child route (e.g., /products/$productId), render the outlet
-  // Check if pathname is exactly /products or has a child segment
+  const pagination = productsRes?.pagination;
+  const totalPages = pagination?.total_pages ?? 1;
+  const totalCount = pagination?.total ?? filtered.length;
+
+  const resetAllFilters = () => {
+    setInput("");
+    setSearch({ category: undefined, q: undefined, max_price: undefined, page: undefined });
+  };
+
   if (pathname !== "/products" && pathname.startsWith("/products/")) {
     return <Outlet />;
   }
@@ -130,24 +202,16 @@ function ProductsPage() {
     <div className="min-h-screen bg-background">
       <AppHeader
         title={activeCategory?.name || (q ? `Search: "${q}"` : "All products")}
-        subtitle={`${filtered.length} product${filtered.length === 1 ? "" : "s"}`}
+        subtitle={`${totalCount} product${totalCount === 1 ? "" : "s"}`}
       />
-      <main className="mx-auto max-w-6xl px-4 md:px-6 lg:px-8 pt-4 md:pt-8 pb-28 md:pb-16">
+      <main className="mx-auto max-w-6xl px-4 md:px-6 lg:px-8 pt-4 md:pt-8 pb-28 md:pb-16 space-y-5">
         {/* Search — filters by product or vendor */}
         <div className="flex items-center gap-3 rounded-full bg-card border h-12 px-4 shadow-sm">
           <Search className="h-4 w-4 text-muted-foreground" />
           <input
             value={input}
-            onChange={(e) => {
-              setInput(e.target.value);
-              // Immediate URL update for better UX
-              if (e.target.value.trim()) {
-                setSearch({ q: e.target.value.trim() });
-              } else {
-                setSearch({ q: undefined });
-              }
-            }}
-            placeholder="Search by product or vendor…"
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Search by product or keyword…"
             className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
           {input && (
@@ -155,7 +219,7 @@ function ProductsPage() {
               aria-label="Clear search"
               onClick={() => {
                 setInput("");
-                setSearch({ q: undefined });
+                setSearch({ q: undefined, page: undefined });
               }}
               className="grid h-7 w-7 place-items-center rounded-full hover:bg-muted"
             >
@@ -164,36 +228,42 @@ function ProductsPage() {
           )}
         </div>
 
-        {/* Category chips */}
-        <div className="mt-3 -mx-4 flex gap-2 overflow-x-auto no-scrollbar px-4 pb-1">
-          <button
-            onClick={() => setSearch({ category: undefined })}
-            className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-colors border ${
-              !activeCategory
-                ? "bg-primary text-primary-foreground border-primary"
-                : "bg-card text-foreground border-border hover:border-primary/40"
-            }`}
-          >
-            All
-          </button>
-          {categories.map((c) => (
-            <button
-              key={c.id}
-              onClick={() => setSearch({ category: c.name })}
-              className={`shrink-0 whitespace-nowrap rounded-full px-4 py-1.5 text-[12.5px] font-semibold transition-colors border ${
-                activeCategory?.id === c.id
-                  ? "bg-primary text-primary-foreground border-primary"
-                  : "bg-card text-foreground border-border hover:border-primary/40"
-              }`}
-            >
-              {c.name}
-            </button>
-          ))}
-        </div>
+        <VisualCategoryFilter
+          title="Categories"
+          items={topLevelCategories}
+          selectedId={activeCategory?.id ?? null}
+          onSelect={(_, item) =>
+            setSearch({ category: item ? item.name : undefined, page: undefined })
+          }
+          seeAllLabel="See All"
+          seeAllTo="/categories/$categorySlug"
+          seeAllParams={{ categorySlug: "all" }}
+          allLabel="All Products"
+          isLoading={catsLoading}
+        />
+
+        <BudgetFilter
+          maxPrice={maxPrice}
+          onChange={(next) => setSearch({ max_price: next ?? undefined, page: undefined })}
+        />
+
+        <ActiveFilterSummary
+          categoryName={activeCategory?.name}
+          onClearCategory={() => setSearch({ category: undefined, page: undefined })}
+          maxPrice={maxPrice}
+          onClearBudget={() => setSearch({ max_price: undefined, page: undefined })}
+          searchQuery={q}
+          onClearSearch={() => {
+            setInput("");
+            setSearch({ q: undefined, page: undefined });
+          }}
+          onClearAll={resetAllFilters}
+          resultCount={filtered.length}
+        />
 
         {/* Product grid */}
         {isLoading ? (
-          <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="rounded-2xl border bg-card p-3 shadow-soft animate-pulse">
                 <div className="aspect-square rounded-xl bg-muted" />
@@ -207,42 +277,53 @@ function ProductsPage() {
             ))}
           </div>
         ) : filtered.length === 0 ? (
-          <div className="mt-10 flex flex-col items-center justify-center rounded-3xl border border-dashed bg-card/50 p-12 text-center">
+          <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed bg-card/50 p-12 text-center">
             <div className="grid h-14 w-14 place-items-center rounded-full bg-muted text-muted-foreground">
               <X className="h-6 w-6" />
             </div>
-            <p className="mt-4 text-sm font-semibold">No products match your search</p>
+            <p className="mt-4 text-sm font-semibold">No products match your filters</p>
             <p className="mt-1 max-w-xs text-xs text-muted-foreground">
-              Try a different keyword or browse another category. Stores that are currently offline
-              are hidden from the gallery.
+              Try clearing your budget limit, keyword, or switching categories.
             </p>
             <button
-              onClick={() => {
-                setInput("");
-                setSearch({ q: undefined, category: undefined });
-              }}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-primary px-5 py-2.5 text-xs font-bold text-primary-foreground shadow-sm hover:bg-primary/90"
+              type="button"
+              onClick={resetAllFilters}
+              className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-500"
             >
-              <X className="h-3.5 w-3.5" /> Reset filters
+              <X className="h-3.5 w-3.5" /> Reset Filters
             </button>
           </div>
         ) : (
           <>
-            <div className="mt-5 flex items-center justify-between">
-              <p className="text-xs font-semibold text-muted-foreground">
-                Showing <span className="font-bold text-foreground">{filtered.length}</span> product
-                {filtered.length === 1 ? "" : "s"}
-              </p>
-              <div className="hidden sm:flex items-center gap-1.5 text-[10.5px] font-semibold text-muted-foreground">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> Fresh picks from open
-                vendors
-              </div>
-            </div>
-            <div className="mt-3 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
               {filtered.map((row) => (
                 <ProductCard key={row.id} product={row as Product} hideAddToCart={true} />
               ))}
             </div>
+
+            {totalPages > 1 && (
+              <div className="flex items-center justify-center gap-3 pt-4">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setSearch({ page: currentPage - 1 })}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-4 py-2 text-xs font-bold disabled:opacity-40 hover:bg-muted"
+                >
+                  <ChevronLeft className="h-4 w-4" /> Previous
+                </button>
+                <span className="text-xs font-bold text-muted-foreground">
+                  Page {currentPage} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setSearch({ page: currentPage + 1 })}
+                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-4 py-2 text-xs font-bold disabled:opacity-40 hover:bg-muted"
+                >
+                  Next <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
           </>
         )}
       </main>

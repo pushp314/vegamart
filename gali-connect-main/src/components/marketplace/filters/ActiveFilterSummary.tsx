@@ -1,0 +1,110 @@
+import { X } from "lucide-react";
+
+export interface ActiveFilterSummaryProps {
+  categoryName?: string | null;
+  onClearCategory?: () => void;
+  maxPrice?: number | null;
+  onClearBudget?: () => void;
+  searchQuery?: string | null;
+  onClearSearch?: () => void;
+  onClearAll?: () => void;
+  resultCount?: number;
+  itemLabel?: string;
+  className?: string;
+}
+
+export function ActiveFilterSummary({
+  categoryName,
+  onClearCategory,
+  maxPrice,
+  onClearBudget,
+  searchQuery,
+  onClearSearch,
+  onClearAll,
+  resultCount,
+  itemLabel = "products",
+  className = "",
+}: ActiveFilterSummaryProps) {
+  const trimmedQuery = searchQuery?.trim() || "";
+  const hasCategory = Boolean(categoryName);
+  const hasBudget = maxPrice !== null && maxPrice !== undefined;
+  const hasSearch = Boolean(trimmedQuery);
+  const hasAnyFilter = hasCategory || hasBudget || hasSearch;
+
+  if (!hasAnyFilter && resultCount === undefined) {
+    return null;
+  }
+
+  return (
+    <div
+      className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border/80 bg-muted/40 px-3.5 py-2.5 ${className}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        {resultCount !== undefined && (
+          <span className="text-xs font-semibold text-muted-foreground mr-1">
+            Showing <span className="font-bold text-foreground">{resultCount}</span>{" "}
+            {resultCount === 1 ? itemLabel.replace(/s$/, "") : itemLabel}
+          </span>
+        )}
+
+        {hasCategory && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
+            Category: {categoryName}
+            {onClearCategory && (
+              <button
+                type="button"
+                onClick={onClearCategory}
+                aria-label={`Remove category filter ${categoryName}`}
+                className="rounded-full p-0.5 hover:bg-emerald-600/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+
+        {hasBudget && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
+            Under ₹{maxPrice}
+            {onClearBudget && (
+              <button
+                type="button"
+                onClick={onClearBudget}
+                aria-label="Remove budget filter"
+                className="rounded-full p-0.5 hover:bg-emerald-600/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+
+        {hasSearch && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-background border border-border text-foreground px-2.5 py-1 text-[11px] font-bold">
+            &ldquo;{trimmedQuery}&rdquo;
+            {onClearSearch && (
+              <button
+                type="button"
+                onClick={onClearSearch}
+                aria-label="Clear search query"
+                className="rounded-full p-0.5 hover:bg-muted"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+      </div>
+
+      {hasAnyFilter && onClearAll && (
+        <button
+          type="button"
+          onClick={onClearAll}
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-[11px] font-bold text-foreground hover:bg-muted transition-colors shrink-0"
+        >
+          <X className="h-3 w-3" /> Clear All
+        </button>
+      )}
+    </div>
+  );
+}

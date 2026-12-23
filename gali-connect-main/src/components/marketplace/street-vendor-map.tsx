@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { api, WS_BASE_URL } from "@/lib/api";
 import { useLocation } from "@/hooks/use-location";
-import { checkVendorDeliverability, citiesMatch } from "@/lib/deliverability";
+import { checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { MapLayerToggle } from "@/components/maps/MapLayerToggle";
 import {
   CLOSE_UP_SHOP_ZOOM,
@@ -312,9 +312,18 @@ export function StreetVendorMap() {
   }, [userLoc]);
 
   // ── 5. Fetch live vendor data from API (city-scoped) ──────────────
+  const hasActiveCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
   const { data: realVendorsData, isError: vendorsError } = useQuery({
-    queryKey: ["live-vendors", selectedCity],
+    queryKey: [
+      "live-vendors",
+      hasActiveCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
+    ],
     queryFn: () => {
+      if (hasActiveCoords) {
+        return api.get<any[]>(
+          `/vendors?is_open=true&lat=${activeAddress!.latitude}&lng=${activeAddress!.longitude}&per_page=100`
+        );
+      }
       const cityParam = selectedCity ? `&city=${encodeURIComponent(selectedCity)}` : "";
       return api.get<any[]>(`/vendors?is_open=true${cityParam}`);
     },
@@ -324,7 +333,7 @@ export function StreetVendorMap() {
 
   useEffect(() => {
     hasFittedRef.current = false;
-  }, [selectedCity]);
+  }, [selectedCity, activeAddress?.latitude, activeAddress?.longitude]);
 
   useEffect(() => {
     if (vendorsError) {
@@ -341,8 +350,7 @@ export function StreetVendorMap() {
 
     const list: RoamingVendor[] = (rawList || [])
       .filter((v: any) => {
-        if (!v.latitude || !v.longitude) return false;
-        if (selectedCity && v.city && !citiesMatch(selectedCity, v.city)) return false;
+        if (!hasValidCoordinates(v.latitude, v.longitude)) return false;
         const d = checkVendorDeliverability(v, activeAddress);
         return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
       })
@@ -387,11 +395,8 @@ export function StreetVendorMap() {
           .get<any>(`/vendors/${vendorId}`)
           .then((res) => {
             const v = res?.data?.data ?? res?.data;
-            if (!v || !v.latitude || !v.longitude || v.is_open === false) {
+            if (!v || !hasValidCoordinates(v.latitude, v.longitude) || v.is_open === false) {
               fetchedVendorIdsRef.current.delete(vendorId);
-              return;
-            }
-            if (selectedCity && v.city && !citiesMatch(selectedCity, v.city)) {
               return;
             }
             const d = checkVendorDeliverability({ ...v, latitude: lat, longitude: lng }, activeAddress);

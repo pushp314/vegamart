@@ -19,6 +19,7 @@ import {
   Ticket,
   Crown,
   Send,
+  Share2,
   BookOpen,
   AlertTriangle,
 } from "lucide-react";
@@ -136,6 +137,7 @@ function VendorDashboard() {
     { id: "reviews", title: "Reviews", icon: Star, url: "/vendor/reviews" },
     { id: "analytics", title: "Analytics", icon: BarChart3, url: "/vendor/analytics" },
     { id: "coupons", title: "Coupons", icon: Ticket, url: "/vendor/coupons" },
+    { id: "social-media", title: "Social Media", icon: Share2, url: "/vendor/social-media" },
     { id: "settings", title: "Settings", icon: Settings, url: "/vendor/settings" },
     { id: "how-to-use", title: "How to Use", icon: BookOpen, url: "/vendor/how-to-use" },
   ];

@@ -70,16 +70,65 @@ describe("VEGAMART-008 Dynamic vendor-branded PWA manifests", () => {
     expect(manifestA!.start_url).toBe("/store/sharma-fresh-mart/");
     expect(manifestA!.scope).toBe("/store/sharma-fresh-mart/");
     expect(manifestA!.display).toBe("standalone");
-    expect(manifestA!.icons[0]).toEqual({
-      src: "/store/sharma-fresh-mart/logo?size=192",
-      sizes: "192x192",
-      type: "image/webp",
-      purpose: "any",
-    });
+    expect(manifestA!.icons).toEqual([
+      {
+        src: "/store/sharma-fresh-mart/logo?size=192",
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: "/store/sharma-fresh-mart/logo?size=512",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: "/store/sharma-fresh-mart/logo?size=192&purpose=maskable",
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "maskable",
+      },
+      {
+        src: "/store/sharma-fresh-mart/logo?size=512&purpose=maskable",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "maskable",
+      },
+    ]);
 
     expect(manifestB!.id).toBe("/store/sagar-chai-corner/");
     expect(manifestB!.id).not.toBe(manifestA!.id);
-    expect(manifestB!.icons[0]?.src).toBe("/icons/icon-192.png");
+    // Even without an uploaded logo, icons stay vendor-scoped (never VegaMart global icons)
+    expect(manifestB!.icons).toEqual([
+      {
+        src: "/store/sagar-chai-corner/logo?size=192",
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: "/store/sagar-chai-corner/logo?size=512",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "any",
+      },
+      {
+        src: "/store/sagar-chai-corner/logo?size=192&purpose=maskable",
+        sizes: "192x192",
+        type: "image/png",
+        purpose: "maskable",
+      },
+      {
+        src: "/store/sagar-chai-corner/logo?size=512&purpose=maskable",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "maskable",
+      },
+    ]);
+    for (const icon of [...manifestA!.icons, ...manifestB!.icons]) {
+      expect(icon.src).not.toContain("/icons/");
+    }
   });
 
   it("returns null for disabled or suspended vendors", () => {

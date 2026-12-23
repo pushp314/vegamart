@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, Marker, Popup, Circle, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import iconUrl from "leaflet/dist/images/marker-icon.png";
@@ -34,13 +34,17 @@ export default function VendorMap({
   lng,
   businessName,
   address,
+  deliveryRadiusKm,
 }: {
   lat: number;
   lng: number;
   businessName: string;
   address: string;
+  deliveryRadiusKm?: number | null;
 }) {
   const [currentLayer, setCurrentLayer] = useState<MapLayerType>(DEFAULT_MAP_LAYER);
+  const parsedRadiusKm = Number(deliveryRadiusKm);
+  const showRadiusCircle = Number.isFinite(parsedRadiusKm) && parsedRadiusKm > 0;
 
   return (
     <div className="vegamart-passive-map relative h-full w-full overflow-hidden">
@@ -64,10 +68,27 @@ export default function VendorMap({
           subdomains={MAP_LAYERS[currentLayer].subdomains}
           maxZoom={MAP_LAYERS[currentLayer].maxZoom}
         />
+        {showRadiusCircle && (
+          <Circle
+            center={[lat, lng]}
+            radius={parsedRadiusKm * 1000}
+            pathOptions={{
+              color: "#10b981",
+              fillColor: "#10b981",
+              fillOpacity: 0.12,
+              weight: 2,
+            }}
+          />
+        )}
         <Marker position={[lat, lng]}>
           <Popup>
             <div className="text-xs font-semibold">{businessName}</div>
             <div className="text-[11px] text-muted-foreground">{address}</div>
+            {showRadiusCircle && (
+              <div className="text-[10.5px] font-medium text-emerald-700 mt-0.5">
+                Delivery coverage: {parsedRadiusKm} km radius
+              </div>
+            )}
           </Popup>
         </Marker>
       </MapContainer>

@@ -35,6 +35,11 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { ProductCard } from "@/components/marketplace/product-card";
+import {
+  ActiveFilterSummary,
+  BudgetFilter,
+  VisualCategoryFilter,
+} from "@/components/marketplace/filters";
 import type { Product } from "@/types";
 import { PullToRefresh } from "@/components/system/pull-to-refresh";
 import { Button } from "@/components/ui/button";
@@ -47,7 +52,7 @@ import { useAuth } from "@/context/auth-context";
 import { useCart } from "@/context/cart-context";
 import { useWishlist } from "@/context/wishlist-context";
 import { useLocation } from "@/hooks/use-location";
-import { checkProductDeliverability, citiesMatch } from "@/lib/deliverability";
+import { checkProductDeliverability, checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
 import { CitySelectorModal } from "@/components/layout/CitySelectorModal";
 import { usePwaInstall } from "@/hooks/use-pwa-install";
@@ -805,11 +810,25 @@ function Hero() {
   );
 }
 
+function buildLocationQueryParams(addr?: { latitude?: number | string | null; longitude?: number | string | null; city?: string | null } | null): URLSearchParams {
+  const params = new URLSearchParams();
+  if (hasValidCoordinates(addr?.latitude, addr?.longitude)) {
+    params.set("lat", String(addr!.latitude));
+    params.set("lng", String(addr!.longitude));
+  } else if (addr?.city) {
+    params.set("city", addr.city);
+  }
+  return params;
+}
+
 function FeaturedProducts({ defaultAddress }: { defaultAddress?: any }) {
-  const city = defaultAddress?.city;
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: featuredResponse, isLoading } = useQuery({
-    queryKey: ["featured-products", city],
-    queryFn: () => getFeaturedProducts(city).then((r) => r.data),
+    queryKey: [
+      "featured-products",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
+    queryFn: () => getFeaturedProducts(defaultAddress).then((r) => r.data),
     staleTime: 5 * 60 * 1000,
   });
 
@@ -901,11 +920,19 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
     delivery_radius_km?: number | string | null;
   };
   type ShopProduct = Product & { vendor?: StoreVendor };
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["products", "shopwise", defaultAddress?.city],
+    queryKey: [
+      "products",
+      "shopwise",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: () => {
-      const cityParam = defaultAddress?.city ? `&city=${encodeURIComponent(defaultAddress.city)}` : "";
-      return api.get<ShopProduct[]>(`/products/homepage?per_page=100&products_per_vendor=10&vendor_is_open=true${cityParam}`);
+      const locParams = buildLocationQueryParams(defaultAddress);
+      const qs = locParams.toString();
+      return api.get<ShopProduct[]>(
+        `/products/homepage?per_page=100&products_per_vendor=10&vendor_is_open=true${qs ? `&${qs}` : ""}`
+      );
     },
     staleTime: 30 * 1000,
   });
@@ -931,23 +958,9 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
       // 1. FILTER OUT REJECTED / SUSPENDED SHOPS
       if (v.status === "rejected" || v.status === "suspended") continue;
 
-      // 2. FILTER OUT OUT-OF-RANGE SHOPS: only show vendors within customer delivery radius
-      if (defaultAddress?.latitude && defaultAddress?.longitude && v.latitude && v.longitude) {
-        const custLat = Number(defaultAddress.latitude);
-        const custLng = Number(defaultAddress.longitude);
-        const vLat = Number(v.latitude);
-        const vLng = Number(v.longitude);
-        if (custLat > 5 && custLng > 60 && vLat > 5 && vLng > 60) {
-          const distKm = getDistanceKm(custLat, custLng, vLat, vLng);
-          const maxRadius = Number(v.delivery_radius_km || 10);
-          if (distKm > maxRadius) continue;
-        }
-      }
-
-      // 3. FILTER BY CITY: ensure data from different cities is properly separated
-      if (defaultAddress?.city && (v as any).city) {
-        if (!citiesMatch(defaultAddress.city, (v as any).city)) continue;
-      }
+      // 2. GEOGRAPHICAL RADIUS / FALLBACK DELIVERABILITY FILTER
+      const cov = checkVendorDeliverability(v, defaultAddress);
+      if (cov.reason === "OUT_OF_RADIUS" || cov.reason === "DIFFERENT_CITY") continue;
 
       if (!map.has(vid)) {
         map.set(vid, { vendor: v, products: [] });
@@ -963,7 +976,7 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
         a.vendor?.business_name?.localeCompare(b.vendor?.business_name || "")
       );
     });
-  }, [res?.data, defaultAddress?.latitude, defaultAddress?.longitude, defaultAddress?.city]);
+  }, [res?.data, defaultAddress]);
 
   const totalShops = groups.length;
 
@@ -1132,6 +1145,7 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
 }
 
 function Categories() {
+  const { activeAddress, selectedCity } = useLocation();
   const { data: res, isLoading } = useQuery({
     queryKey: ["publicCategories"],
     queryFn: async () => {
@@ -1146,91 +1160,211 @@ function Categories() {
   });
 
   const dbCats = res?.data || [];
-  const activeCats = dbCats.filter((c: any) => c.is_active !== false && !c.parent_id);
-  const VISIBLE_COUNT = 6;
-  const [showAll, setShowAll] = useState(false);
-  const hasMore = activeCats.length > VISIBLE_COUNT;
-  const visibleCats = !showAll && hasMore ? activeCats.slice(0, VISIBLE_COUNT) : activeCats;
+  const activeCats = useMemo(
+    () => dbCats.filter((c: any) => c.is_active !== false && !c.parent_id),
+    [dbCats],
+  );
+
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
+  const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+
+  const hasFiltersActive = selectedCategoryId !== null || maxPrice !== null;
+
+  const selectedCategoryObj = useMemo(
+    () => (selectedCategoryId ? activeCats.find((c: any) => c.id === selectedCategoryId) || null : null),
+    [activeCats, selectedCategoryId],
+  );
+
+  const hasCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
+  const { data: filteredProductsRes, isLoading: loadingFiltered } = useQuery({
+    queryKey: [
+      "homeFilteredProducts",
+      selectedCategoryId || "all",
+      maxPrice ?? "any",
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity || "",
+      page,
+    ],
+    queryFn: () => {
+      const params = new URLSearchParams({
+        per_page: "16",
+        page: String(page),
+      });
+      if (hasCoords) {
+        params.set("lat", String(activeAddress!.latitude));
+        params.set("lng", String(activeAddress!.longitude));
+      } else if (selectedCity) {
+        params.set("city", selectedCity);
+      }
+      if (selectedCategoryId) params.set("vendor_category_id", selectedCategoryId);
+      if (maxPrice !== null) params.set("max_price", String(maxPrice));
+      return api.get<Product[]>(`/products?${params.toString()}`);
+    },
+    enabled: hasFiltersActive,
+    staleTime: 2 * 60 * 1000,
+  });
+
+  const filteredProducts = useMemo(() => {
+    const raw = Array.isArray(filteredProductsRes?.data) ? filteredProductsRes.data : [];
+    const seen = new Set<string>();
+    return raw.filter((p) => {
+      if (!p?.id || seen.has(p.id)) return false;
+      seen.add(p.id);
+      const d = checkProductDeliverability(p, activeAddress);
+      return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
+    });
+  }, [filteredProductsRes?.data, activeAddress]);
+
+  const totalPages = filteredProductsRes?.pagination?.total_pages ?? 1;
+
+  const clearFilters = () => {
+    setSelectedCategoryId(null);
+    setMaxPrice(null);
+    setPage(1);
+  };
+
+  const liveVendorCard = (
+    <Link
+      to="/street-vendors"
+      className="group shrink-0 snap-start w-[88px] sm:w-[98px] rounded-2xl border border-border bg-card p-2 flex flex-col items-center gap-2 shadow-xs hover:border-emerald-500/60 hover:shadow-sm transition-all text-center"
+    >
+      <div className="grid h-14 w-14 sm:h-16 sm:w-16 place-items-center rounded-xl bg-emerald-700 text-white shadow-xs">
+        <MapPin className="h-6 w-6 sm:h-7 sm:w-7" strokeWidth={1.75} />
+      </div>
+      <span className="text-[11px] sm:text-xs font-semibold text-foreground leading-tight line-clamp-2">
+        Live Vendor
+      </span>
+    </Link>
+  );
 
   return (
-    <section className="px-4 md:px-0 pt-6 md:pt-10">
-      <div className="flex items-end justify-between">
-        <div>
-          <h2 className="font-display text-[22px] md:text-3xl font-bold tracking-tight">
-            Shop by category
-          </h2>
-          <p className="text-[13px] md:text-sm text-muted-foreground">Everything your gali offers</p>
-        </div>
-        <Link
-          to="/categories/$categorySlug"
-          params={{ categorySlug: "all" }}
-          className="text-sm md:text-base font-semibold text-primary"
-        >
-          All →
-        </Link>
-      </div>
-      <div className="mt-4 grid grid-cols-4 md:grid-cols-8 gap-4 md:gap-6 px-1">
-        <Link
-          to="/street-vendors"
-          className="flex flex-col items-center gap-1.5 md:gap-2 tap-highlight-none"
-        >
-          <div className="grid aspect-square w-full place-items-center rounded-2xl bg-emerald-700 text-white shadow-sm">
-            <MapPin className="h-7 w-7 md:h-8 md:w-8" strokeWidth={1.75} />
-          </div>
-          <span className="text-[11.5px] md:text-[13px] font-medium text-center leading-tight">
-            Live Vendor
-          </span>
-        </Link>
-        {isLoading && activeCats.length === 0 && (
-          <>
-            {[1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <div key={i} className="flex flex-col items-center gap-1.5 md:gap-2 animate-pulse">
-                <div className="grid aspect-square w-full place-items-center rounded-2xl bg-muted" />
-                <div className="h-3 w-12 rounded bg-muted/60" />
+    <section className="px-4 md:px-0 pt-6 md:pt-10 space-y-4">
+      <VisualCategoryFilter
+        title="Categories"
+        subtitle="Everything your gali offers"
+        seeAllLabel="See All"
+        seeAllTo="/categories/$categorySlug"
+        seeAllParams={{ categorySlug: "all" }}
+        items={activeCats}
+        selectedId={selectedCategoryId}
+        onSelect={(nextId) => {
+          setSelectedCategoryId(nextId);
+          setPage(1);
+        }}
+        allLabel="All"
+        leadingSlot={liveVendorCard}
+        isLoading={isLoading}
+      />
+
+      <BudgetFilter
+        maxPrice={maxPrice}
+        onChange={(next) => {
+          setMaxPrice(next);
+          setPage(1);
+        }}
+      />
+
+      {hasFiltersActive && (
+        <div className="space-y-4 pt-1">
+          <ActiveFilterSummary
+            categoryName={selectedCategoryObj?.name}
+            onClearCategory={
+              selectedCategoryId
+                ? () => {
+                    setSelectedCategoryId(null);
+                    setPage(1);
+                  }
+                : undefined
+            }
+            maxPrice={maxPrice}
+            onClearBudget={
+              maxPrice !== null
+                ? () => {
+                    setMaxPrice(null);
+                    setPage(1);
+                  }
+                : undefined
+            }
+            onClearAll={clearFilters}
+            resultCount={filteredProducts.length}
+          />
+
+          {loadingFiltered ? (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div key={idx} className="rounded-2xl border bg-card p-3 animate-pulse">
+                  <div className="aspect-square rounded-xl bg-muted" />
+                  <div className="mt-3 h-3.5 w-3/4 rounded-full bg-muted" />
+                  <div className="mt-2 h-3 w-1/2 rounded-full bg-muted" />
+                </div>
+              ))}
+            </div>
+          ) : filteredProducts.length === 0 ? (
+            <div className="rounded-3xl border border-dashed bg-card/60 p-8 text-center space-y-2.5">
+              <p className="text-sm font-bold text-foreground">
+                No products match your selected category and budget
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Try increasing your budget filter or switching to another category.
+              </p>
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+              >
+                Clear Filters
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">
+                {filteredProducts.map((p) => (
+                  <ProductCard key={p.id} product={p} />
+                ))}
               </div>
-            ))}
-          </>
-        )}
-        {visibleCats.map((c: any) => (
-          <Link
-            key={c.id}
-            to="/categories/$categorySlug"
-            params={{ categorySlug: c.slug }}
-            className="flex flex-col items-center gap-1.5 md:gap-2 tap-highlight-none"
-          >
-            <div className="grid aspect-square w-full place-items-center rounded-2xl bg-muted text-muted-foreground overflow-hidden shadow-sm">
-              {c.image_url ? (
-                <img src={c.image_url} alt={c.name} className="w-full h-full object-cover" />
-              ) : c.icon ? (
-                <span className="text-3xl md:text-4xl">{c.icon}</span>
-              ) : (
-                <ShoppingBasket className="h-7 w-7 md:h-8 md:w-8" strokeWidth={1.75} />
-              )}
-            </div>
-            <span className="text-[11.5px] md:text-[13px] font-medium text-center leading-tight">
-              {c.name}
-            </span>
-          </Link>
-        ))}
-        {hasMore && (
-          <button
-            type="button"
-            onClick={() => setShowAll((v) => !v)}
-            className="flex flex-col items-center gap-1.5 md:gap-2 tap-highlight-none"
-          >
-            <div className="grid aspect-square w-full place-items-center rounded-2xl bg-emerald-50 text-primary shadow-sm">
-              {showAll ? (
-                <ChevronUp className="h-7 w-7 md:h-8 md:w-8" strokeWidth={2} />
-              ) : (
-                <Plus className="h-7 w-7 md:h-8 md:w-8" strokeWidth={2} />
-              )}
-            </div>
-            <span className="text-[11.5px] md:text-[13px] font-medium text-center leading-tight">
-              {showAll ? "Show less" : "Show more"}
-            </span>
-          </button>
-        )}
-      </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                {totalPages > 1 ? (
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-bold disabled:opacity-40 hover:bg-muted"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-xs font-bold text-muted-foreground">
+                      Page {page} of {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => p + 1)}
+                      className="rounded-full border border-border bg-card px-3.5 py-1.5 text-xs font-bold disabled:opacity-40 hover:bg-muted"
+                    >
+                      Next
+                    </button>
+                  </div>
+                ) : (
+                  <div />
+                )}
+
+                <Link
+                  to="/products"
+                  search={{
+                    category: selectedCategoryObj?.name,
+                    max_price: maxPrice ?? undefined,
+                  }}
+                  className="text-xs sm:text-sm font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  Open full catalog with these filters →
+                </Link>
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -1269,11 +1403,16 @@ function isRoamingVendor(v: any): boolean {
 }
 
 function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["vendors", "sponsored", defaultAddress?.city],
+    queryKey: [
+      "vendors",
+      "sponsored",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: () => {
-      const cityParam = defaultAddress?.city ? `?city=${encodeURIComponent(defaultAddress.city)}` : "";
-      return api.get<any[]>(`/vendors${cityParam}`);
+      const qs = buildLocationQueryParams(defaultAddress).toString();
+      return api.get<any[]>(`/vendors${qs ? `?${qs}` : ""}`);
     },
   });
 
@@ -1293,22 +1432,9 @@ function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
     if (v.is_sponsored !== true) return false;
     // 1. FILTER OUT CLOSED SHOPS: only show opened stores
     if (v.is_open === false || v.status === "rejected" || v.status === "suspended") return false;
-    // 2. FILTER OUT OUT-OF-RANGE SHOPS: only show vendors within customer delivery radius
-    if (defaultAddress?.latitude && defaultAddress?.longitude && v.latitude && v.longitude) {
-      const custLat = Number(defaultAddress.latitude);
-      const custLng = Number(defaultAddress.longitude);
-      const vLat = Number(v.latitude);
-      const vLng = Number(v.longitude);
-      if (custLat > 5 && custLng > 60 && vLat > 5 && vLng > 60) {
-        const distKm = getDistanceKm(custLat, custLng, vLat, vLng);
-        const maxRadius = Number(v.delivery_radius_km || 10);
-        if (distKm > maxRadius) return false;
-      }
-    }
-    // 3. FILTER BY CITY
-    if (defaultAddress?.city && v.city) {
-      if (!citiesMatch(defaultAddress.city, v.city)) return false;
-    }
+    // 2. GEOGRAPHICAL RADIUS / FALLBACK COVERAGE FILTER
+    const cov = checkVendorDeliverability(v, defaultAddress);
+    if (cov.reason === "OUT_OF_RADIUS" || cov.reason === "DIFFERENT_CITY") return false;
     seenSponsoredIds.add(v.id);
     return true;
   });
@@ -1383,27 +1509,21 @@ function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
 }
 
 function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["vendors", "live", defaultAddress?.latitude, defaultAddress?.longitude, defaultAddress?.city],
+    queryKey: [
+      "vendors",
+      "live",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: async () => {
-      const cityParam = defaultAddress?.city ? `&city=${encodeURIComponent(defaultAddress.city)}` : "";
-      if (defaultAddress?.latitude && defaultAddress?.longitude) {
-        const nearbyRes = await api.get<any[]>(
-          `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&radius=25${cityParam}`
+      if (hasCoords) {
+        return api.get<any[]>(
+          `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&per_page=50`
         );
-        const rawData: any = nearbyRes?.data;
-        const items = Array.isArray(rawData)
-          ? rawData
-          : Array.isArray(rawData?.data)
-            ? rawData.data
-            : Array.isArray(rawData?.vendors)
-              ? rawData.vendors
-              : [];
-        if (items.length > 0) {
-          return nearbyRes;
-        }
       }
-      return api.get<any[]>(`/vendors?${cityParam.replace('&', '')}`);
+      const qs = buildLocationQueryParams(defaultAddress).toString();
+      return api.get<any[]>(`/vendors${qs ? `?${qs}` : ""}`);
     },
   });
 
@@ -1424,6 +1544,8 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
           ...item.vendor,
           distance_km: item.distance_km ?? item.distance,
           eta_min: item.eta_min ?? item.eta,
+          latitude: item.latitude ?? item.vendor.latitude,
+          longitude: item.longitude ?? item.vendor.longitude,
         }
       : item,
   );
@@ -1438,20 +1560,8 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
       v.status !== "rejected" &&
       v.status !== "suspended";
     if (!isVendorOpen) return false;
-    if (defaultAddress?.latitude && defaultAddress?.longitude && v.latitude && v.longitude) {
-      const custLat = Number(defaultAddress.latitude);
-      const custLng = Number(defaultAddress.longitude);
-      const vLat = Number(v.latitude);
-      const vLng = Number(v.longitude);
-      if (custLat > 5 && custLng > 60 && vLat > 5 && vLng > 60) {
-        const distKm = getDistanceKm(custLat, custLng, vLat, vLng);
-        const maxRadius = Number(v.delivery_radius_km || 10);
-        if (distKm > maxRadius) return false;
-      }
-    }
-    if (defaultAddress?.city && v.city) {
-      if (!citiesMatch(defaultAddress.city, v.city)) return false;
-    }
+    const cov = checkVendorDeliverability(v, defaultAddress);
+    if (cov.reason === "OUT_OF_RADIUS" || cov.reason === "DIFFERENT_CITY") return false;
     seenRoamingIds.add(v.id);
     return true;
   });
@@ -1614,27 +1724,21 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
 }
 
 function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["vendors", "shops", defaultAddress?.latitude, defaultAddress?.longitude, defaultAddress?.city],
+    queryKey: [
+      "vendors",
+      "shops",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: async () => {
-      const cityParam = defaultAddress?.city ? `&city=${encodeURIComponent(defaultAddress.city)}` : "";
-      if (defaultAddress?.latitude && defaultAddress?.longitude) {
-        const nearbyRes = await api.get<any[]>(
-          `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&radius=25${cityParam}`
+      if (hasCoords) {
+        return api.get<any[]>(
+          `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&per_page=100`
         );
-        const rawData: any = nearbyRes?.data;
-        const items = Array.isArray(rawData)
-          ? rawData
-          : Array.isArray(rawData?.data)
-            ? rawData.data
-            : Array.isArray(rawData?.vendors)
-              ? rawData.vendors
-              : [];
-        if (items.length > 0) {
-          return nearbyRes;
-        }
       }
-      return api.get<any[]>(`/vendors?${cityParam.replace('&', '')}`);
+      const qs = buildLocationQueryParams(defaultAddress).toString();
+      return api.get<any[]>(`/vendors${qs ? `?${qs}` : ""}`);
     },
   });
 
@@ -1655,6 +1759,8 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
           ...item.vendor,
           distance_km: item.distance_km ?? item.distance,
           eta_min: item.eta_min ?? item.eta,
+          latitude: item.latitude ?? item.vendor.latitude,
+          longitude: item.longitude ?? item.vendor.longitude,
         }
       : item,
   );
@@ -1664,22 +1770,8 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
     if (!v?.id || seenShopIds.has(v.id)) return false;
     if (isRoamingVendor(v)) return false;
     if (v.status === "rejected" || v.status === "suspended") return false;
-    // 2. FILTER OUT OUT-OF-RANGE SHOPS: only show vendors within customer delivery radius
-    if (defaultAddress?.latitude && defaultAddress?.longitude && v.latitude && v.longitude) {
-      const custLat = Number(defaultAddress.latitude);
-      const custLng = Number(defaultAddress.longitude);
-      const vLat = Number(v.latitude);
-      const vLng = Number(v.longitude);
-      if (custLat > 5 && custLng > 60 && vLat > 5 && vLng > 60) {
-        const distKm = getDistanceKm(custLat, custLng, vLat, vLng);
-        const maxRadius = Number(v.delivery_radius_km || 10);
-        if (distKm > maxRadius) return false;
-      }
-    }
-    // 3. FILTER BY CITY
-    if (defaultAddress?.city && v.city) {
-      if (!citiesMatch(defaultAddress.city, v.city)) return false;
-    }
+    const cov = checkVendorDeliverability(v, defaultAddress);
+    if (cov.reason === "OUT_OF_RADIUS" || cov.reason === "DIFFERENT_CITY") return false;
     seenShopIds.add(v.id);
     return true;
   });
@@ -1869,13 +1961,15 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
 function RecentlyViewed({ defaultAddress }: { defaultAddress?: any }) {
   const { user } = useAuth();
   const { addToCart } = useCart();
-  const city = defaultAddress?.city;
-
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["recently_viewed", city],
+    queryKey: [
+      "recently_viewed",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: () => {
-      const cityParam = city ? `?city=${encodeURIComponent(city)}` : "";
-      return api.get<any[]>(`/users/me/recently-viewed${cityParam}`);
+      const qs = buildLocationQueryParams(defaultAddress).toString();
+      return api.get<any[]>(`/users/me/recently-viewed${qs ? `?${qs}` : ""}`);
     },
     enabled: !!user,
   });
@@ -1969,12 +2063,16 @@ function RecentlyViewed({ defaultAddress }: { defaultAddress?: any }) {
 function Trending({ defaultAddress }: { defaultAddress?: any }) {
   const { addToCart } = useCart();
   const { isWishlisted, toggleWishlist } = useWishlist();
-  const city = defaultAddress?.city;
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["products", "trending", city],
+    queryKey: [
+      "products",
+      "trending",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: () => {
-      const cityParam = city ? `?city=${encodeURIComponent(city)}` : "";
-      return api.get<any[]>(`/products/trending${cityParam}`);
+      const qs = buildLocationQueryParams(defaultAddress).toString();
+      return api.get<any[]>(`/products/trending${qs ? `?${qs}` : ""}`);
     },
   });
   const rawList = res?.data || [];
@@ -2309,13 +2407,15 @@ function BrandFooter() {
 function Recommended({ defaultAddress }: { defaultAddress?: any }) {
   const { user } = useAuth();
   const { addToCart } = useCart();
-  const city = defaultAddress?.city;
-
+  const hasCoords = hasValidCoordinates(defaultAddress?.latitude, defaultAddress?.longitude);
   const { data: res, isLoading } = useQuery({
-    queryKey: ["recommended_products", city],
+    queryKey: [
+      "recommended_products",
+      hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
+    ],
     queryFn: () => {
-      const cityParam = city ? `?city=${encodeURIComponent(city)}` : "";
-      return api.get<any[]>(`/users/me/recommended${cityParam}`);
+      const qs = buildLocationQueryParams(defaultAddress).toString();
+      return api.get<any[]>(`/users/me/recommended${qs ? `?${qs}` : ""}`);
     },
     enabled: !!user,
   });

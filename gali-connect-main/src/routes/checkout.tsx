@@ -36,7 +36,7 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
 import { useOptionalStorefront } from "@/context/storefront-context";
 import { useLocation } from "@/hooks/use-location";
-import { checkProductDeliverability, citiesMatch } from "@/lib/deliverability";
+import { checkProductDeliverability, citiesMatch, computeExactDistanceKm, hasValidCoordinates } from "@/lib/deliverability";
 import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
 import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 
@@ -420,32 +420,15 @@ export function CheckoutContent() {
   useEffect(() => {
     if (addresses.length > 0 && !selectedAddressId) {
       const fromNav = navSelectedAddressId && addresses.find((a: any) => a.id === navSelectedAddressId);
-      const matchingCity = selectedCity
-        ? addresses.find((a: any) => a.city && citiesMatch(a.city, selectedCity))
-        : null;
       const def = addresses.find((a: any) => a.is_default);
-      const chosen = fromNav || matchingCity || def || addresses[0];
+      const chosen = fromNav || def || addresses[0];
       setSelectedAddressId(chosen?.id ?? "");
     }
-  }, [addresses, selectedAddressId, navSelectedAddressId, selectedCity]);
-
-  function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-    const R = 6371;
-    const dLat = ((lat2 - lat1) * Math.PI) / 180;
-    const dLon = ((lon2 - lon1) * Math.PI) / 180;
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return Math.round(R * c * 10) / 10;
-  }
+  }, [addresses, selectedAddressId, navSelectedAddressId]);
 
   const selectedAddress = addresses.find((a: any) => a.id === selectedAddressId) || addresses[0];
 
-  // Geofence & Delivery Radius calculation
+  // Geofence & Delivery Radius calculation (coordinate-authoritative when coordinates exist)
   const vendorLat = vendorData?.latitude || vendorGroup?.latitude;
   const vendorLng = vendorData?.longitude || vendorGroup?.longitude;
   const vendorDeliveryRadius = Number(vendorData?.delivery_radius_km || 10);
@@ -453,20 +436,27 @@ export function CheckoutContent() {
   const addressLat = selectedAddress?.latitude ? Number(selectedAddress.latitude) : null;
   const addressLng = selectedAddress?.longitude ? Number(selectedAddress.longitude) : null;
 
+  const hasCustomerCoords = hasValidCoordinates(addressLat, addressLng);
+  const hasVendorCoords = hasValidCoordinates(vendorLat, vendorLng);
+
+  let exactDeliveryDistanceKm: number | null = null;
   let deliveryDistanceKm: number | null = null;
-  if (vendorLat && vendorLng && addressLat && addressLng) {
-    deliveryDistanceKm = calculateDistanceKm(
-      addressLat,
-      addressLng,
+  if (hasCustomerCoords && hasVendorCoords) {
+    exactDeliveryDistanceKm = computeExactDistanceKm(
+      Number(addressLat),
+      Number(addressLng),
       Number(vendorLat),
       Number(vendorLng),
     );
+    deliveryDistanceKm = Math.round(exactDeliveryDistanceKm * 10) / 10;
   }
 
   const isSelfPickup = selectedOptionObj?.id === "self_pickup";
   const vendorCityName = vendorData?.city || vendorGroup?.vendor_city || "local area";
+  // City mismatch only triggers as fallback when coordinates are missing on customer or vendor side
   const isCityMismatch =
     !isSelfPickup &&
+    (!hasCustomerCoords || !hasVendorCoords) &&
     Boolean(selectedAddress?.city) &&
     Boolean(vendorData?.city) &&
     !citiesMatch(vendorData.city, selectedAddress.city);
@@ -485,7 +475,7 @@ export function CheckoutContent() {
 
   const isOutOfDeliveryRadius =
     !isSelfPickup &&
-    ((deliveryDistanceKm !== null && deliveryDistanceKm > vendorDeliveryRadius) ||
+    ((exactDeliveryDistanceKm !== null && exactDeliveryDistanceKm > vendorDeliveryRadius + 1e-6) ||
       Boolean(isCityMismatch) ||
       undeliverableItems.length > 0);
 
@@ -698,11 +688,9 @@ export function CheckoutContent() {
       return;
     }
     const isDeliveryOrder = !isSelfPickup;
-    const hasAddressCoordinates = Boolean(
-      selectedAddress.latitude &&
-      selectedAddress.longitude &&
-      Number(selectedAddress.latitude) > 5 &&
-      Number(selectedAddress.longitude) > 60
+    const hasAddressCoordinates = hasValidCoordinates(
+      selectedAddress.latitude,
+      selectedAddress.longitude,
     );
     if (isDeliveryOrder && !hasAddressCoordinates) {
       toast.error("Exact GPS pin is compulsory for delivery! Please pin your location so the rider can navigate to your door.");
@@ -712,13 +700,13 @@ export function CheckoutContent() {
     }
     if (isCityMismatch) {
       toast.error(
-        `${vendorName} is located in ${vendorCityName} and does not deliver to ${selectedAddress.city}. Please choose an address in ${vendorCityName} or select Self Pickup.`,
+        `${vendorName} is located in ${vendorCityName} and coordinates are unavailable for ${selectedAddress.city}. Please choose an address with coordinates or select Self Pickup.`,
       );
       return;
     }
     if (isOutOfDeliveryRadius) {
       toast.error(
-        `Selected address (${deliveryDistanceKm} km away) is outside ${vendorName}'s delivery limit of ${vendorDeliveryRadius} km (${vendorCityName}). Please select a closer address or choose Self Pickup.`,
+        `Selected address (${deliveryDistanceKm} km away) is outside ${vendorName}'s delivery limit of ${vendorDeliveryRadius} km. Please select a closer address or choose Self Pickup.`,
       );
       return;
     }
@@ -1296,13 +1284,12 @@ export function CheckoutContent() {
                       </span>
                     </div>
                     <p className="text-[11px] text-muted-foreground leading-relaxed">
-                      {vendorName} currently delivers within a maximum of{" "}
-                      <strong className="text-foreground">{vendorDeliveryRadius} km</strong> in{" "}
-                      <strong className="text-foreground">{vendorCityName}</strong>. Your selected address in{" "}
+                      {vendorName} delivers within a radial coverage of{" "}
+                      <strong className="text-foreground">{vendorDeliveryRadius} km</strong> around its store. Your selected address in{" "}
                       <strong className="text-foreground">
                         {selectedAddress.city || selectedAddress.area || "selected location"}
                       </strong>{" "}
-                      is outside the store&apos;s service area.
+                      is outside the store&apos;s delivery radius.
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       <button

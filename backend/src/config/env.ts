@@ -108,6 +108,7 @@ const envSchema = z
     R2_SECRET_ACCESS_KEY: stringOrEmpty,
     R2_BUCKET_NAME: stringOrEmpty,
     R2_PUBLIC_URL: stringOrEmpty,
+    TRUSTED_ASSET_ORIGINS: stringOrEmpty,
 
     RAZORPAY_KEY_ID: stringOrEmpty,
     RAZORPAY_KEY_SECRET: stringOrEmpty,

@@ -1,12 +1,25 @@
-import type { Prisma } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 import prisma from "../database/prisma";
+
+type DbClient = PrismaClient | Prisma.TransactionClient;
 import {
   dedupeById,
   normalizeCategoryToken,
   resolveCategoryInfo,
   vendorCategoryFilter,
 } from "../utils/category-filter";
+import {
+  boundingBox,
+  DEFAULT_DELIVERY_RADIUS_KM,
+  evaluateVendorCoverage,
+  hasValidCoordinates,
+  resolveVendorCoordinates,
+} from "../utils/geo";
+import {
+  attachFreshRoamingLocations,
+  getMaxApprovedRadiusKm,
+} from "./vendor.repository";
 import { calculateStoreAvailability } from "../utils/store-schedule";
 
 const baseSelect = {
@@ -166,8 +179,11 @@ function mapRow(row: unknown): ProductRow {
   return p as ProductRow;
 }
 
-export async function findById(id: string): Promise<ProductRow | null> {
-  const row = await prisma.product.findFirst({
+export async function findById(
+  id: string,
+  db: DbClient = prisma,
+): Promise<ProductRow | null> {
+  const row = await db.product.findFirst({
     where: { id, deleted_at: null },
     select: baseSelect,
   });
@@ -207,6 +223,8 @@ export async function countForVendor(vendorId: string): Promise<number> {
 export interface ProductListFilter {
   q?: string;
   city?: string;
+  lat?: number;
+  lng?: number;
   vendorId?: string;
   categoryId?: string;
   subcategoryId?: string;
@@ -259,11 +277,12 @@ export async function listProducts(
   if (!filter.includeInactive) {
     where.is_active = true;
     where.is_available = true;
+    const hasCoords = hasValidCoordinates(filter.lat, filter.lng) && !filter.vendorId;
     const vendorFilter: Prisma.VendorProfileWhereInput = {
       status: "APPROVED",
       deleted_at: null,
     };
-    if (filter.city) {
+    if (filter.city && !hasCoords) {
       vendorFilter.city = { contains: filter.city, mode: "insensitive" };
     }
     // Only apply is_open filter when NOT querying for a specific vendor
@@ -273,6 +292,54 @@ export async function listProducts(
     }
     if (vendorAndConditions.length > 0) {
       vendorFilter.AND = vendorAndConditions;
+    }
+    if (hasCoords) {
+      const custLat = Number(filter.lat);
+      const custLng = Number(filter.lng);
+      const maxRadius = Math.max(DEFAULT_DELIVERY_RADIUS_KM, await getMaxApprovedRadiusKm());
+      const bounds = boundingBox(custLat, custLng, maxRadius);
+      const candidateVendors = await prisma.vendorProfile.findMany({
+        where: {
+          ...vendorFilter,
+          OR: [
+            {
+              latitude: { not: null, gte: bounds.minLat, lte: bounds.maxLat },
+              longitude: { not: null, gte: bounds.minLng, lte: bounds.maxLng },
+            },
+            { roaming: true },
+          ],
+        },
+        select: {
+          id: true,
+          city: true,
+          latitude: true,
+          longitude: true,
+          delivery_radius_km: true,
+          roaming: true,
+        },
+      });
+      const withRoaming = await attachFreshRoamingLocations(candidateVendors as any);
+      const coveredVendorIds = withRoaming
+        .filter((v: any) => {
+          const coords = resolveVendorCoordinates(v);
+          if (!hasValidCoordinates(coords.latitude, coords.longitude)) return false;
+          const cov = evaluateVendorCoverage({
+            customerLat: custLat,
+            customerLng: custLng,
+            customerCity: filter.city,
+            vendorLat: coords.latitude,
+            vendorLng: coords.longitude,
+            vendorCity: v.city,
+            deliveryRadiusKm: v.delivery_radius_km,
+          });
+          return cov.isCovered;
+        })
+        .map((v: any) => v.id);
+
+      if (coveredVendorIds.length === 0) {
+        return { rows: [], total: 0 };
+      }
+      vendorFilter.id = { in: coveredVendorIds };
     }
     where.vendor = vendorFilter;
   } else if (vendorAndConditions.length > 0) {
@@ -473,38 +540,78 @@ export async function listProductsForHomepage(
     productsPerVendor?: number;
     vendorIsOpen?: boolean;
     city?: string;
+    lat?: number;
+    lng?: number;
   } = {}
 ): Promise<{ rows: ProductRow[]; total: number }> {
   const perPage = options.perPage ?? 100;
   const productsPerVendor = options.productsPerVendor ?? 10;
   const vendorIsOpen = options.vendorIsOpen !== false;
+  const hasCoords = hasValidCoordinates(options.lat, options.lng);
 
   // First, get all eligible vendors with their sponsored status
   const vendorWhere: Prisma.VendorProfileWhereInput = {
     status: "APPROVED",
     deleted_at: null,
   };
-  if (options.city) {
+  if (options.city && !hasCoords) {
     vendorWhere.city = { contains: options.city, mode: "insensitive" };
+  }
+  if (hasCoords) {
+    const custLat = Number(options.lat);
+    const custLng = Number(options.lng);
+    const maxRadius = Math.max(DEFAULT_DELIVERY_RADIUS_KM, await getMaxApprovedRadiusKm());
+    const bounds = boundingBox(custLat, custLng, maxRadius);
+    vendorWhere.OR = [
+      {
+        latitude: { not: null, gte: bounds.minLat, lte: bounds.maxLat },
+        longitude: { not: null, gte: bounds.minLng, lte: bounds.maxLng },
+      },
+      { roaming: true },
+    ];
   }
   if (vendorIsOpen) {
     vendorWhere.is_open = true;
   }
 
+  const vendorSelect = {
+    id: true,
+    is_sponsored: true,
+    business_name: true,
+    city: true,
+    latitude: true,
+    longitude: true,
+    delivery_radius_km: true,
+    roaming: true,
+    is_open: true,
+    auto_schedule_enabled: true,
+    store_schedule: true,
+    manual_override_status: true,
+    manual_override_until: true,
+  } as const;
+
   let vendors = await prisma.vendorProfile.findMany({
     where: vendorWhere,
-    select: {
-      id: true,
-      is_sponsored: true,
-      business_name: true,
-      is_open: true,
-      auto_schedule_enabled: true,
-      store_schedule: true,
-      manual_override_status: true,
-      manual_override_until: true,
-    },
+    select: vendorSelect,
     orderBy: [{ is_sponsored: "desc" }, { business_name: "asc" }],
   });
+
+  if (hasCoords) {
+    const withRoaming = await attachFreshRoamingLocations(vendors as any);
+    vendors = withRoaming.filter((v: any) => {
+      const coords = resolveVendorCoordinates(v);
+      if (!hasValidCoordinates(coords.latitude, coords.longitude)) return false;
+      return evaluateVendorCoverage({
+        customerLat: options.lat,
+        customerLng: options.lng,
+        customerCity: options.city,
+        vendorLat: coords.latitude,
+        vendorLng: coords.longitude,
+        vendorCity: v.city,
+        deliveryRadiusKm: v.delivery_radius_km,
+      }).isCovered;
+    }) as any;
+  }
 
   if (vendorIsOpen) {
     vendors = vendors.filter((v) => calculateStoreAvailability(v).isOpen);
@@ -514,18 +621,25 @@ export async function listProductsForHomepage(
     delete vendorWhere.is_open;
     vendors = await prisma.vendorProfile.findMany({
       where: vendorWhere,
-      select: {
-        id: true,
-        is_sponsored: true,
-        business_name: true,
-        is_open: true,
-        auto_schedule_enabled: true,
-        store_schedule: true,
-        manual_override_status: true,
-        manual_override_until: true,
-      },
+      select: vendorSelect,
       orderBy: [{ is_sponsored: "desc" }, { business_name: "asc" }],
     });
+    if (hasCoords) {
+      const withRoaming = await attachFreshRoamingLocations(vendors as any);
+      vendors = withRoaming.filter((v: any) => {
+        const coords = resolveVendorCoordinates(v);
+        if (!hasValidCoordinates(coords.latitude, coords.longitude)) return false;
+        return evaluateVendorCoverage({
+          customerLat: options.lat,
+          customerLng: options.lng,
+          customerCity: options.city,
+          vendorLat: coords.latitude,
+          vendorLng: coords.longitude,
+          vendorCity: v.city,
+          deliveryRadiusKm: v.delivery_radius_km,
+        }).isCovered;
+      }) as any;
+    }
   }
 
   if (vendors.length === 0) {
@@ -629,9 +743,10 @@ export async function createProduct(data: {
 
 export async function updateProduct(
   id: string,
-  data: Prisma.ProductUpdateInput,
+  data: Prisma.ProductUncheckedUpdateInput,
+  db: DbClient = prisma,
 ): Promise<ProductRow> {
-  const row = await prisma.product.update({
+  const row = await db.product.update({
     where: { id },
     data,
     select: baseSelect,

@@ -35,12 +35,18 @@ function isBodyParserError(error: ErrorWithStatus): boolean {
   return "type" in error && error.type === "entity.parse.failed";
 }
 
+const MULTER_ERROR_CODES = new Set([
+  "LIMIT_FILE_SIZE",
+  "LIMIT_FILE_COUNT",
+  "LIMIT_UNEXPECTED_FILE",
+]);
+
 function isMulterError(error: unknown): error is { code: string; message: string } {
   return (
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
-    (error as { code: string }).code in ["LIMIT_FILE_SIZE", "LIMIT_FILE_COUNT", "LIMIT_UNEXPECTED_FILE"]
+    MULTER_ERROR_CODES.has((error as { code: string }).code)
   );
 }
 

@@ -30,22 +30,28 @@ export type InventoryRow = {
   updated_at: Date;
 };
 
-export async function findByProductId(productId: string): Promise<InventoryRow | null> {
-  const row = await prisma.inventoryItem.findUnique({
+export async function findByProductId(
+  productId: string,
+  db: DbClient = prisma,
+): Promise<InventoryRow | null> {
+  const row = await db.inventoryItem.findUnique({
     where: { product_id: productId },
     select: baseSelect,
   });
   return row as unknown as InventoryRow | null;
 }
 
-export async function upsertInventory(data: {
-  product_id: string;
-  quantity: number;
-  low_stock_threshold?: number;
-  location?: string | null;
-  updated_by?: string | null;
-}): Promise<InventoryRow> {
-  const row = await prisma.inventoryItem.upsert({
+export async function upsertInventory(
+  data: {
+    product_id: string;
+    quantity: number;
+    low_stock_threshold?: number;
+    location?: string | null;
+    updated_by?: string | null;
+  },
+  db: DbClient = prisma,
+): Promise<InventoryRow> {
+  const row = await db.inventoryItem.upsert({
     where: { product_id: data.product_id },
     create: {
       product_id: data.product_id,

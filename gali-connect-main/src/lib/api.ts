@@ -568,10 +568,39 @@ export interface FeaturedProduct {
   vendor_id: string;
 }
 
-export const getFeaturedProducts = (city?: string) =>
-  api.get<{ rows: FeaturedProduct[]; total: number }>(
-    city ? `/products/featured?city=${encodeURIComponent(city)}` : "/products/featured"
+export const getFeaturedProducts = (
+  cityOrOpts?: string | { city?: string; latitude?: number | string | null; longitude?: number | string | null }
+) => {
+  const params = new URLSearchParams();
+  if (typeof cityOrOpts === "string") {
+    if (cityOrOpts) params.set("city", cityOrOpts);
+  } else if (cityOrOpts) {
+    if (cityOrOpts.latitude != null && cityOrOpts.longitude != null) {
+      params.set("lat", String(cityOrOpts.latitude));
+      params.set("lng", String(cityOrOpts.longitude));
+    } else if (cityOrOpts.city) {
+      params.set("city", cityOrOpts.city);
+    }
+  }
+  const qs = params.toString();
+  return api.get<{ rows: FeaturedProduct[]; total: number }>(
+    qs ? `/products/featured?${qs}` : "/products/featured"
   );
+};
+
+export interface NearbyPlacePreview {
+  name: string;
+  place_type: string;
+  distance_km: number;
+}
+
+export const getNearbyPlacesPreview = (lat: number, lng: number, radiusKm: number) =>
+  api.get<{
+    places: NearbyPlacePreview[];
+    radius_km: number;
+    informational_only: boolean;
+    source: string;
+  }>(`/locations/nearby-places?lat=${lat}&lng=${lng}&radius_km=${radiusKm}`);
 
 // ── Maintenance Reminders (Admin) ──────────────────────────────────────
 export interface MaintenanceTask {

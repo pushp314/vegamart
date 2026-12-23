@@ -8,7 +8,7 @@ import { api, type DailyLocationData, getNearbyDailyLocations } from "@/lib/api"
 import type { Vendor, Category } from "@/types";
 import { useAuth } from "@/context/auth-context";
 import { useLocation } from "@/hooks/use-location";
-import { checkVendorDeliverability, citiesMatch } from "@/lib/deliverability";
+import { checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { CitySelectorModal } from "@/components/layout/CitySelectorModal";
 import { MultiStoreLiveBadge } from "@/components/marketplace/MultiStoreLiveBadge";
 
@@ -79,13 +79,11 @@ function VendorsPage() {
   } = useQuery({
     queryKey: ["vendors", activeAddress?.latitude, activeAddress?.longitude, activeAddress?.city],
     queryFn: async () => {
-      const cityParam = activeAddress?.city ? `&city=${encodeURIComponent(activeAddress.city)}` : "";
-      if (activeAddress?.latitude && activeAddress?.longitude) {
-        const url = `/vendors/nearby?lat=${activeAddress.latitude}&lng=${activeAddress.longitude}&radius=50&per_page=100${cityParam}`;
-        const res = await api.get<any[]>(url);
-        const items = Array.isArray(res?.data) ? res.data : [];
-        if (items.length > 0) return res;
+      if (hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude)) {
+        const url = `/vendors/nearby?lat=${activeAddress!.latitude}&lng=${activeAddress!.longitude}&per_page=100`;
+        return api.get<any[]>(url);
       }
+      const cityParam = activeAddress?.city ? `&city=${encodeURIComponent(activeAddress.city)}` : "";
       return api.get<Vendor[]>(`/vendors?per_page=100${cityParam}`);
     },
   });
@@ -170,13 +168,6 @@ function VendorsPage() {
         matchesByText ||
         (Boolean(matchedCategory && vendorCatId) ? false : vendorCat === targetName);
       if (!catMatch) return false;
-
-      if (activeAddress?.city) {
-        const vCity = (profile?.city || (v as any).city || "").trim();
-        if (vCity && !citiesMatch(vCity, activeAddress.city)) {
-          return false;
-        }
-      }
 
       const d = checkVendorDeliverability(v, activeAddress);
       if (d.reason === "DIFFERENT_CITY" || d.reason === "OUT_OF_RADIUS") {

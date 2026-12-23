@@ -276,12 +276,16 @@ function VendorProductsPage() {
     setProdTag("");
     setProdVariants([]);
     setProdStock("10");
-    const matchedVendorCat = vendor?.category
-      ? categoriesList.find(
-          (c) => c.name.trim().toLowerCase() === String(vendor.category).trim().toLowerCase(),
-        )
-      : null;
-    setProdCategoryId(matchedVendorCat?.id || categoriesList[0]?.id || "");
+    const vendorCatId = vendor?.category_id || vendor?.vendor_category?.id || null;
+    const vendorCatName = vendor?.vendor_category?.name || vendor?.category || null;
+    const matchedVendorCat =
+      (vendorCatId ? categoriesList.find((c) => c.id === vendorCatId) : null) ||
+      (vendorCatName
+        ? categoriesList.find(
+            (c) => c.name.trim().toLowerCase() === String(vendorCatName).trim().toLowerCase(),
+          )
+        : null);
+    setProdCategoryId(matchedVendorCat?.id || "");
     setProdCustomCategoryId("");
     setProdIsVegetarian(null);
     setProdDescription("");
@@ -393,7 +397,11 @@ function VendorProductsPage() {
                   price: Number(v.price),
                   mrp: v.mrp !== "" && Number(v.mrp) > 0 ? Number(v.mrp) : undefined,
                 }))
-            : undefined,
+            : editingProduct &&
+                Array.isArray(editingProduct.variants) &&
+                editingProduct.variants.length > 0
+              ? []
+              : undefined,
         stock: Number(prodStock) || 0,
         category_id: prodCategoryId,
         vendor_custom_category_id: prodCustomCategoryId

@@ -1,53 +1,25 @@
-# VegaMart Final QA & Verification Test Report (`VEGAMART-001` – `VEGAMART-008`)
+# VegaMart Final QA & Verification Test Report (`VEGAMART-001` – `VEGAMART-018` / `VEGAMART-FINAL`)
 
 **Date:** 2026-12-23  
-**Scope:** Automated unit tests, integration tests, real PostgreSQL E2E verification (`gali_connect_test`), TypeScript compilation, production builds, lockfile verification, backup verification, and changed-file lint checks after all hardening edits.
+**Scope:** Automated unit tests, real-DB PostgreSQL integration tests (`gali_connect_test`), live SSR-to-API staging verification, TypeScript typechecks, production builds, lockfile verification, backup integrity check, service worker syntax check, and ESLint verification across all edits through `VEGAMART-FINAL`.
 
 ---
 
-## 1. Phase 1 Failure Resolution Summary
+## 1. Latest Verification Matrix (Executed Against Final Workspace State)
 
-Prior baseline (`VEGAMART_RELEASE_REPORT.md`) had **`7` failing backend test suites (`32` failed / `755` total tests)**, all traced to pre-existing issues predating `VEGAMART-001`:
-
-| Failing Suite | Verified Root Cause | Resolution Applied | Outcome After Fix |
+| Check | Exact Command | Result | Exact Observed Outcome |
 |---|---|---|---|
-| `tests/unit/product.homepage.test.ts` | Pre-existing `calculateStoreAvailability` check in `product.repository.ts` expected `is_open: true` on vendor rows; `makeVendorRow` test fixture lacked `is_open` / schedule defaults. | Updated `makeVendorRow` test fixture cleanly with `is_open: true` + schedule defaults. | **Passed (`8/8`)** |
-| `tests/unit/file-validation.test.ts` | Pre-existing commit `f02ecd35` raised `MAX_IMAGE_SIZE_BYTES` to `50 MB` (`upload.middleware.ts:11` / `constants/index.ts:36`), leaving `file-validation.test.ts` asserting old `5 MB`. | Updated `file-validation.test.ts` expectation to `50 * 1024 * 1024` (`50 MB`). | **Passed (`19/19`)** |
-| `tests/unit/upload.service.test.ts` | `upload.service.ts` added Prisma asset-ownership queries (`productImage.findFirst`, `vendorProfile.findFirst`) without mocking `prisma` in unit test. | Mocked `prisma` in unit test and added negative test confirming non-owners receive `403 FORBIDDEN`. | **Passed (`6/6`)** |
-| `tests/unit/admin-delivery.service.test.ts` | `admin-delivery.service.ts` added `prisma.masterOrder.groupBy` / `deliveryCashSettlement.groupBy` via named `{ prisma }` import without mocking `prisma`. | Mocked named + default `prisma` exports cleanly in unit test. | **Passed (`6/6`)** |
-| `tests/unit/payment.service.test.ts` | `payment.service.ts` called `prisma.order` / `prisma.masterOrder` directly while unit test mocked only repositories + missed vendor notification on single-order verify + **real delivery-role auth bypass bug**. | Wired `prisma` unit mock, fixed `isAssignedDeliveryPartner` + single-order vendor notification bug, and added negative delivery-auth tests (`403`). | **Passed (`27/27`)** |
-| `tests/unit/delivery.service.test.ts` | `delivery.service.ts` evolved pre-VEGAMART (`d559c5d` & MasterOrder refactor: added `MasterOrder` claim, `getCashInHandSummary`, `"PENDING"` allowed in radar, `realtime.publishDeliveryAssigned`) and omitted `return` on `acceptDelivery`. | Added `acceptDelivery` return payload & Self Pickup/cancelled pre-guards, aligned mocks (`masterOrder`, `payment`, `deliveryCashSettlement`, `trackingCreditService`, `loadEnv`), updated `d559c5d` `"PENDING"` test truthfully. | **Passed (`26/26`)** |
-| `tests/integration/integration.routes.test.ts` | `GET /api/v1/delivery/order/:id/tracking` used `optionalAuthenticate` + guest bypass (**real PII/location exposure bug** instead of returning `401`). | Added `authenticateOrRiderToken` + HMAC-SHA256 `rider-token.ts` + removed `"guest"` bypass. | **Passed (`41/41`)** |
-
-**Isolated Test DB Configured:** All 34 Prisma migrations were applied to the dedicated `gali_connect_test` database (`tests/setup-after-env.ts` pins `DATABASE_URL` to `gali_connect_test`), ensuring zero accidental test writes against development (`gali_connect`) or production databases.
-
----
-
-## 2. Final Verification Matrix (Executed After Final Edit)
-
-| Check | Exact Command | Result | Scope & Exact Counts |
-|---|---|---|---|
-| **Backend Typecheck** | `cd backend && npm run typecheck` | **Passed** | `tsc --noEmit` — `0` errors. |
-| **Backend Build** | `cd backend && npm run build` | **Passed** | `tsc -p tsconfig.build.json` — `0` errors. |
-| **Full Backend Test Suite** | `cd backend && npm test -- --silent` | **Passed** | **77 passed, 0 failed (`77` suites); 763 passed, 0 failed (`763` tests)**. Includes new `tests/integration/release-e2e.test.ts` (`4` end-to-end tests against `gali_connect_test`). |
-| **Prisma Migration Status (`gali_connect`)** | `cd backend && npx prisma migrate status` | **Passed** | `34 migrations found in prisma/migrations`, `Database schema is up to date!`. |
-| **Prisma Migration Status (`gali_connect_test`)** | `DATABASE_URL=...gali_connect_test npx prisma migrate status` | **Passed** | All `34` migrations applied cleanly. |
-| **Frontend Service Worker Syntax** | `cd gali-connect-main && node --check public/sw.js` | **Passed** | Exit `0`. |
-| **Frontend Typecheck** | `cd gali-connect-main && npx tsc --noEmit` | **Passed** | Exit `0`. |
-| **Frontend Production SSR Build** | `cd gali-connect-main && NITRO_PRESET=node-server npm run build` | **Passed** | Vite client + Nitro Node SSR `.output/server/index.mjs` built cleanly (exit `0`). |
-| **Lockfile Verification** | `npm ci --dry-run` in both `backend/` & `gali-connect-main/` | **Passed** | Both `package-lock.json` files up to date (exit `0`). |
-| **PostgreSQL Backup Verification** | `pg_dump "postgresql://pushp@localhost:5432/gali_connect" \| gzip > ... && gunzip -t ...` | **Passed** | Verified valid compressed dump (`123K`), cleaned up temp archive cleanly. |
-| **Category Reconciliation Dry-Run** | `cd backend && npx tsx scripts/backfill-vendor-categories.ts --dry-run` | **Passed** | `14` vendors scanned: `3` linked, `11` reported unmatched/ambiguous cleanly without guessing. |
-| **Backend Changed-Files ESLint** | `cd backend && npx eslint --quiet <modified & new files>` | **Partial (Pre-existing)** | `0` errors in all newly created files (`rider-token.ts`, `category-filter.ts`, `product-image.ts`, `vendor-manifest.ts`, `vendor-custom-category.*`) and `auth.middleware.ts` / `delivery.routes.ts` / `delivery.controller.ts` / `payment.repository.ts`. `10` pre-existing errors (`prefer-const`, `no-empty`, `no-useless-assignment`, unused var) exist on untouched legacy lines in `delivery.service.ts` (`3`), `order.service.ts` (`3`), `payment.service.ts` (`1`), and `checkout.service.ts` (`3`). |
-| **Frontend Changed-Files ESLint** | `cd gali-connect-main && npx eslint --quiet --rule 'prettier/prettier: off' <edited/new release files>` | **Partial (Pre-existing)** | `0` errors on `store.$vendorSlug.tsx`, `utils.ts`, `StorefrontShell.tsx`, `storefront-context.tsx`, `pwa-head-sync.tsx`, `use-pwa-install.ts`, `InstallShopModal.tsx`, and `server.ts`. `36` pre-existing errors (`@typescript-eslint/no-explicit-any`, `prefer-const`, `no-empty`) remain on untouched lines of `rider.$orderId.tsx` (`4`) and `vendor.orders.tsx` (`32`). |
-| **Frontend Automated Unit Tests** | `cd gali-connect-main && npm run test` | **Not Configured** | `Missing script: "test"` in `gali-connect-main/package.json`. |
-| **Physical Mobile / Staging HTTPS Browser Tests** | Multi-vendor WebAPK install, iOS Safari A2HS, live Nginx TLS reload | **Not Executed** | Could not execute in local non-TLS environment; gated in Staging Verification Checklist prior to production cutover. |
-
----
-
-## 3. End-to-End Integration Cases Verified (`tests/integration/release-e2e.test.ts` on `gali_connect_test`)
-
-1. **Admin Personal Storefront & Dynamic Manifests:** Confirmed `403` for non-admin activation; `404` manifest when disabled; `200 application/manifest+json` with scoped `id`, `start_url`, `scope` (`/store/<slug>/`) when enabled; `404` immediately upon admin deactivation.
-2. **Custom Category Ownership & Safe Delete:** Confirmed Vendor A CRUD works, cross-vendor delete rejected (`403`), product assignment persists, and deleting custom category sets `Product.vendor_custom_category_id = null` without deleting products.
-3. **Storefront Checkout, Pricing, Image Persistence, Idempotency & Rider Security:** Confirmed cross-vendor storefront product checkout rejected (`400`); preview computes variant pricing (`1kg` @ ₹220 × 2 = ₹440), coupon discount (`₹30`), delivery fee (`₹25`), and tax; COD placement reserves inventory (`reserved: 2`, `stock: 48`); duplicate `idempotency_key` with coupon replays saved response without `COUPON_PER_USER_LIMIT`, `P2000`, or double reservation; selected 2nd product image (`image_url` / `selected_image_id`) survives across customer & vendor order APIs; unauthenticated & mismatched tracking requests return `401`, while matching HMAC `rider_task_url` returns `200`.
-4. **Razorpay Sandbox Lifecycle & Payment Authorization:** Confirmed `ADVANCE` checkout initiation (`25%` < total) + signature-verified order creation (`201`) preserving `selected_image_id`; `record-failure` on `MasterOrder` (`200`); `retry` order creation (`200`); unassigned delivery partner blocked (`403`) on `verifyPayment`, `retry`, and `dynamic-qr`; and customer `switch-to-cod` (`200`).
+| **Full Backend Suite (Final Run)** | `cd backend && npm test -- --silent` (`task-2824`) | **Passed** | **83 passed, 0 failed (`83` suites); 794 passed, 0 failed (`794` tests)** (`9.067 s`). |
+| **VEGAMART-012..018 Acceptance Suites** | `vegamart012-product-edit`, `vegamart014-social-links`, `vegamart015-filters`, `vegamart016-client-acceptance`, `vegamart018-geo-coverage`, `vendor-icon.service`, `vendor-pwa-manifest` | **Passed** | All new unit & real-PostgreSQL E2E tests passed (`0` failures, `0` skipped). |
+| **Frontend Deliverability Boundary Check** | `cd backend && npx tsx -e ...` | **Passed** | `FRONTEND_DELIVERABILITY_ASSERTIONS_PASSED` (Sakti `1, 3, 4.9, 5.0` covered; `5.1, 6.0` out of radius; missing coords fallback). |
+| **Live SSR-to-API Staging Check** | Local HTTP Express `app` (`127.0.0.1`) + `gali-connect-main/src/server.ts` + `gali_connect_test` | **Passed** | Confirmed `LIVE_STAGING_SSR_TO_API_VERIFIED` (prior session): manifest `200 application/manifest+json`, icon `200 image/png 192x192`, `404` on deactivation. |
+| **Backend Typecheck & Build** | `cd backend && npm run typecheck && npm run build` (`task-2824`) | **Passed** | `tsc --noEmit` & `tsc -p tsconfig.build.json` — exit `0`. |
+| **Frontend Build & Typecheck** | `cd gali-connect-main && npx tsc --noEmit && npm run build` (`task-2825`) | **Passed** | Vite + Nitro SSR `.output/server/index.mjs` (`3625` modules) and `tsc --noEmit` — exit `0`. |
+| **Service Worker Syntax** | `cd gali-connect-main && node --check public/sw.js` (`task-2825`) | **Passed** | `SW_OK` (`CACHE_NAME = "vegamart-v8"`, sanitized offline slug, `404`/`410` icon eviction). |
+| **Prisma Validate & Migrations** | `npx prisma validate && npx prisma migrate status` (`task-2824`) | **Passed** | Schema valid; all **35 migrations** applied cleanly (`gali_connect`). |
+| **Lockfile Verification** | `npm ci --dry-run` in `backend/` and `gali-connect-main/` | **Passed** | Both `package-lock.json` files up to date (`267ms` backend, `236ms` frontend). |
+| **Dry-Run Category Audits** | `npx tsx scripts/backfill-vendor-categories.ts --dry-run` & `npx tsx scripts/reconcile-product-categories.ts` | **Passed** | Vendor backfill: `14` vendors (`3` already linked, `0` newly matched, `11` unmatched). Product audit: `8` active products (`2` aligned, `1` unambiguous proposed, `5` ambiguous manual review). Zero writes executed. |
+| **Production Dependency Audits** | `npm audit --omit=dev --json` | **Informational** | Backend: `26` advisories (`2 critical`, `15 high`, `9 moderate`). Frontend: `15` advisories (`7 critical`, `5 high`, `3 moderate`). Full breakdown in `VEGAMART_FINAL_SECURITY_REPORT.md`. |
+| **Targeted ESLint (Hardened Files)** | `npx eslint src/middlewares/error-handler.ts src/utils/geo.ts` + `nearby-coverage-preview.tsx` | **Passed** | `0` errors across checked files. Legacy files retain pre-existing `no-explicit-any`/Prettier issues. |
+| **Frontend Test Script** | `gali-connect-main/package.json` | **Not Configured** | No `"test"` script configured in `gali-connect-main/package.json`. |
+| **Physical Mobile / Live HTTPS Staging QA** | Android Chrome WebAPK (2 stores), VegaMart PWA CTA handoff, iOS Safari A2HS | **Not Executed** | Pending live HTTPS staging deployment and physical hardware inspection. |

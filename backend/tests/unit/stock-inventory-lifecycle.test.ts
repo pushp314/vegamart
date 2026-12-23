@@ -15,6 +15,12 @@ jest.mock("../../src/services/vendor.service", () => ({
 }));
 jest.mock("../../src/services/settings.service");
 jest.mock("../../src/services/audit.service");
+jest.mock("../../src/database/prisma", () => ({
+  __esModule: true,
+  default: {
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({})),
+  },
+}));
 
 const mockReq = {} as any;
 
@@ -189,13 +195,20 @@ describe("Stock & Inventory Management Logic", () => {
     await productService.update("u-vendor", "p1", { stock: 100 }, mockReq);
 
     // Verifies stock is updated to 100 and physical inventory is upserted to 100 + 2 (reserved) = 102
-    expect(productRepo.updateProduct).toHaveBeenCalledWith("p1", expect.objectContaining({
-      stock: 100,
-      is_available: true,
-    }));
-    expect(inventoryRepo.upsertInventory).toHaveBeenCalledWith(expect.objectContaining({
-      product_id: "p1",
-      quantity: 102,
-    }));
+    expect(productRepo.updateProduct).toHaveBeenCalledWith(
+      "p1",
+      expect.objectContaining({
+        stock: 100,
+        is_available: true,
+      }),
+      expect.anything(),
+    );
+    expect(inventoryRepo.upsertInventory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product_id: "p1",
+        quantity: 102,
+      }),
+      expect.anything(),
+    );
   });
 });

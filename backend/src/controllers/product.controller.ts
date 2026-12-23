@@ -74,14 +74,16 @@ export const listProducts = asyncHandler(
       per_page: query.per_page ? Number(query.per_page) : undefined,
       q: query.q,
       city: query.city,
+      lat: query.lat !== undefined && query.lat !== "" ? Number(query.lat) : undefined,
+      lng: query.lng !== undefined && query.lng !== "" ? Number(query.lng) : undefined,
       vendor_id: query.vendor_id,
       category_id: query.category_id,
       subcategory_id: query.subcategory_id,
       vendor_custom_category_id: query.vendor_custom_category_id,
       vendor_category_id: query.vendor_category_id,
       vendor_category: query.vendor_category,
-      min_price: query.min_price ? Number(query.min_price) : undefined,
-      max_price: query.max_price ? Number(query.max_price) : undefined,
+      min_price: query.min_price !== undefined && query.min_price !== "" ? Number(query.min_price) : undefined,
+      max_price: query.max_price !== undefined && query.max_price !== "" ? Number(query.max_price) : undefined,
       is_vegetarian: query.is_vegetarian,
       is_available: query.is_available,
       tag: query.tag,
@@ -125,6 +127,8 @@ export const listProductsForHomepage = asyncHandler(
       products_per_vendor: query.products_per_vendor ? Number(query.products_per_vendor) : undefined,
       vendor_is_open: query.vendor_is_open,
       city: query.city,
+      lat: query.lat !== undefined && query.lat !== "" ? Number(query.lat) : undefined,
+      lng: query.lng !== undefined && query.lng !== "" ? Number(query.lng) : undefined,
     });
     const perPage = result.rows.length;
     return sendSuccess(res, result.rows, {

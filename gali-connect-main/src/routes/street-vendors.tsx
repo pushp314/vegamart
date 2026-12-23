@@ -5,7 +5,7 @@ import { Store, Phone, Star, Sparkles, Navigation, MapPin } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useLocation } from "@/hooks/use-location";
-import { checkVendorDeliverability, citiesMatch } from "@/lib/deliverability";
+import { checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { CitySelectorModal } from "@/components/layout/CitySelectorModal";
 
 export const Route = createFileRoute("/street-vendors")({
@@ -17,9 +17,18 @@ function StreetVendorsRoute() {
   const navigate = useNavigate();
   const { selectedCity, activeAddress, isCityModalOpen, setIsCityModalOpen } = useLocation();
 
+  const hasCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
   const { data: vendorsRes, isLoading } = useQuery({
-    queryKey: ["allVendors", selectedCity],
+    queryKey: [
+      "allVendors",
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
+    ],
     queryFn: () => {
+      if (hasCoords) {
+        return api.get<any[]>(
+          `/vendors?lat=${activeAddress!.latitude}&lng=${activeAddress!.longitude}&per_page=100`
+        );
+      }
       const cityParam = selectedCity ? `?city=${encodeURIComponent(selectedCity)}` : "";
       return api.get<any[]>(`/vendors${cityParam}`);
     },
@@ -34,14 +43,10 @@ function StreetVendorsRoute() {
   const filteredVendors = useMemo(() => {
     return vendorList.filter((v) => {
       if (v.status === "rejected" || v.status === "suspended") return false;
-      const vendorCity = v.city || v.profile?.city;
-      if (selectedCity && vendorCity && !citiesMatch(selectedCity, vendorCity)) {
-        return false;
-      }
       const d = checkVendorDeliverability(v, activeAddress);
       return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
     });
-  }, [vendorList, selectedCity, activeAddress]);
+  }, [vendorList, activeAddress]);
 
   return (
     <div className="min-h-screen bg-background text-foreground pb-8">

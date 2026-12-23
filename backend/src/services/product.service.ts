@@ -182,8 +182,17 @@ export const productService = {
         code: "INVALID_CATEGORY",
       });
     }
+    if (
+      input.subcategory_id !== undefined &&
+      input.subcategory_id !== null &&
+      !(await categoryExists(input.subcategory_id))
+    ) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Subcategory does not exist.", {
+        code: "INVALID_SUBCATEGORY",
+      });
+    }
 
-    const data: Record<string, unknown> = {};
+    const data: Prisma.ProductUncheckedUpdateInput = {};
     if (input.name !== undefined) {
       const trimmedName = input.name.trim();
       data.name = trimmedName;
@@ -199,15 +208,13 @@ export const productService = {
     if (input.subcategory_id !== undefined)
       data.subcategory_id = input.subcategory_id;
     if (input.vendor_custom_category_id !== undefined) {
-      if (input.vendor_custom_category_id === null) {
-        data.vendor_custom_category = { disconnect: true };
-      } else {
+      if (input.vendor_custom_category_id !== null) {
         await vendorCustomCategoryService.assertOwnedCategory(
           input.vendor_custom_category_id,
           product.vendor_id,
         );
-        data.vendor_custom_category = { connect: { id: input.vendor_custom_category_id } };
       }
+      data.vendor_custom_category_id = input.vendor_custom_category_id;
     }
     if (input.description !== undefined)
       data.description =
@@ -215,44 +222,58 @@ export const productService = {
           ? input.description.replace(/\r\n?/g, "\n")
           : null;
     if (input.price !== undefined) data.price = input.price;
-    if (input.mrp !== undefined) data.mrp = input.mrp;
+    if (input.mrp !== undefined) {
+      data.mrp = input.mrp ?? input.price ?? product.price;
+    }
     if (input.tax_rate !== undefined) data.tax_rate = input.tax_rate;
     if (input.unit !== undefined) data.unit = input.unit.trim();
     if (input.variants !== undefined)
-      data.variants = input.variants as unknown as Prisma.InputJsonValue;
+      data.variants =
+        input.variants === null
+          ? Prisma.DbNull
+          : (input.variants as unknown as Prisma.InputJsonValue);
     if (input.tag !== undefined) data.tag = input.tag || null;
     if (input.is_active !== undefined) data.is_active = input.is_active;
     if (input.is_featured !== undefined) data.is_featured = input.is_featured;
     if (input.is_vegetarian !== undefined)
       data.is_vegetarian = input.is_vegetarian;
 
-    if (input.stock !== undefined) {
-      const nextStock = Math.max(0, Math.floor(input.stock));
-      if (nextStock > product.stock) {
-        data.total_stock =
-          (product.total_stock ?? 0) + (nextStock - product.stock);
+    const updated = await prisma.$transaction(async (tx) => {
+      if (input.stock !== undefined) {
+        const nextStock = Math.max(0, Math.floor(input.stock));
+        if (nextStock > product.stock) {
+          data.total_stock =
+            (product.total_stock ?? 0) + (nextStock - product.stock);
+        }
+        data.stock = nextStock;
+        data.is_available = nextStock > 0;
+        const currentInv =
+          typeof findByProductId === "function"
+            ? await findByProductId(product.id, tx)
+            : null;
+        const currentReserved = currentInv?.reserved ?? 0;
+        await upsertInventory(
+          {
+            product_id: product.id,
+            quantity: nextStock + currentReserved,
+            updated_by: userId,
+          },
+          tx,
+        );
       }
-      data.stock = nextStock;
-      data.is_available = nextStock > 0;
-      const currentInv =
-        typeof findByProductId === "function"
-          ? await findByProductId(product.id).catch(() => null)
-          : null;
-      const currentReserved = currentInv?.reserved ?? 0;
-      await upsertInventory({
-        product_id: product.id,
-        quantity: nextStock + currentReserved,
-        updated_by: userId,
-      }).catch(() => {});
-    }
 
-    if (Object.keys(data).length > 0) {
-      await productRepo.updateProduct(product.id, data as never);
-    }
+      if (Object.keys(data).length > 0) {
+        return productRepo.updateProduct(product.id, data, tx);
+      }
+      return productRepo.findById(product.id, tx);
+    });
 
-    const updated = await productRepo.findById(product.id);
     await cacheService.invalidateNamespace("product");
-    if (input.vendor_custom_category_id !== undefined) {
+    if (
+      input.vendor_custom_category_id !== undefined ||
+      input.category_id !== undefined ||
+      input.is_active !== undefined
+    ) {
       await cacheService.invalidateNamespace("vendor");
     }
 
@@ -268,7 +289,7 @@ export const productService = {
         action: AUDIT_ACTIONS.PRODUCT_UPDATED,
         entityType: "product",
         entityId: product.id,
-        newValues: data,
+        newValues: data as Record<string, unknown>,
       },
       req,
     );
@@ -333,11 +354,13 @@ export const productService = {
     );
   },
 
-async list(query: {
+  async list(query: {
     page?: number;
     per_page?: number;
     q?: string;
     city?: string;
+    lat?: number;
+    lng?: number;
     vendor_id?: string;
     category_id?: string;
     subcategory_id?: string;
@@ -354,14 +377,32 @@ async list(query: {
   }) {
     const page = Math.max(1, query.page ?? 1);
     const perPage = Math.min(200, Math.max(1, query.per_page ?? 20));
+    const hasCoords =
+      query.lat !== undefined &&
+      query.lng !== undefined &&
+      Number.isFinite(query.lat) &&
+      Number.isFinite(query.lng);
 
     const cacheable = !query.q && page <= 5;
-    const key = listCacheKey({ ...query, page, per_page: perPage });
+    const key = listCacheKey({
+      ...query,
+      ...(hasCoords
+        ? {
+            lat: Number(query.lat).toFixed(3),
+            lng: Number(query.lng).toFixed(3),
+            city: undefined,
+          }
+        : {}),
+      page,
+      per_page: perPage,
+    });
     const load = () =>
       productRepo.listProducts(
         {
           q: query.q,
           city: query.city,
+          lat: query.lat,
+          lng: query.lng,
           vendorId: query.vendor_id,
           categoryId: query.category_id,
           subcategoryId: query.subcategory_id,
@@ -424,6 +465,8 @@ async list(query: {
     products_per_vendor?: number;
     vendor_is_open?: string;
     city?: string;
+    lat?: number;
+    lng?: number;
   }) {
     const perPage = Math.min(200, Math.max(1, query.per_page ?? 100));
     const productsPerVendor = Math.min(20, Math.max(1, query.products_per_vendor ?? 10));
@@ -434,6 +477,8 @@ async list(query: {
       productsPerVendor,
       vendorIsOpen,
       city: query.city,
+      lat: query.lat,
+      lng: query.lng,
     });
 
     return { rows, total };

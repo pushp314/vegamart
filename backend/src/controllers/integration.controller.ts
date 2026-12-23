@@ -72,13 +72,31 @@ export const listBanners = asyncHandler(async (_req: Request, res: Response) => 
   return sendSuccess(res, await integrationService.listBanners());
 });
 
+function parseOptionalQueryCoords(req: Request): { lat?: number; lng?: number } {
+  const latRaw = req.query.lat;
+  const lngRaw = req.query.lng;
+  if (latRaw === undefined || lngRaw === undefined || latRaw === "" || lngRaw === "") {
+    return {};
+  }
+  const lat = Number(latRaw);
+  const lng = Number(lngRaw);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return {};
+  return { lat, lng };
+}
+
 export const listTrendingProducts = asyncHandler(async (req: Request, res: Response) => {
   const city = (req.query.city as string)?.trim() || undefined;
-  const cacheKey = city ? `trending:${city.toLowerCase()}` : "trending:all";
+  const coords = parseOptionalQueryCoords(req);
+  const cacheKey =
+    coords.lat !== undefined && coords.lng !== undefined
+      ? `trending:${coords.lat.toFixed(3)}:${coords.lng.toFixed(3)}`
+      : city
+        ? `trending:${city.toLowerCase()}`
+        : "trending:all";
   const result = await cacheService.remember(
     "product",
     cacheKey,
-    async () => await integrationService.listTrendingProducts(city),
+    async () => await integrationService.listTrendingProducts(city, coords),
     300 // 5 minutes cache
   );
   return sendSuccess(res, result);
@@ -86,7 +104,8 @@ export const listTrendingProducts = asyncHandler(async (req: Request, res: Respo
 
 export const listFeaturedProducts = asyncHandler(async (req: Request, res: Response) => {
   const city = (req.query.city as string)?.trim() || undefined;
-  return sendSuccess(res, await integrationService.listFeaturedProducts(city));
+  const coords = parseOptionalQueryCoords(req);
+  return sendSuccess(res, await integrationService.listFeaturedProducts(city, coords));
 });
 
 // ---------------------------------------------------------------------------
@@ -102,12 +121,14 @@ export const addRecentlyViewed = asyncHandler(async (req: Request, res: Response
 
 export const listRecentlyViewed = asyncHandler(async (req: Request, res: Response) => {
   const city = (req.query.city as string)?.trim() || undefined;
-  return sendSuccess(res, await integrationService.listRecentlyViewed(req.user!.id, city));
+  const coords = parseOptionalQueryCoords(req);
+  return sendSuccess(res, await integrationService.listRecentlyViewed(req.user!.id, city, coords));
 });
 
 export const listRecommended = asyncHandler(async (req: Request, res: Response) => {
   const city = (req.query.city as string)?.trim() || undefined;
-  return sendSuccess(res, await integrationService.listRecommended(req.user!.id, city));
+  const coords = parseOptionalQueryCoords(req);
+  return sendSuccess(res, await integrationService.listRecommended(req.user!.id, city, coords));
 });
 
 // ---------------------------------------------------------------------------

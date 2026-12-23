@@ -1,14 +1,14 @@
-# VegaMart Non-Destructive Rollback Plan (`VEGAMART-001` – `VEGAMART-008`)
+# VegaMart Non-Destructive Rollback Plan (`VEGAMART-001` – `VEGAMART-018` / `VEGAMART-FINAL`)
 
-> **Core Safety Principle:** All new database migrations (`20261223000000`–`20261223030000`) are strictly additive. Rolling back the application **does not** require dropping columns/tables, deleting `_prisma_migrations` history rows, or overwriting customer/order data with an older DB backup.
+> **Core Safety Principle:** All new database migrations (`20261223000000`–`20261223040000`) are strictly additive (`ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`). Rolling back the application **does not** require dropping columns/tables, deleting `_prisma_migrations` history rows, or overwriting newer customer/order/vendor data with an older database dump.
 
 ---
 
 ## 1. When to Roll Back vs. Forward-Fix
 
-- **Roll back application release immediately** if critical routes (`/api/v1/health`, checkout, login, storefront rendering, PM2 boot) fail after deployment.
-- **Never restore an older DB snapshot** during a routine application rollback—restoring a pre-deploy dump would permanently delete orders, payments, users, and custom categories created after the upgrade went live.
-- Reserve full DB backup restore **only** for catastrophic hardware/storage corruption with explicit project owner approval.
+- **Roll back the application release immediately** if critical health checks (`/api/v1/health`, `/`, login, checkout, product editing, PM2 boot) fail after deployment.
+- **Never restore an old DB backup** during a routine application rollback—doing so would permanently erase orders, payments, users, custom categories, and social links created after deployment.
+- Reserve full DB backup restoration **only** for catastrophic storage/data corruption with explicit project owner authorization.
 
 ---
 
@@ -18,16 +18,14 @@
 ```bash
 sudo vegamart rollback
 ```
-This runs `deploy/rollback.sh`:
-1. Switches `/opt/vegamart/current` symlink back to the previous release directory in `/opt/vegamart/releases/`.
-2. Uses the previous release's existing `node_modules/.prisma/client` and built `dist/` / `.output/` bundles (additive DB columns remain harmlessly ignored).
+Executes `deploy/rollback.sh`:
+1. Switches `/opt/vegamart/current` symlink back to the previous release directory under `/opt/vegamart/releases/`.
+2. Preserves the previous release's built `dist/`, `.output/`, and `node_modules/.prisma/client` (new additive DB columns/tables are harmlessly ignored).
 3. Restarts PM2 cleanly and verifies health checks (`http://127.0.0.1:3000/` and `http://127.0.0.1:8080/api/v1/health`).
 
 ### Option B: Manual Git Checkout Rollback (Non-Symlink VPS Setup)
 ```bash
 cd /path/to/vegamart
-
-# Identify prior healthy commit SHA, then deploy it cleanly without touching database schema:
 git checkout <PREVIOUS_HEALTHY_COMMIT_SHA>
 
 cd backend
@@ -37,16 +35,15 @@ npm run build
 npm prune --omit=dev
 
 cd ../gali-connect-main
-npm ci --no-audit --no-fund
+npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 NITRO_PRESET=node-server npm run build
 
 pm2 reload ecosystem.config.js --update-env || pm2 restart all --update-env
 pm2 save
 ```
 
-After rolling back code:
+After rolling back code, selectively clear only catalog/vendor/category Redis keys (never `FLUSHALL` / `FLUSHDB`):
 ```bash
-# Invalidate only catalog/vendor/category Redis keys (keep rate limits & sessions intact)
 for p in "vendors:*" "vendor:*" "products:*" "product:*" "categories:*" "category:*"; do
   redis-cli -u "$REDIS_URL" --scan --pattern "$p" | xargs -r redis-cli -u "$REDIS_URL" del >/dev/null
 done
@@ -56,31 +53,34 @@ done
 
 ## 3. Feature-Level Emergency Mitigation Without Code Rollback
 
-- **Personal Storefront / Vendor PWA Issue:** Admin disables `personal_store_enabled` per affected vendor (or all enabled vendors) via `/admin/vendors` -> **Disable Personal Store**. All web traffic falls back immediately to ordinary marketplace vendor/product pages while database records remain intact.
-- **Map Tile Provider Issue:** Toggle map tile configuration in UI / environment without altering orders or database state.
+- **Personal Storefront / Vendor PWA Issue:** Admin disables `personal_store_enabled` per affected vendor (or affected stores) via `/admin/vendors` -> **Disable Personal Store**. Web visits return to ordinary marketplace listings while installed vendor apps enter `"Store App Currently Unavailable"` with zero marketplace redirect and zero data loss.
+- **Vendor Social Link Display Issue:** Vendor (or DB admin setting `is_active = false` cleanly) hides affected social link entries immediately without touching code or other store data.
+- **Product Editing / Budget Filter Issue:** Both `/products` and `/vendors/:id` fall back cleanly when filter parameters are omitted; category/product relationships remain non-destructively intact in PostgreSQL.
 
 ---
 
 ## 4. Service Worker Upgrade & Rollback Strategy (`public/sw.js`)
 
-- Because `public/sw.js` enforces network-first navigation with separate cache namespaces (`vegamart-v6`, `vegamart-store-<slug>-v6`, `vegamart-store-icons-v6`) and Nginx serves `/sw.js` with `Cache-Control: no-cache, no-store, must-revalidate`:
-  1. Reverting `public/sw.js` to a prior version automatically deletes `vegamart-v6` / mismatched caches inside `activate` (`caches.keys()` cleanup) as soon as returning browsers check `/sw.js`.
-  2. If rolling back via manual file restore where an earlier `sw.js` had a different `CACHE_NAME`, bump `CACHE_NAME` string slightly (e.g. `vegamart-v5-rollback`) and rebuild `gali-connect-main` so browsers detect a byte change in `/sw.js`, trigger `install` -> `skipWaiting()` -> `activate`, and purge `vegamart-v6` caches on user navigation.
-  3. Notice `sw.js` excludes `/api`, `/ws`, `manifest.webmanifest`, and auth/cart/checkout/order mutations, so live API calls are unaffected by cached HTML shells.
+- `public/sw.js` uses `CACHE_NAME = "vegamart-v8"` alongside separate `MAP_CACHE_NAME` and `STORE_ICON_CACHE`, and Nginx serves `/sw.js` with `Cache-Control: no-cache, no-store, must-revalidate`.
+- If rolling back `public/sw.js`:
+  1. Ensure the rolled-back `public/sw.js` carries a distinct `CACHE_NAME` (or bump e.g. `vegamart-v8-rollback`) so returning browsers detect a byte diff on `/sw.js`, fire `install` -> `skipWaiting()` -> `activate`, and purge `vegamart-v8` / store caches cleanly.
+  2. Notice `sw.js` excludes `/api`, `/ws`, `manifest.webmanifest`, and auth/cart/checkout/order routes from caching, so live transactions remain unaffected.
 
 ---
 
 ## 5. Compatibility With Data Created After Deployment
 
-- Any `selected_image_id` on `OrderItem` / `CartItem` remains safely preserved in PostgreSQL even if the previous release code ignores that column; historical fallback images display cleanly.
-- Any `vendor_custom_categories` rows and `VendorProfile.category_id` values remain intact in PostgreSQL; `VendorProfile.category` legacy text stays synchronized for backward compatibility with older code.
-- Any `personal_store_enabled` flags remain persisted in PostgreSQL (`vendor_profiles`) without breaking older queries after `npx prisma generate` against the rolled-back schema.
+- `vendor_social_links` table rows created after deploy remain intact and safely ignored by pre-VEGAMART-014 code.
+- `selected_image_id` on `OrderItem` / `CartItem` stays safely persisted in PostgreSQL; older code falls back to default product images.
+- `vendor_custom_categories` and `VendorProfile.category_id` remain non-destructive; `VendorProfile.category` string remains synchronized for backward compatibility.
+- `personal_store_enabled` defaults to `false` and remains safely ignored if rolled back prior to VEGAMART-006.
+- `VEGAMART-018` introduced **zero schema migrations**; rolling back application code leaves existing `latitude`, `longitude`, `delivery_radius_km`, and `vendor_daily_locations` records completely intact.
 
 ---
 
 ## 6. Emergency Full Database Restore (Catastrophic Failure Only)
 
-Use **only** if database corruption occurred and owner approved data-window loss up to the backup timestamp:
+Execute **only** after explicit owner authorization:
 ```bash
 sudo vegamart restore /opt/vegamart/shared/backups/<verified-pre-deploy-backup>.sql.gz
 ```

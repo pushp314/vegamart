@@ -5,9 +5,12 @@ import asyncHandler from "../utils/asyncHandler";
 import {
   formatCanonicalCityName,
   getKnownCityCenter,
+  KNOWN_CITIES,
   normalizeCityName,
   reverseGeocodeCoords,
 } from "../utils/geocoding";
+import { hasValidCoordinates, haversineDistanceKm } from "../utils/geo";
+import { cacheService } from "../database/cache";
 import { calculateStoreAvailability } from "../utils/store-schedule";
 import { routingService } from "../modules/tracking/route.provider";
 
@@ -223,4 +226,108 @@ export const getDirections = asyncHandler(async (req: Request, res: Response) =>
     durationMinutes: Math.max(1, Math.round(result.durationSeconds / 60)),
     provider: result.provider,
   });
+});
+
+export interface NearbyPlacePreview {
+  name: string;
+  place_type: string;
+  distance_km: number;
+}
+
+export const getNearbyPlacesPreview = asyncHandler(async (req: Request, res: Response) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  const rawRadius = Number(req.query.radius_km ?? req.query.radius ?? 5);
+  const radiusKm = Math.min(50, Math.max(0.5, Number.isFinite(rawRadius) ? rawRadius : 5));
+
+  if (!hasValidCoordinates(lat, lng)) {
+    return sendSuccess(res, {
+      places: [] as NearbyPlacePreview[],
+      radius_km: radiusKm,
+      informational_only: true,
+      source: "none",
+    });
+  }
+
+  const cacheKey = `nearby_places:${lat.toFixed(2)}:${lng.toFixed(2)}:${radiusKm.toFixed(1)}`;
+  const payload = await cacheService.remember(
+    "vendor",
+    cacheKey,
+    async () => {
+      const seen = new Map<string, NearbyPlacePreview>();
+      let source: "openstreetmap" | "known_cities" = "known_cities";
+
+      // Query free OpenStreetMap Overpass API for nearby villages, towns, and localities
+      try {
+        const radiusMeters = Math.round(radiusKm * 1000);
+        const overpassQuery = `[out:json][timeout:4];node["place"~"^(city|town|village|hamlet|suburb|neighbourhood|locality)$"](around:${radiusMeters},${lat},${lng});out body 40;`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const osmRes = await fetch("https://overpass-api.de/api/interpreter", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "VegaMart/1.0 (contact@vegamart.in)",
+          },
+          body: `data=${encodeURIComponent(overpassQuery)}`,
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (osmRes.ok) {
+          const json: any = await osmRes.json();
+          const elements: any[] = Array.isArray(json?.elements) ? json.elements : [];
+          for (const el of elements) {
+            const name = (el?.tags?.name || el?.tags?.["name:en"] || "").trim();
+            const pLat = Number(el?.lat);
+            const pLng = Number(el?.lon);
+            if (!name || !hasValidCoordinates(pLat, pLng)) continue;
+            const distKm = haversineDistanceKm(lat, lng, pLat, pLng);
+            if (distKm > radiusKm + 1e-6) continue;
+            const key = name.toLowerCase();
+            if (!seen.has(key)) {
+              seen.set(key, {
+                name,
+                place_type: String(el?.tags?.place || "locality"),
+                distance_km: Math.round(distKm * 10) / 10,
+              });
+            }
+          }
+          if (seen.size > 0) {
+            source = "openstreetmap";
+          }
+        }
+      } catch {
+        // Fallback gracefully to known cities dataset below
+      }
+
+      for (const kc of KNOWN_CITIES) {
+        const distKm = haversineDistanceKm(lat, lng, kc.lat, kc.lng);
+        if (distKm <= radiusKm + 1e-6) {
+          const key = kc.name.toLowerCase();
+          if (!seen.has(key)) {
+            seen.set(key, {
+              name: kc.name,
+              place_type: "town",
+              distance_km: Math.round(distKm * 10) / 10,
+            });
+          }
+        }
+      }
+
+      const places = [...seen.values()]
+        .sort((a, b) => a.distance_km - b.distance_km || a.name.localeCompare(b.name))
+        .slice(0, 25);
+
+      return {
+        places,
+        radius_km: radiusKm,
+        informational_only: true,
+        source,
+      };
+    },
+    1800
+  );
+
+  return sendSuccess(res, payload);
 });

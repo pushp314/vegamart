@@ -66,6 +66,8 @@ export const listProductsQuerySchema = z.object({
   per_page: z.coerce.number().int().min(1).max(200).optional(),
   q: z.string().trim().max(160).optional(),
   city: z.string().trim().max(100).optional(),
+  lat: z.coerce.number().min(-90).max(90).optional(),
+  lng: z.coerce.number().min(-180).max(180).optional(),
   vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
   category_id: z.string().uuid("category_id must be a valid UUID.").optional(),
   subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional(),

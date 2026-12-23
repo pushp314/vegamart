@@ -26,6 +26,7 @@ import { HttpStatus } from "../utils/httpStatus";
 import { realtime } from "../realtime/realtime";
 import { calculateStoreAvailability } from "../utils/store-schedule";
 import { normalizeCityName } from "../utils/geocoding";
+import { evaluateVendorCoverage, hasValidCoordinates } from "../utils/geo";
 import type {
   CreateOrderAliasBody,
   RingBellBody,
@@ -371,24 +372,24 @@ export const integrationService = {
     }));
   },
 
-  async listTrendingProducts(city?: string) {
+  async listTrendingProducts(city?: string, coords?: { lat?: number; lng?: number }) {
     const { rows } = await productRepo.listProducts(
-      { isAvailable: true, sort: "rating", city },
+      { isAvailable: true, sort: "rating", city, lat: coords?.lat, lng: coords?.lng },
       0,
       10
     );
     return rows;
   },
 
-  async listFeaturedProducts(city?: string) {
+  async listFeaturedProducts(city?: string, coords?: { lat?: number; lng?: number }) {
     let { rows } = await productRepo.listProducts(
-      { isAvailable: true, isFeatured: true, sort: "featured", city },
+      { isAvailable: true, isFeatured: true, sort: "featured", city, lat: coords?.lat, lng: coords?.lng },
       0,
       10
     );
     if (rows.length === 0) {
       const fallback = await productRepo.listProducts(
-        { isAvailable: true, sort: "rating", city },
+        { isAvailable: true, sort: "rating", city, lat: coords?.lat, lng: coords?.lng },
         0,
         10
       );
@@ -420,9 +421,10 @@ export const integrationService = {
     return { ok: true };
   },
 
-  async listRecentlyViewed(userId: string, city?: string) {
+  async listRecentlyViewed(userId: string, city?: string, coords?: { lat?: number; lng?: number }) {
     const cleanCity = (city || "").trim();
     const normCity = normalizeCityName(cleanCity);
+    const useCoords = hasValidCoordinates(coords?.lat, coords?.lng);
     const rows = await prisma.recentlyViewed.findMany({
       where: {
         user_id: userId,
@@ -433,7 +435,7 @@ export const integrationService = {
           vendor: {
             status: "APPROVED",
             deleted_at: null,
-            ...(cleanCity ? { city: { contains: normCity || cleanCity, mode: "insensitive" } } : {}),
+            ...(cleanCity && !useCoords ? { city: { contains: normCity || cleanCity, mode: "insensitive" } } : {}),
           },
         },
       },
@@ -478,7 +480,20 @@ export const integrationService = {
         viewed_at: true,
       },
     });
-    return rows.map((r) => {
+    const filteredRows = useCoords
+      ? rows.filter((r) =>
+          evaluateVendorCoverage({
+            customerLat: coords?.lat,
+            customerLng: coords?.lng,
+            customerCity: cleanCity,
+            vendorLat: r.product.vendor.latitude,
+            vendorLng: r.product.vendor.longitude,
+            vendorCity: r.product.vendor.city,
+            deliveryRadiusKm: r.product.vendor.delivery_radius_km,
+          }).isCovered
+        )
+      : rows;
+    return filteredRows.map((r) => {
       const availability = calculateStoreAvailability(r.product.vendor);
       return {
         viewed_at: r.viewed_at,
@@ -516,9 +531,10 @@ export const integrationService = {
     });
   },
 
-  async listRecommended(userId: string, city?: string) {
+  async listRecommended(userId: string, city?: string, coords?: { lat?: number; lng?: number }) {
     const cleanCity = (city || "").trim();
     const normCity = normalizeCityName(cleanCity);
+    const useCoords = hasValidCoordinates(coords?.lat, coords?.lng);
     const viewed = await prisma.recentlyViewed.findMany({
       where: { user_id: userId },
       orderBy: { viewed_at: "desc" },
@@ -548,7 +564,7 @@ export const integrationService = {
       vendor: {
         status: "APPROVED",
         deleted_at: null,
-        ...(cleanCity ? { city: { contains: normCity || cleanCity, mode: "insensitive" } } : {}),
+        ...(cleanCity && !useCoords ? { city: { contains: normCity || cleanCity, mode: "insensitive" } } : {}),
       },
     };
     if (categoryIds.size > 0) {
@@ -642,7 +658,21 @@ export const integrationService = {
       });
     }
 
-    return rows.map((p) => {
+    const finalRows = useCoords
+      ? rows.filter((p) =>
+          evaluateVendorCoverage({
+            customerLat: coords?.lat,
+            customerLng: coords?.lng,
+            customerCity: cleanCity,
+            vendorLat: p.vendor.latitude,
+            vendorLng: p.vendor.longitude,
+            vendorCity: p.vendor.city,
+            deliveryRadiusKm: p.vendor.delivery_radius_km,
+          }).isCovered
+        )
+      : rows;
+
+    return finalRows.map((p) => {
       const availability = calculateStoreAvailability(p.vendor);
       return {
         id: p.id,

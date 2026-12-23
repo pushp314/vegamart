@@ -1,11 +1,5 @@
-import { useEffect } from "react";
-import {
-  createFileRoute,
-  Link,
-  Outlet,
-  useNavigate,
-  useRouterState,
-} from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { createFileRoute, Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ArrowRight, Store } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -50,6 +44,11 @@ function StorefrontLayoutRoute() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const scopeController = useStorefrontScopeController();
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
 
   const { data: liveVendorRes } = useQuery({
     queryKey: ["storefrontVendor", vendorSlug],
@@ -85,10 +84,10 @@ function StorefrontLayoutRoute() {
       : "/vendors";
 
   useEffect(() => {
-    if (vendor && isApproved && !isEligible && !isStandalonePwa()) {
+    if (hydrated && vendor && isApproved && !isEligible && !isStandalonePwa()) {
       navigate({ to: marketplaceFallbackUrl as never, replace: true });
     }
-  }, [vendor, isApproved, isEligible, marketplaceFallbackUrl, navigate]);
+  }, [hydrated, vendor, isApproved, isEligible, marketplaceFallbackUrl, navigate]);
 
   if (!vendor || !isApproved) {
     return (
@@ -109,7 +108,7 @@ function StorefrontLayoutRoute() {
   }
 
   if (!isEligible) {
-    const standalone = isStandalonePwa();
+    const standalone = hydrated ? isStandalonePwa() : true;
     return (
       <div className="min-h-screen bg-background flex items-center justify-center p-6">
         <div className="w-full max-w-md rounded-3xl border bg-card p-8 text-center shadow-soft space-y-4">
@@ -133,7 +132,7 @@ function StorefrontLayoutRoute() {
               </>
             )}
           </p>
-          {!standalone && (
+          {hydrated && !standalone && (
             <a
               href={marketplaceFallbackUrl}
               className="inline-flex items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground px-5 py-3 text-xs font-bold shadow-sm hover:bg-primary/90"

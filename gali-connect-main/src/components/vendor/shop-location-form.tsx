@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { MapLayerToggle } from "@/components/maps/MapLayerToggle";
 import { MAP_LAYERS, type MapLayerType } from "@/components/maps/map-layers";
+import { NearbyCoveragePreview } from "@/components/vendor/nearby-coverage-preview";
 
 // Fix Leaflet icon issue
 import L from "leaflet";
@@ -110,7 +111,7 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
         setIsLocating(false);
         toast.error("Unable to retrieve your location. Please check browser permissions.");
       },
-      { timeout: 10000, enableHighAccuracy: true }
+      { timeout: 10000, enableHighAccuracy: true },
     );
   };
 
@@ -148,7 +149,9 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
         toast.success("Location & city extracted from link");
         setMapLink("");
       } else {
-        toast.error("Could not find coordinates in this link. Try a different format or click directly on the map.");
+        toast.error(
+          "Could not find coordinates in this link. Try a different format or click directly on the map.",
+        );
       }
     } catch {
       toast.error("Invalid link format");
@@ -204,10 +207,13 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
       throw new Error(res.error?.message || locRes.error?.message || "Failed to save location");
     },
     onSuccess: () => {
-      toast.success("Shop location & service city saved successfully");
+      toast.success("Shop location & delivery radius saved successfully");
       queryClient.invalidateQueries({ queryKey: ["vendorProfile"] });
+      queryClient.invalidateQueries({ queryKey: ["vendor"] });
       queryClient.invalidateQueries({ queryKey: ["vendors"] });
+      queryClient.invalidateQueries({ queryKey: ["allVendors"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["nearbyDailyLocations"] });
       queryClient.invalidateQueries({ queryKey: ["serviceableCities"] });
     },
     onError: (err: any) => {
@@ -237,8 +243,7 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
 
   const known = KNOWN_CITY_COORDS[normalizeCityName(city || vendorProfile?.city)];
   const defaultCenter =
-    position ||
-    (known ? new L.LatLng(known.lat, known.lng) : new L.LatLng(21.1938, 81.3509));
+    position || (known ? new L.LatLng(known.lat, known.lng) : new L.LatLng(21.1938, 81.3509));
 
   return (
     <Card>
@@ -265,7 +270,11 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
             disabled={isLocating}
             className="flex-shrink-0"
           >
-            {isLocating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Navigation className="mr-2 h-4 w-4" />}
+            {isLocating ? (
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            ) : (
+              <Navigation className="mr-2 h-4 w-4" />
+            )}
             Current Location
           </Button>
           <div className="flex flex-1 gap-2">
@@ -397,6 +406,13 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
               className="flex-1"
             />
           </div>
+          {position && (
+            <NearbyCoveragePreview
+              latitude={position.lat}
+              longitude={position.lng}
+              radiusKm={radiusKm}
+            />
+          )}
         </div>
 
         <Button

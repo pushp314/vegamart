@@ -44,6 +44,7 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
     cities,
     addresses,
     setSelectedAddress,
+    setManualLocation,
     deleteAddress,
     activeAddress,
     detectLocation,
@@ -74,13 +75,11 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
     if (!q) {
       // By default, only show cities that have vendors or the current selected city
       return cities.filter(
-        (c) => c.vendor_count > 0 || c.city.toLowerCase() === selectedCity.toLowerCase()
+        (c) => c.vendor_count > 0 || c.city.toLowerCase() === selectedCity.toLowerCase(),
       );
     }
     return cities.filter(
-      (c) =>
-        c.city.toLowerCase().includes(q) ||
-        (c.state && c.state.toLowerCase().includes(q))
+      (c) => c.city.toLowerCase().includes(q) || (c.state && c.state.toLowerCase().includes(q)),
     );
   }, [cities, searchTerm, selectedCity]);
 
@@ -110,19 +109,35 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
         onOpenChange(false);
       }
     } catch (err: any) {
-      toast.error(err?.message || "Could not detect GPS location. Please choose an address or city.");
+      toast.error(
+        err?.message || "Could not detect GPS location. Please choose an address or city.",
+      );
     }
   };
 
   const handleSaveNewAddress = async (data: AddressData) => {
     try {
-      const res = await api.post<any>("/users/me/addresses", data);
-      const newAddr = res?.data?.data || res?.data;
-      queryClient.invalidateQueries({ queryKey: ["addresses"] });
-      if (newAddr) {
-        setSelectedAddress(newAddr);
+      if (isAuthenticated) {
+        const res = await api.post<any>("/users/me/addresses", data);
+        const newAddr = res?.data?.data || res?.data;
+        queryClient.invalidateQueries({ queryKey: ["addresses"] });
+        if (newAddr) {
+          setSelectedAddress(newAddr);
+        }
+        toast.success("New delivery address saved!");
+      } else if (data.latitude && data.longitude) {
+        setManualLocation({
+          latitude: Number(data.latitude),
+          longitude: Number(data.longitude),
+          line1: data.line1 || data.line2 || data.city,
+          city: data.city,
+          state: data.state,
+        });
+        toast.success(`Location pinned: ${data.line1 || data.city || "Selected Area"}`);
+      } else {
+        toast.error("Please pin a location on the map or sign in to save this address.");
+        return;
       }
-      toast.success("New delivery address saved!");
       setIsAddAddressOpen(false);
       onOpenChange(false);
     } catch (err: any) {
@@ -133,7 +148,8 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
   const getAddressIcon = (label?: string) => {
     const lower = (label || "").toLowerCase();
     if (lower.includes("home")) return <Home className="h-4 w-4" />;
-    if (lower.includes("work") || lower.includes("office")) return <Briefcase className="h-4 w-4" />;
+    if (lower.includes("work") || lower.includes("office"))
+      return <Briefcase className="h-4 w-4" />;
     return <MapPin className="h-4 w-4" />;
   };
 
@@ -169,7 +185,9 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
                   ) : (
                     <Navigation className="h-4 w-4 text-primary fill-primary/20" />
                   )}
-                  <span>{isLocating ? "Detecting current location..." : "Use Current Location (GPS)"}</span>
+                  <span>
+                    {isLocating ? "Detecting current location..." : "Use Current Location (GPS)"}
+                  </span>
                 </div>
                 <span className="text-[11px] font-extrabold bg-primary text-primary-foreground px-2 py-0.5 rounded-full">
                   Auto-detect
@@ -291,16 +309,31 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
                   </div>
                 )
               ) : (
-                <div className="rounded-xl border border-border/60 bg-muted/30 p-3 flex items-center justify-between gap-3">
-                  <div className="text-xs text-muted-foreground">
-                    <span className="font-semibold text-foreground">Have saved addresses?</span>
-                    <p className="text-[11px]">Log in to access your saved home and work locations.</p>
+                <div className="rounded-xl border border-border/60 bg-muted/30 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-muted-foreground min-w-[180px] flex-1">
+                    <span className="font-semibold text-foreground">
+                      Pin exact delivery location
+                    </span>
+                    <p className="text-[11px]">
+                      Pin on map / search an address, or sign in for saved addresses.
+                    </p>
                   </div>
-                  <Button asChild size="sm" variant="default" className="h-8 text-xs font-bold shrink-0">
-                    <Link to="/login">
-                      <LogIn className="h-3.5 w-3.5 mr-1" /> Sign In
-                    </Link>
-                  </Button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setIsAddAddressOpen(true)}
+                      className="h-8 text-xs font-bold border-primary/40 text-primary"
+                    >
+                      <MapPin className="h-3.5 w-3.5 mr-1" /> Pin Location
+                    </Button>
+                    <Button asChild size="sm" variant="default" className="h-8 text-xs font-bold">
+                      <Link to="/login">
+                        <LogIn className="h-3.5 w-3.5 mr-1" /> Sign In
+                      </Link>
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>
@@ -328,11 +361,13 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
               <div className="space-y-1 max-h-[140px] overflow-y-auto pr-0.5">
                 {filteredCities.length === 0 ? (
                   <div className="py-4 text-center text-xs text-muted-foreground">
-                    No active cities match &quot;{searchTerm}&quot;. Try &quot;Use Current Location (GPS)&quot; above.
+                    No active cities match &quot;{searchTerm}&quot;. Try &quot;Use Current Location
+                    (GPS)&quot; above.
                   </div>
                 ) : (
                   filteredCities.map((c) => {
-                    const isSelected = selectedCity.trim().toLowerCase() === c.city.trim().toLowerCase();
+                    const isSelected =
+                      selectedCity.trim().toLowerCase() === c.city.trim().toLowerCase();
                     return (
                       <button
                         key={c.city}
@@ -347,7 +382,9 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div
                             className={`grid h-7 w-7 shrink-0 place-items-center rounded-lg ${
-                              isSelected ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground"
+                              isSelected
+                                ? "bg-primary text-primary-foreground"
+                                : "bg-muted text-muted-foreground"
                             }`}
                           >
                             <Store className="h-3.5 w-3.5" />
@@ -362,7 +399,11 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
                               )}
                             </div>
                             <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-                              <span>{c.city.toLowerCase() === "sakti" ? "Chhattisgarh" : (c.state || "Chhattisgarh")}</span>
+                              <span>
+                                {c.city.toLowerCase() === "sakti"
+                                  ? "Chhattisgarh"
+                                  : c.state || "Chhattisgarh"}
+                              </span>
                               {c.vendor_count > 0 && (
                                 <>
                                   <span>•</span>

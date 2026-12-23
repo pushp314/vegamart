@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
-import { citiesMatch, normalizeCityName } from "@/lib/deliverability";
+import { citiesMatch, hasValidCoordinates, normalizeCityName } from "@/lib/deliverability";
 
 export interface AppLocation {
   latitude: number;
@@ -64,13 +64,7 @@ function readStoredGeoLoc(): AppLocation | null {
     const raw = localStorage.getItem(GEO_LOC_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed.latitude === "number" &&
-      typeof parsed.longitude === "number" &&
-      parsed.latitude > 5 &&
-      parsed.longitude > 60
-    ) {
+    if (parsed && hasValidCoordinates(parsed.latitude, parsed.longitude)) {
       return parsed;
     }
   } catch {
@@ -94,7 +88,15 @@ export function useLocation() {
     const raw = citiesRes?.data;
     if (Array.isArray(raw) && raw.length > 0) return raw;
     return [
-      { city: "Sakti", state: "Chhattisgarh", vendor_count: 0, open_vendor_count: 0, latitude: 21.959, longitude: 82.961, delivery_radius_km: 10 },
+      {
+        city: "Sakti",
+        state: "Chhattisgarh",
+        vendor_count: 0,
+        open_vendor_count: 0,
+        latitude: 21.959,
+        longitude: 82.961,
+        delivery_radius_km: 10,
+      },
     ];
   }, [citiesRes?.data]);
 
@@ -107,8 +109,7 @@ export function useLocation() {
 
   const rawAddresses = addrRes?.data?.data || addrRes?.data || [];
   const addresses: any[] = Array.isArray(rawAddresses) ? rawAddresses : [];
-  const defaultAddress =
-    addresses.find((a: any) => a.is_default) || addresses[0];
+  const defaultAddress = addresses.find((a: any) => a.is_default) || addresses[0];
 
   // 3. Shared local city, selected address, and GPS location across all hook callers
   const [selectedCity, setSelectedCityState] = useState<string>(() => {
@@ -223,7 +224,14 @@ export function useLocation() {
       queryClient.invalidateQueries({ queryKey: ["recommended_products"] });
       queryClient.invalidateQueries({ queryKey: ["recently_viewed"] });
     },
-    [queryClient, geoLoc?.city, addresses, selectedAddressId, persistGeoLoc, persistSelectedAddressId],
+    [
+      queryClient,
+      geoLoc?.city,
+      addresses,
+      selectedAddressId,
+      persistGeoLoc,
+      persistSelectedAddressId,
+    ],
   );
 
   const setSelectedAddress = useCallback(
@@ -252,7 +260,7 @@ export function useLocation() {
       queryClient.invalidateQueries({ queryKey: ["recommended_products"] });
       queryClient.invalidateQueries({ queryKey: ["recently_viewed"] });
     },
-    [isAuthenticated, persistSelectedAddressId, persistGeoLoc, queryClient]
+    [isAuthenticated, persistSelectedAddressId, persistGeoLoc, queryClient],
   );
 
   const deleteAddress = useCallback(
@@ -269,7 +277,31 @@ export function useLocation() {
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["vendors"] });
     },
-    [selectedAddressId, persistSelectedAddressId, queryClient]
+    [selectedAddressId, persistSelectedAddressId, queryClient],
+  );
+
+  const setManualLocation = useCallback(
+    (loc: AppLocation) => {
+      if (!hasValidCoordinates(loc.latitude, loc.longitude)) return;
+      persistSelectedAddressId("");
+      persistGeoLoc(loc);
+      if (loc.city && normalizeCityName(loc.city) !== "city") {
+        localStorage.setItem(CITY_STORAGE_KEY, loc.city.trim());
+        setSelectedCityState(loc.city.trim());
+        window.dispatchEvent(new CustomEvent(CITY_CHANGE_EVENT, { detail: loc.city.trim() }));
+      }
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["vendors"] });
+      queryClient.invalidateQueries({ queryKey: ["allVendors"] });
+      queryClient.invalidateQueries({ queryKey: ["nearbyDailyLocations"] });
+      queryClient.invalidateQueries({ queryKey: ["featured-products"] });
+      queryClient.invalidateQueries({ queryKey: ["recommended_products"] });
+      queryClient.invalidateQueries({ queryKey: ["recently_viewed"] });
+      queryClient.invalidateQueries({ queryKey: ["homeFilteredProducts"] });
+      queryClient.invalidateQueries({ queryKey: ["categoryVendors"] });
+      queryClient.invalidateQueries({ queryKey: ["categoryProducts"] });
+    },
+    [persistSelectedAddressId, persistGeoLoc, queryClient],
   );
 
   // 4. GPS Auto-detection with reverse-geocoding
@@ -360,39 +392,43 @@ export function useLocation() {
     const cityNorm = normalizeCityName(selectedCity);
     const knownCenter = KNOWN_CITY_COORDS[cityNorm] || null;
 
-    // 1. If explicit saved address was selected by the customer (and matches selectedCity if one is set)
+    // 1. Explicitly selected saved address ALWAYS takes precedence (cross-city/village delivery allowed inside radius)
     if (selectedAddressId && addresses.length > 0) {
       const match = addresses.find((a: any) => a.id === selectedAddressId);
-      if (match && (!selectedCity || citiesMatch(match.city, selectedCity))) {
+      if (match) {
         return match;
       }
     }
-    // 2. If customer explicitly used GPS "Current Location" (and matches selectedCity if one is set)
-    if (geoLoc && geoLoc.latitude && geoLoc.longitude) {
-      if (!selectedCity || !geoLoc.city || citiesMatch(geoLoc.city, selectedCity)) {
-        return geoLoc;
-      }
+    // 2. Explicit GPS or manually pinned/geocoded coordinates ALWAYS take precedence
+    if (geoLoc && hasValidCoordinates(geoLoc.latitude, geoLoc.longitude)) {
+      return geoLoc;
     }
-    // 3. If customer has a default address in the selected city
-    if (defaultAddress && defaultAddress.city && citiesMatch(defaultAddress.city, selectedCity)) {
+    // 3. Default saved address (regardless of city name, coordinates govern coverage)
+    if (
+      defaultAddress &&
+      (hasValidCoordinates(defaultAddress.latitude, defaultAddress.longitude) ||
+        defaultAddress.city)
+    ) {
       return defaultAddress;
     }
-    // 4. Default saved address ONLY when no specific city was picked yet
-    if (!selectedCity && defaultAddress && defaultAddress.city) {
-      return defaultAddress;
-    }
-    // 5. Fallback city center (prefer backend city coords -> KNOWN_CITY_COORDS -> never fall back to Sakti for another city!)
+    // 4. Limited fallback city center when no saved address or GPS/map coordinates exist
     const targetCity = selectedCity || "Sakti";
-    const fallbackLat = currentCityObj?.latitude ?? knownCenter?.lat ?? (cityNorm === "sakti" ? 21.959 : null);
-    const fallbackLng = currentCityObj?.longitude ?? knownCenter?.lng ?? (cityNorm === "sakti" ? 82.961 : null);
+    const fallbackLat =
+      currentCityObj?.latitude ?? knownCenter?.lat ?? (cityNorm === "sakti" ? 21.959 : null);
+    const fallbackLng =
+      currentCityObj?.longitude ?? knownCenter?.lng ?? (cityNorm === "sakti" ? 82.961 : null);
     return {
       city: targetCity,
       line1: targetCity,
       state: currentCityObj?.state ?? knownCenter?.state,
       latitude: fallbackLat,
       longitude: fallbackLng,
+      is_city_fallback: true,
     };
   }, [selectedAddressId, addresses, geoLoc, defaultAddress, selectedCity, currentCityObj]);
+
+  const hasCoordinates = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
+  const isUsingCityFallback = Boolean((activeAddress as any)?.is_city_fallback);
 
   // 6. Display Location label for header and navbar
   const displayLocation = useMemo(() => {
@@ -408,7 +444,10 @@ export function useLocation() {
       }
       if (city) {
         const statePart =
-          activeAddress.state || currentCityObj?.state || KNOWN_CITY_COORDS[normalizeCityName(city)]?.state || "";
+          activeAddress.state ||
+          currentCityObj?.state ||
+          KNOWN_CITY_COORDS[normalizeCityName(city)]?.state ||
+          "";
         return statePart ? `${city}, ${statePart}` : city;
       }
       if (line1) return line1;
@@ -427,8 +466,11 @@ export function useLocation() {
     addresses,
     selectedAddressId,
     setSelectedAddress,
+    setManualLocation,
     deleteAddress,
     activeAddress,
+    hasCoordinates,
+    isUsingCityFallback,
     displayLocation,
     isLocating,
     isLoadingAddresses,

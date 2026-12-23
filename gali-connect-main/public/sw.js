@@ -1,4 +1,4 @@
-const CACHE_NAME = "vegamart-v6";
+const CACHE_NAME = "vegamart-v8";
 const MAP_CACHE_NAME = "vegamart-map-tiles-v1";
 const STORE_ICON_CACHE = "vegamart-store-icons-v1";
 
@@ -45,7 +45,8 @@ function isSensitivePathname(pathname) {
 }
 
 function renderStoreOfflineResponse(slug) {
-  const homeHref = slug ? `/store/${slug}/` : "/offline";
+  const safeSlug = slug && /^[a-zA-Z0-9_-]+$/.test(slug) ? encodeURIComponent(slug) : null;
+  const homeHref = safeSlug ? `/store/${safeSlug}/` : "/offline";
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -190,11 +191,13 @@ self.addEventListener("fetch", (event) => {
           const networkRes = await fetch(request);
           if (networkRes.ok) {
             cache.put(request, networkRes.clone());
+          } else if (networkRes.status === 404 || networkRes.status === 410) {
+            cache.delete(request);
           }
           return networkRes;
         } catch {
           const cached = await cache.match(request);
-          return cached || caches.match("/icons/icon-192.png");
+          return cached || Response.error();
         }
       }),
     );

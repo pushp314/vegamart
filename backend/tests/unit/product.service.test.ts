@@ -42,7 +42,7 @@ jest.mock("../../src/database/prisma", () => ({
   default: {
     product: { update: jest.fn() },
     review: { findFirst: jest.fn(), aggregate: jest.fn() },
-    $transaction: jest.fn(),
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn({})),
   },
 }));
 
@@ -206,6 +206,7 @@ describe("product service — vendor approval guard", () => {
       expect.objectContaining({
         description: expectedUpdated,
       }),
+      expect.anything(),
     );
   });
 
@@ -221,6 +222,7 @@ describe("product service — vendor approval guard", () => {
       expect.objectContaining({
         description: null,
       }),
+      expect.anything(),
     );
   });
 });

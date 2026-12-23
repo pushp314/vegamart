@@ -1,6 +1,11 @@
 import type { Request, Response } from "express";
 
 import { vendorService } from "../services/vendor.service";
+import {
+  vendorIconService,
+  type VendorIconPurpose,
+  type VendorIconSize,
+} from "../services/vendor-icon.service";
 import { payoutService } from "../services/payout.service";
 import { discoveryService } from "../services/discovery.service";
 import { analyticsService } from "../services/analytics.service";
@@ -50,12 +55,25 @@ import type { VendorKycBody, RingBellBody } from "../validators/integration.vali
  *         description: Paginated vendor list.
  */
 export const listVendors = asyncHandler(async (req: Request, res: Response) => {
-  const query = req.query as { page?: string; per_page?: string; q?: string; city?: string; category?: string; category_id?: string; subcategory_id?: string; is_open?: string };
+  const query = req.query as {
+    page?: string;
+    per_page?: string;
+    q?: string;
+    city?: string;
+    lat?: string;
+    lng?: string;
+    category?: string;
+    category_id?: string;
+    subcategory_id?: string;
+    is_open?: string;
+  };
   const result = await vendorService.list({
     page: query.page ? Number(query.page) : undefined,
     per_page: query.per_page ? Number(query.per_page) : undefined,
     q: query.q,
     city: query.city,
+    lat: query.lat !== undefined ? Number(query.lat) : undefined,
+    lng: query.lng !== undefined ? Number(query.lng) : undefined,
     category: query.category,
     category_id: query.category_id,
     subcategory_id: query.subcategory_id,
@@ -96,16 +114,28 @@ export const listVendors = asyncHandler(async (req: Request, res: Response) => {
  *         description: Vendors sorted by distance.
  */
 export const nearbyVendors = asyncHandler(async (req: Request, res: Response) => {
-  const query = req.query as { lat?: string; lng?: string; radius?: string; city?: string; category?: string; category_id?: string; is_open?: string; page?: string; per_page?: string };
+  const query = req.query as {
+    lat?: string;
+    lng?: string;
+    radius?: string;
+    city?: string;
+    category?: string;
+    category_id?: string;
+    subcategory_id?: string;
+    is_open?: string;
+    page?: string;
+    per_page?: string;
+  };
   const lat = Number(query.lat);
   const lng = Number(query.lng);
-  const radius = query.radius ? Number(query.radius) : 10;
+  const radius = query.radius !== undefined ? Number(query.radius) : undefined;
   const page = query.page ? Number(query.page) : 1;
   const perPage = query.per_page ? Number(query.per_page) : 20;
   const result = await vendorService.nearby(lat, lng, radius, {
     city: query.city,
     category: query.category,
     category_id: query.category_id,
+    subcategory_id: query.subcategory_id,
     isOpen: query.is_open !== undefined ? query.is_open === "true" : undefined,
     page,
     perPage,
@@ -351,11 +381,34 @@ export const getVendorBySlug = asyncHandler(async (req: Request, res: Response) 
   return sendSuccess(res, vendor);
 });
 
+export const listPublicVendorProductCategories = asyncHandler(
+  async (req: Request, res: Response) => {
+    const categories = await vendorService.getPublicProductCategories(
+      req.params.vendor_id as string,
+    );
+    return sendSuccess(res, categories);
+  },
+);
+
 export const getVendorManifestBySlug = asyncHandler(async (req: Request, res: Response) => {
   const manifest = await vendorService.getManifestBySlug(req.params.slug as string);
   res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store, max-age=0");
   return res.status(200).json(manifest);
+});
+
+export const getVendorIconBySlug = asyncHandler(async (req: Request, res: Response) => {
+  const size = (req.query.size === "192" ? 192 : 512) as VendorIconSize;
+  const purpose = (req.query.purpose === "maskable" ? "maskable" : "any") as VendorIconPurpose;
+  const pngBuffer = await vendorIconService.getIconBySlug(
+    req.params.slug as string,
+    size,
+    purpose,
+  );
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  return res.status(200).send(pngBuffer);
 });
 
 /**

@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 import { env } from "../config";
 import log from "../config/logger";
@@ -143,6 +143,35 @@ export function extractKeyFromUrl(url: string | null | undefined): string | null
   }
   
   return null;
+}
+
+export async function downloadObject(
+  key: string,
+): Promise<{ buffer: Buffer; contentType: string | null } | null> {
+  const s3 = getClient();
+  if (!s3) {
+    return null;
+  }
+  try {
+    const res = await s3.send(
+      new GetObjectCommand({
+        Bucket: env.R2_BUCKET_NAME,
+        Key: key,
+      }),
+    );
+    if (!res.Body) return null;
+    const bytes = await res.Body.transformToByteArray();
+    return {
+      buffer: Buffer.from(bytes),
+      contentType: res.ContentType ?? null,
+    };
+  } catch (error) {
+    log.warn(`[r2] Download failed for ${key}`, {
+      context: "storage",
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
 }
 
 export async function getStorageMetrics(): Promise<R2StorageMetrics> {

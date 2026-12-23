@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
-import { Star, MapPin, Clock, Search, Store } from "lucide-react";
+import { useMemo, useState, useEffect } from "react";
+import { Star, ChevronLeft, ChevronRight, Clock, Search, Store, X } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
 import { PullToRefresh } from "@/components/system/pull-to-refresh";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,8 +8,9 @@ import { api, getNearbyDailyLocations, type DailyLocationData } from "@/lib/api"
 import type { Vendor, Category, VendorProfile, Product } from "@/types";
 import { useLocation } from "@/hooks/use-location";
 import { useCart } from "@/context/cart-context";
-import { checkProductDeliverability, checkVendorDeliverability } from "@/lib/deliverability";
+import { checkProductDeliverability, checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
+import { ActiveFilterSummary, BudgetFilter } from "@/components/marketplace/filters";
 
 export const Route = createFileRoute("/categories/$categorySlug")({
   head: ({ params }) => ({
@@ -37,6 +38,12 @@ function CategoryPage() {
 
   const [viewMode, setViewMode] = useState<"vendors" | "products">("vendors");
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(null);
+  const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [productsPage, setProductsPage] = useState(1);
+
+  useEffect(() => {
+    setProductsPage(1);
+  }, [categorySlug, activeSubcategory, maxPrice, selectedCity]);
 
   const refresh = async () => {
     await Promise.all([
@@ -99,6 +106,7 @@ function CategoryPage() {
     }
   };
 
+  const hasCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
   const {
     data: vendorsRes,
     isLoading: loadingVendors,
@@ -109,11 +117,16 @@ function CategoryPage() {
       "categoryVendors",
       isAllCategory ? "all" : activeCategory?.id,
       activeSubcategory,
-      selectedCity,
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
     ],
     queryFn: () => {
       const params = new URLSearchParams({ per_page: "100" });
-      if (selectedCity) params.set("city", selectedCity);
+      if (hasCoords) {
+        params.set("lat", String(activeAddress!.latitude));
+        params.set("lng", String(activeAddress!.longitude));
+      } else if (selectedCity) {
+        params.set("city", selectedCity);
+      }
       if (!isAllCategory) {
         if (activeSubcategory) {
           params.set("subcategory_id", activeSubcategory);
@@ -137,21 +150,31 @@ function CategoryPage() {
       "categoryProducts",
       isAllCategory ? "all" : activeCategory?.id,
       activeSubcategory,
-      selectedCity,
+      maxPrice ?? "any",
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
+      productsPage,
     ],
     queryFn: () => {
-      const params = new URLSearchParams({ per_page: "100" });
-      if (selectedCity) params.set("city", selectedCity);
+      const params = new URLSearchParams({ per_page: "24", page: String(productsPage) });
+      if (hasCoords) {
+        params.set("lat", String(activeAddress!.latitude));
+        params.set("lng", String(activeAddress!.longitude));
+      } else if (selectedCity) {
+        params.set("city", selectedCity);
+      }
       if (!isAllCategory) {
         const targetCatId = activeSubcategory || activeCategory?.id;
         if (targetCatId) {
           params.set("vendor_category_id", targetCatId);
         }
       }
+      if (maxPrice !== null) {
+        params.set("max_price", String(maxPrice));
+      }
       return api.get<Product[]>(`/products?${params.toString()}`);
     },
     enabled: (isAllCategory || !!activeCategory) && viewMode === "products",
-    staleTime: 5 * 60 * 1000,
+    staleTime: 2 * 60 * 1000,
   });
 
   const { data: dailyLocationsRes } = useQuery({
@@ -185,6 +208,22 @@ function CategoryPage() {
       return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
     });
   }, [productsRes?.data, activeAddress]);
+
+  const selectedSubcategoryObj = useMemo(
+    () => (activeSubcategory ? categories.find((c) => c.id === activeSubcategory) || null : null),
+    [categories, activeSubcategory],
+  );
+  const activeFilterCategoryLabel = selectedSubcategoryObj?.name ?? activeCategory?.name ?? null;
+  const productsTotalPages = productsRes?.pagination?.total_pages ?? 1;
+
+  const resetCategoryProductsFilters = () => {
+    setMaxPrice(null);
+    setActiveSubcategory(null);
+    setProductsPage(1);
+    if (!isAllCategory) {
+      navigate({ to: "/categories/$categorySlug", params: { categorySlug: "all" } });
+    }
+  };
 
   if (loadingCats) {
     return (
@@ -320,7 +359,42 @@ function CategoryPage() {
             </div>
           </div>
 
-          <div className="p-3 lg:p-4">
+          <div className="p-3 lg:p-4 space-y-3">
+            {viewMode === "products" && (
+              <div className="space-y-3 pb-1">
+                <BudgetFilter
+                  maxPrice={maxPrice}
+                  onChange={(next) => {
+                    setMaxPrice(next);
+                    setProductsPage(1);
+                  }}
+                />
+                <ActiveFilterSummary
+                  categoryName={activeFilterCategoryLabel}
+                  onClearCategory={
+                    activeFilterCategoryLabel
+                      ? () => {
+                          setActiveSubcategory(null);
+                          setProductsPage(1);
+                          if (!isAllCategory) {
+                            navigate({
+                              to: "/categories/$categorySlug",
+                              params: { categorySlug: "all" },
+                            });
+                          }
+                        }
+                      : undefined
+                  }
+                  maxPrice={maxPrice}
+                  onClearBudget={() => {
+                    setMaxPrice(null);
+                    setProductsPage(1);
+                  }}
+                  onClearAll={resetCategoryProductsFilters}
+                  resultCount={products.length}
+                />
+              </div>
+            )}
             {viewMode === "vendors" ? (
               loadingVendors ? (
                 <div className="mt-10 text-center text-sm text-muted-foreground">Loading vendors...</div>
@@ -393,14 +467,26 @@ function CategoryPage() {
                   </button>
                 </div>
               ) : products.length === 0 ? (
-                <div className="mt-10 text-center">
+                <div className="mt-8 text-center space-y-3">
                   <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-muted text-muted-foreground">
                     <Search className="h-6 w-6" />
                   </div>
-                  <p className="mt-3 text-sm text-muted-foreground">No products found.</p>
+                  <p className="mt-3 text-sm text-muted-foreground">
+                    No products found matching your active filters.
+                  </p>
+                  {(maxPrice !== null || !isAllCategory || activeSubcategory) && (
+                    <button
+                      type="button"
+                      onClick={resetCategoryProductsFilters}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500"
+                    >
+                      <X className="h-3.5 w-3.5" /> Clear Filters
+                    </button>
+                  )}
                 </div>
               ) : (
-                <ul className="grid grid-cols-2 gap-3">
+                <>
+                  <ul className="grid grid-cols-2 gap-3">
                   {products.map((p) => {
                     const discountPercent = p.mrp > p.price ? Math.round(((p.mrp - p.price) / p.mrp) * 100) : 0;
                     const imageUrl = p.images?.[0]?.url || "https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&h=600&fit=crop";
@@ -477,6 +563,30 @@ function CategoryPage() {
                     );
                   })}
                 </ul>
+                  {productsTotalPages > 1 && (
+                    <div className="flex items-center justify-center gap-3 pt-4">
+                      <button
+                        type="button"
+                        disabled={productsPage <= 1}
+                        onClick={() => setProductsPage((p) => Math.max(1, p - 1))}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-4 py-2 text-xs font-bold disabled:opacity-40 hover:bg-muted"
+                      >
+                        <ChevronLeft className="h-4 w-4" /> Previous
+                      </button>
+                      <span className="text-xs font-bold text-muted-foreground">
+                        Page {productsPage} of {productsTotalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={productsPage >= productsTotalPages}
+                        onClick={() => setProductsPage((p) => p + 1)}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-4 py-2 text-xs font-bold disabled:opacity-40 hover:bg-muted"
+                      >
+                        Next <ChevronRight className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </>
               )
             )}
           </div>

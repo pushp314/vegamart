@@ -20,13 +20,12 @@ import {
   Search,
   X,
   MessageSquare,
-  Shapes,
   Download,
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo, useEffect, useCallback } from "react";
 import { api, authStorage, getVendorDailyLocation, WS_BASE_URL, type DailyLocationData } from "@/lib/api";
-import { citiesMatch } from "@/lib/deliverability";
+import { checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import type { Vendor, Product } from "@/types";
 import { useCart } from "@/context/cart-context";
 import { useLocation } from "@/hooks/use-location";
@@ -40,7 +39,18 @@ import { lazy, Suspense } from "react";
 import { ClientOnly } from "@/components/system/client-only";
 import { VendorBannerCarousel } from "@/components/marketplace/vendor-banner-carousel";
 import { InstallShopModal } from "@/components/marketplace/InstallShopModal";
+import {
+  ActiveFilterSummary,
+  BudgetFilter,
+  VisualCategoryFilter,
+} from "@/components/marketplace/filters";
 import { usePwaInstall } from "@/hooks/use-pwa-install";
+import {
+  getSocialPlatformMeta,
+  sanitizeSafeSocialHref,
+  SocialPlatformIcon,
+  type VendorSocialLink,
+} from "@/lib/social-platforms";
 import { normalizeVendorBanners } from "@/lib/product-display";
 import {
   buildShareVendorUrl,
@@ -113,7 +123,22 @@ export function VendorStorefrontContent({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const storefront = useOptionalStorefront();
-  const { canInstall, browserKind, isInstallSupported, isStandalone, install } = usePwaInstall();
+  const isApprovedVendor = String(initialVendor.status || "approved").toLowerCase() === "approved";
+  const initialSlug = initialVendor.slug;
+  const expectedManifestHref = initialSlug
+    ? `/store/${encodeURIComponent(initialSlug)}/manifest.webmanifest`
+    : undefined;
+  const {
+    canInstall,
+    browserKind,
+    installContext,
+    isIOSNonSafari,
+    needsFullPageEntry,
+    install,
+  } = usePwaInstall({
+    expectedManifestHref,
+    isVendorStorefrontContext: Boolean(storefront),
+  });
   const [installModalOpen, setInstallModalOpen] = useState(false);
 
   const { data: liveVendorRes } = useQuery({
@@ -193,10 +218,14 @@ export function VendorStorefrontContent({
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCustomCategoryId, setSelectedCustomCategoryId] = useState<string>("all");
+  const [selectedProductCategoryId, setSelectedProductCategoryId] = useState<string | null>(null);
+  const [maxPrice, setMaxPrice] = useState<number | null>(null);
   const PAGE_SIZE = 100;
 
   useEffect(() => {
     setSelectedCustomCategoryId("all");
+    setSelectedProductCategoryId(null);
+    setMaxPrice(null);
     setPage(1);
     setAllProducts([]);
   }, [vendor.id]);
@@ -206,6 +235,7 @@ export function VendorStorefrontContent({
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery.trim());
       setPage(1);
+      setAllProducts([]);
     }, 300);
     return () => clearTimeout(timer);
   }, [searchQuery]);
@@ -218,6 +248,14 @@ export function VendorStorefrontContent({
     product_count?: number;
   };
 
+  type VendorFallbackProductCategory = {
+    id: string;
+    name: string;
+    slug?: string;
+    image_url?: string | null;
+    icon?: string | null;
+  };
+
   const { data: customCategoriesRes } = useQuery({
     queryKey: ["vendorPublicCustomCategories", vendor.id],
     queryFn: () =>
@@ -228,9 +266,62 @@ export function VendorStorefrontContent({
     return Array.isArray(customCategoriesRes?.data) ? customCategoriesRes.data : [];
   }, [customCategoriesRes?.data]);
 
+  const usingCustomCategories = customCategories.length > 0;
+
+  const { data: fallbackCategoriesRes } = useQuery({
+    queryKey: ["vendorPublicProductCategories", vendor.id],
+    queryFn: () =>
+      api.get<VendorFallbackProductCategory[]>(`/vendors/${vendor.id}/product-categories`),
+    enabled: Boolean(vendor.id) && !usingCustomCategories,
+  });
+
+  const fallbackCategories: VendorFallbackProductCategory[] = useMemo(() => {
+    return Array.isArray(fallbackCategoriesRes?.data) ? fallbackCategoriesRes.data : [];
+  }, [fallbackCategoriesRes?.data]);
+
+  const { data: socialLinksRes } = useQuery({
+    queryKey: ["vendorSocialLinks", vendor.id],
+    queryFn: () => api.get<VendorSocialLink[]>(`/vendors/${vendor.id}/social-links`),
+    enabled: Boolean(vendor.id),
+  });
+
+  const activeSocialLinks = useMemo(() => {
+    const raw = Array.isArray(socialLinksRes?.data) ? socialLinksRes.data : [];
+    return raw.filter(
+      (link) => link.is_active !== false && sanitizeSafeSocialHref(link.url, link.platform) !== null,
+    );
+  }, [socialLinksRes?.data]);
+
   const handleSelectCustomCategory = (categoryId: string) => {
     if (categoryId === selectedCustomCategoryId) return;
     setSelectedCustomCategoryId(categoryId);
+    setPage(1);
+    setAllProducts([]);
+  };
+
+  const handleSelectStoreCategory = (nextId: string | null) => {
+    if (usingCustomCategories) {
+      handleSelectCustomCategory(nextId ?? "all");
+    } else {
+      if (nextId === selectedProductCategoryId) return;
+      setSelectedProductCategoryId(nextId);
+      setPage(1);
+      setAllProducts([]);
+    }
+  };
+
+  const handleBudgetChange = (nextMax: number | null) => {
+    setMaxPrice(nextMax);
+    setPage(1);
+    setAllProducts([]);
+  };
+
+  const clearAllStoreFilters = () => {
+    setSearchQuery("");
+    setDebouncedSearch("");
+    setSelectedCustomCategoryId("all");
+    setSelectedProductCategoryId(null);
+    setMaxPrice(null);
     setPage(1);
     setAllProducts([]);
   };
@@ -245,7 +336,9 @@ export function VendorStorefrontContent({
       {
         vendor_id: vendor.id,
         q: debouncedSearch,
-        vendor_custom_category_id: selectedCustomCategoryId,
+        vendor_custom_category_id: usingCustomCategories ? selectedCustomCategoryId : "all",
+        category_id: !usingCustomCategories ? selectedProductCategoryId ?? "all" : "all",
+        max_price: maxPrice ?? "any",
       },
       page,
     ],
@@ -257,12 +350,17 @@ export function VendorStorefrontContent({
       if (debouncedSearch) {
         params.set("q", debouncedSearch);
       }
-      if (selectedCustomCategoryId && selectedCustomCategoryId !== "all") {
+      if (usingCustomCategories && selectedCustomCategoryId && selectedCustomCategoryId !== "all") {
         params.set("vendor_custom_category_id", selectedCustomCategoryId);
+      } else if (!usingCustomCategories && selectedProductCategoryId) {
+        params.set("category_id", selectedProductCategoryId);
+      }
+      if (maxPrice !== null) {
+        params.set("max_price", String(maxPrice));
       }
       return api.get<Product[]>(`/products?${params.toString()}`);
     },
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData) => (page > 1 ? previousData : undefined),
   });
 
   const fetchedProducts: Product[] = useMemo(() => {
@@ -326,34 +424,51 @@ export function VendorStorefrontContent({
   const lng = Number.isFinite(parsedLng) ? parsedLng : null;
 
   const { activeAddress } = useLocation();
-  const distanceKm =
-    lat != null && lng != null && activeAddress?.latitude && activeAddress?.longitude
-      ? calculateDistance(activeAddress.latitude, activeAddress.longitude, lat, lng)
-      : null;
-
   const deliveryRadiusKm = Number(profile.delivery_radius_km || (vendor as any).delivery_radius_km || 10);
   const vendorCity = profile.city || (vendor as any).city || "";
-  const isCityMismatch =
-    Boolean(activeAddress?.city) &&
-    Boolean(vendorCity) &&
-    !citiesMatch(vendorCity, activeAddress.city);
+
+  const deliverability = checkVendorDeliverability(
+    {
+      ...vendor,
+      latitude: lat,
+      longitude: lng,
+      city: vendorCity,
+      delivery_radius_km: deliveryRadiusKm,
+    },
+    activeAddress,
+  );
+  const distanceKm =
+    deliverability.distanceKm ??
+    (hasValidCoordinates(lat, lng) &&
+    hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude)
+      ? calculateDistance(activeAddress!.latitude!, activeAddress!.longitude!, lat!, lng!)
+      : null);
+  const isCityMismatch = deliverability.reason === "DIFFERENT_CITY";
   const isOutOfDeliveryRange =
-    Boolean(isCityMismatch) || (distanceKm != null && distanceKm > deliveryRadiusKm);
+    deliverability.reason === "DIFFERENT_CITY" || deliverability.reason === "OUT_OF_RADIUS";
 
   const ownerName = profile.owner_name || vendor.business_name || "Verified Merchant";
   const phone = profile.phone || (vendor as any).phone || null;
   const isRoaming =
     profile.vendor_type === "roaming" || profile.roaming === true || profile.roaming === "true";
-  const isApprovedVendor = String(vendor.status || "approved").toLowerCase() === "approved";
+  const isApprovedVendorStatus =
+    isApprovedVendor && String(vendor.status || "approved").toLowerCase() === "approved";
   const isPersonalStoreEnabled = Boolean(
     vendor.personal_store_enabled ?? profile.personal_store_enabled,
   );
   const isPersonalStoreEligible =
-    isApprovedVendor &&
+    isApprovedVendorStatus &&
     Boolean(vendor.personal_store_eligible ?? isPersonalStoreEnabled);
   const showInstallShopButton = Boolean(
-    isPersonalStoreEligible && !isStandalone && isInstallSupported && vendor.slug,
+    isPersonalStoreEligible && vendor.slug && installContext !== "installed_vendor_pwa",
   );
+  const storeInstallPath = vendor.slug
+    ? `${buildStorefrontPath(vendor.slug)}?install=1`
+    : "";
+  const storeInstallUrl =
+    typeof window !== "undefined" && storeInstallPath
+      ? `${window.location.origin}${storeInstallPath}`
+      : storeInstallPath;
 
   useEffect(() => {
     if (!autoOpenInstall || !showInstallShopButton || !storefront) return;
@@ -361,14 +476,25 @@ export function VendorStorefrontContent({
   }, [autoOpenInstall, showInstallShopButton, storefront]);
 
   const handleInstallShopClick = async () => {
-    if (!showInstallShopButton) return;
-    if (!storefront && vendor.slug) {
-      navigate({
-        to: buildStorefrontPath(vendor.slug) as never,
-        search: { install: "1" } as never,
-      });
+    if (!showInstallShopButton || !vendor.slug) return;
+
+    // Inside installed VegaMart marketplace PWA or an in-app WebView/unsupported
+    // browser, show the modal with the store's dedicated install URL & steps.
+    if (
+      installContext === "marketplace_pwa" ||
+      installContext === "webview_or_unsupported"
+    ) {
+      setInstallModalOpen(true);
       return;
     }
+
+    // Prefer a full-page entry to /store/:slug/?install=1 when not already loaded
+    // with the vendor's manifest so Chromium inspects the vendor manifest cleanly.
+    if (!storefront || needsFullPageEntry) {
+      window.location.assign(storeInstallPath);
+      return;
+    }
+
     if (canInstall) {
       const outcome = await install();
       if (outcome === "accepted") {
@@ -636,7 +762,7 @@ export function VendorStorefrontContent({
                   onClick={handleInstallShopClick}
                   className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-600 text-white font-bold text-xs h-11 px-5 shadow-md hover:bg-emerald-500 transition-colors"
                 >
-                  <Download className="h-4 w-4" /> Install Shop
+                  <Download className="h-4 w-4" /> Download Store
                 </button>
               )}
             </div>
@@ -654,8 +780,8 @@ export function VendorStorefrontContent({
                 </span>
                 <p className="text-[11px] text-muted-foreground">
                   {isCityMismatch
-                    ? `${vendor.business_name} operates in ${vendorCity}. Delivery is not available to ${activeAddress?.city}.`
-                    : `${vendor.business_name} only delivers home orders within ${deliveryRadiusKm} km in ${vendorCity || "this city"}. You can still browse products or select Self Pickup during checkout.`}
+                    ? `${vendor.business_name} operates in ${vendorCity}. Delivery is unavailable until exact coordinates confirm your location is within ${deliveryRadiusKm} km.`
+                    : `${vendor.business_name} delivers within a ${deliveryRadiusKm} km radius of its store location. You can still browse products or select Self Pickup during checkout.`}
                 </p>
               </div>
             </div>
@@ -669,6 +795,35 @@ export function VendorStorefrontContent({
             <div className="rounded-2xl bg-muted/60 p-3.5 text-xs text-muted-foreground flex items-center gap-2 border">
               <MapPin className="h-4 w-4 text-emerald-600 shrink-0" />
               <span className="font-semibold text-foreground truncate">{profile.address}</span>
+            </div>
+          )}
+
+          {/* Vendor Social Media Links */}
+          {activeSocialLinks.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-2 pt-1"
+              aria-label="Vendor social media links"
+            >
+              {activeSocialLinks.map((link) => {
+                const meta = getSocialPlatformMeta(link.platform);
+                const href = sanitizeSafeSocialHref(link.url, link.platform);
+                if (!href) return null;
+                const displayLabel = link.label?.trim() || meta.name;
+                return (
+                  <a
+                    key={link.id}
+                    href={href}
+                    target={href.startsWith("mailto:") ? undefined : "_blank"}
+                    rel={href.startsWith("mailto:") ? undefined : "noopener noreferrer"}
+                    title={displayLabel}
+                    aria-label={displayLabel}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-transform hover:scale-[1.03] ${meta.badgeClass}`}
+                  >
+                    <SocialPlatformIcon platform={link.platform} className="h-3.5 w-3.5" />
+                    <span>{displayLabel}</span>
+                  </a>
+                );
+              })}
             </div>
           )}
         </section>
@@ -694,6 +849,7 @@ export function VendorStorefrontContent({
                     lng={lng}
                     businessName={vendor.business_name}
                     address={profile.address || ""}
+                    deliveryRadiusKm={deliveryRadiusKm}
                   />
                 </Suspense>
               </ClientOnly>
@@ -771,93 +927,49 @@ export function VendorStorefrontContent({
             )}
           </div>
 
-          {/* Vendor Custom Shop by Category Section */}
-          {customCategories.length > 0 && (
-            <section aria-label="Shop by category" className="space-y-3 pt-1">
-              <div className="flex items-center justify-between">
-                <h3 className="font-display text-sm sm:text-base font-black text-foreground">
-                  Shop by Category
-                </h3>
-                {selectedCustomCategoryId !== "all" && (
-                  <button
-                    type="button"
-                    onClick={() => handleSelectCustomCategory("all")}
-                    className="text-xs font-bold text-emerald-600 hover:underline"
-                  >
-                    Show All
-                  </button>
-                )}
-              </div>
+          {/* Store Category Filter (vendor custom categories, or meaningful DB fallback categories when absent) */}
+          <VisualCategoryFilter
+            title="Shop by Category"
+            items={usingCustomCategories ? customCategories : fallbackCategories}
+            selectedId={
+              usingCustomCategories
+                ? selectedCustomCategoryId === "all"
+                  ? null
+                  : selectedCustomCategoryId
+                : selectedProductCategoryId
+            }
+            onSelect={(nextId) => handleSelectStoreCategory(nextId)}
+            allLabel="All Products"
+            seeAllLabel={
+              (usingCustomCategories && selectedCustomCategoryId !== "all") ||
+              (!usingCustomCategories && selectedProductCategoryId !== null)
+                ? "Show All"
+                : undefined
+            }
+            onSeeAll={() => handleSelectStoreCategory(null)}
+          />
 
-              <div className="flex items-start gap-3.5 sm:gap-5 overflow-x-auto no-scrollbar pb-1 pt-1 px-0.5 snap-x">
-                <button
-                  type="button"
-                  onClick={() => handleSelectCustomCategory("all")}
-                  aria-pressed={selectedCustomCategoryId === "all"}
-                  className="group shrink-0 snap-start flex flex-col items-center gap-1.5 w-[72px] sm:w-[80px] focus:outline-none"
-                >
-                  <div
-                    className={`h-16 w-16 sm:h-[72px] sm:w-[72px] rounded-full flex items-center justify-center border-2 transition-all ${
-                      selectedCustomCategoryId === "all"
-                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-2 ring-emerald-500/30 ring-offset-2 ring-offset-background shadow-sm"
-                        : "border-border bg-card text-muted-foreground group-hover:border-emerald-400 group-hover:text-foreground"
-                    }`}
-                  >
-                    <Shapes className="h-6 w-6 sm:h-7 sm:w-7" />
-                  </div>
-                  <span
-                    className={`text-[11px] sm:text-xs text-center leading-tight line-clamp-2 ${
-                      selectedCustomCategoryId === "all"
-                        ? "font-extrabold text-emerald-700 dark:text-emerald-300"
-                        : "font-semibold text-foreground/80 group-hover:text-foreground"
-                    }`}
-                  >
-                    All
-                  </span>
-                </button>
+          <BudgetFilter maxPrice={maxPrice} onChange={handleBudgetChange} />
 
-                {customCategories.map((cat) => {
-                  const isSelected = selectedCustomCategoryId === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => handleSelectCustomCategory(cat.id)}
-                      aria-pressed={isSelected}
-                      className="group shrink-0 snap-start flex flex-col items-center gap-1.5 w-[72px] sm:w-[80px] focus:outline-none"
-                    >
-                      <div
-                        className={`h-16 w-16 sm:h-[72px] sm:w-[72px] rounded-full overflow-hidden flex items-center justify-center border-2 bg-muted/40 transition-all ${
-                          isSelected
-                            ? "border-emerald-500 ring-2 ring-emerald-500/30 ring-offset-2 ring-offset-background shadow-sm"
-                            : "border-border group-hover:border-emerald-400"
-                        }`}
-                      >
-                        {cat.image_url ? (
-                          <img
-                            src={cat.image_url}
-                            alt={cat.name}
-                            className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                          />
-                        ) : (
-                          <Shapes className="h-6 w-6 text-muted-foreground" />
-                        )}
-                      </div>
-                      <span
-                        className={`text-[11px] sm:text-xs text-center leading-tight line-clamp-2 ${
-                          isSelected
-                            ? "font-extrabold text-emerald-700 dark:text-emerald-300"
-                            : "font-semibold text-foreground/80 group-hover:text-foreground"
-                        }`}
-                      >
-                        {cat.name}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+          <ActiveFilterSummary
+            categoryName={
+              usingCustomCategories
+                ? customCategories.find((c) => c.id === selectedCustomCategoryId)?.name
+                : fallbackCategories.find((c) => c.id === selectedProductCategoryId)?.name
+            }
+            onClearCategory={() => handleSelectStoreCategory(null)}
+            maxPrice={maxPrice}
+            onClearBudget={() => handleBudgetChange(null)}
+            searchQuery={debouncedSearch}
+            onClearSearch={() => {
+              setSearchQuery("");
+              setDebouncedSearch("");
+              setPage(1);
+              setAllProducts([]);
+            }}
+            onClearAll={clearAllStoreFilters}
+            resultCount={showcase.length}
+          />
 
           {pinnedProductId && showcase[0]?.id === pinnedProductId && (
             <div className="flex items-center gap-2 rounded-2xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 text-xs font-semibold text-amber-800 dark:text-amber-300">
@@ -871,7 +983,11 @@ export function VendorStorefrontContent({
             <div className="rounded-3xl border bg-card p-12 text-center text-sm font-semibold text-muted-foreground">
               Loading store items...
             </div>
-          ) : (debouncedSearch || selectedCustomCategoryId !== "all") && showcase.length === 0 ? (
+          ) : (debouncedSearch ||
+              selectedCustomCategoryId !== "all" ||
+              selectedProductCategoryId !== null ||
+              maxPrice !== null) &&
+            showcase.length === 0 ? (
             <div className="rounded-3xl border bg-card p-10 text-center space-y-3">
               <Search className="h-10 w-10 text-muted-foreground mx-auto opacity-40" />
               <h3 className="font-bold text-base text-foreground">
@@ -880,27 +996,16 @@ export function VendorStorefrontContent({
               <p className="text-xs text-muted-foreground max-w-sm mx-auto">
                 {debouncedSearch
                   ? `No products found matching “${searchQuery}” in this selection. Try checking for typos or resetting filters.`
-                  : "No active products are currently listed under this category."}
+                  : "No active products match this category or budget filter."}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                {debouncedSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-muted text-foreground text-xs font-bold hover:bg-muted/80 transition-colors"
-                  >
-                    <X className="h-3.5 w-3.5" /> Clear Search
-                  </button>
-                )}
-                {selectedCustomCategoryId !== "all" && (
-                  <button
-                    type="button"
-                    onClick={() => handleSelectCustomCategory("all")}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-500/25 transition-colors"
-                  >
-                    Show All Categories
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={clearAllStoreFilters}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 transition-colors"
+                >
+                  <X className="h-3.5 w-3.5" /> Clear All Filters
+                </button>
               </div>
             </div>
           ) : showcase.length === 0 ? (
@@ -1089,9 +1194,13 @@ export function VendorStorefrontContent({
         open={installModalOpen}
         onClose={() => setInstallModalOpen(false)}
         vendorName={vendor.business_name}
+        vendorSlug={vendor.slug}
         logoUrl={logoUrl}
+        installUrl={storeInstallUrl}
         canNativeInstall={canInstall}
         browserKind={browserKind}
+        installContext={installContext}
+        isIOSNonSafari={isIOSNonSafari}
         onNativeInstall={async () => {
           const outcome = await install();
           if (outcome === "accepted") {

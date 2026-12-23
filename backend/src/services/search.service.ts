@@ -1,6 +1,12 @@
 import * as productRepo from "../repositories/product.repository";
 import * as vendorRepo from "../repositories/vendor.repository";
-import { boundingBox, haversineDistanceKm } from "../utils/geo";
+import {
+  boundingBox,
+  DEFAULT_DELIVERY_RADIUS_KM,
+  evaluateVendorCoverage,
+  hasValidCoordinates,
+  resolveVendorCoordinates,
+} from "../utils/geo";
 
 const MAX_RESULTS = 50;
 
@@ -62,27 +68,30 @@ export const searchService = {
     type: "products" | "vendors" | "all" = "all",
     page = 1,
     perPage = 20,
-    city?: string
+    city?: string,
+    coords?: { lat?: number; lng?: number }
   ) {
     const limit = Math.min(perPage, MAX_RESULTS);
     const skip = (page - 1) * limit;
     const q = query.trim();
+    const lat = coords?.lat;
+    const lng = coords?.lng;
 
     if (type === "products") {
-      const { rows, total } = await productRepo.listProducts({ q, city }, skip, limit);
+      const { rows, total } = await productRepo.listProducts({ q, city, lat, lng }, skip, limit);
       rows.sort((a, b) => rankProduct(q, a) - rankProduct(q, b));
       return { products: rows, vendors: [], total, page, perPage: limit };
     }
 
     if (type === "vendors") {
-      const { rows, total } = await vendorRepo.listVendors({ q, city }, skip, limit);
+      const { rows, total } = await vendorRepo.listVendors({ q, city, lat, lng }, skip, limit);
       rows.sort((a, b) => rankVendor(q, a) - rankVendor(q, b));
       return { products: [], vendors: rows, total, page, perPage: limit };
     }
 
     const [productResult, vendorResult] = await Promise.all([
-      productRepo.listProducts({ q, city }, skip, limit),
-      vendorRepo.listVendors({ q, city }, skip, limit),
+      productRepo.listProducts({ q, city, lat, lng }, skip, limit),
+      vendorRepo.listVendors({ q, city, lat, lng }, skip, limit),
     ]);
 
     const products = productResult.rows
@@ -141,19 +150,37 @@ export const searchService = {
     page: number;
     perPage: number;
   }> {
-    const radius = input.radiusKm || 5;
+    const rawMaxApproved =
+      typeof vendorRepo.getMaxApprovedRadiusKm === "function"
+        ? await vendorRepo.getMaxApprovedRadiusKm()
+        : DEFAULT_DELIVERY_RADIUS_KM;
+    const maxApproved = Math.max(DEFAULT_DELIVERY_RADIUS_KM, rawMaxApproved);
+    const explicitRadius =
+      input.radiusKm !== undefined && Number.isFinite(input.radiusKm) && input.radiusKm > 0
+        ? input.radiusKm
+        : undefined;
+    const bboxRadius = explicitRadius ? Math.max(explicitRadius, maxApproved) : maxApproved;
     const page = Math.max(1, input.page ?? 1);
     const perPage = Math.min(100, Math.max(1, input.perPage ?? 20));
 
-    const bounds = boundingBox(input.lat, input.lng, radius);
+    const bounds = boundingBox(input.lat, input.lng, bboxRadius);
     const vendors = await vendorRepo.listWithinBoundingBox(bounds, true);
 
     const covered: Array<{ vendor: vendorRepo.VendorRow; distance_km: number }> = [];
     for (const vendor of vendors) {
-      if (vendor.latitude === null || vendor.longitude === null) continue;
-      const distance = haversineDistanceKm(input.lat, input.lng, vendor.latitude, vendor.longitude);
-      if (distance > radius) continue;
-      covered.push({ vendor, distance_km: distance });
+      const coords = resolveVendorCoordinates(vendor as any);
+      if (!hasValidCoordinates(coords.latitude, coords.longitude)) continue;
+      const coverage = evaluateVendorCoverage({
+        customerLat: input.lat,
+        customerLng: input.lng,
+        vendorLat: coords.latitude,
+        vendorLng: coords.longitude,
+        vendorCity: vendor.city,
+        deliveryRadiusKm: vendor.delivery_radius_km,
+      });
+      if (!coverage.isCovered || coverage.distanceKm === null) continue;
+      if (explicitRadius !== undefined && coverage.distanceKm > explicitRadius + 1e-6) continue;
+      covered.push({ vendor, distance_km: coverage.distanceKm });
     }
 
     const vendorIds = covered.map((c) => c.vendor.id);

@@ -12,7 +12,9 @@ import {
   getMyReviews,
   getMyVendor,
   getVendorById,
+  listPublicVendorProductCategories,
   getVendorBySlug,
+  getVendorIconBySlug,
   getVendorManifestBySlug,
   getVendorDailyLocation,
   getVendorEarnings,
@@ -67,6 +69,7 @@ import {
   vendorReviewSchema,
   listVendorReviewsQuerySchema,
   vendorSlugParamsSchema,
+  vendorIconQuerySchema,
   verifyMembershipPaymentSchema,
 } from "../../validators/vendor.validators";
 import { vendorKycSchema, ringBellSchema } from "../../validators/integration.validators";
@@ -77,12 +80,26 @@ import {
   vendorCustomCategoryParamsSchema,
 } from "../../validators/vendor-custom-category.validators";
 import {
+  createVendorSocialLinkSchema,
+  reorderVendorSocialLinksSchema,
+  updateVendorSocialLinkSchema,
+  vendorSocialLinkParamsSchema,
+} from "../../validators/vendor-social-link.validators";
+import {
   createMyCustomCategory,
   deleteMyCustomCategory,
   listMyCustomCategories,
   listPublicVendorCustomCategories,
   updateMyCustomCategory,
 } from "../../controllers/vendor-custom-category.controller";
+import {
+  createMySocialLink,
+  deleteMySocialLink,
+  listMySocialLinks,
+  listPublicVendorSocialLinks,
+  reorderMySocialLinks,
+  updateMySocialLink,
+} from "../../controllers/vendor-social-link.controller";
 import { upload } from "../../middlewares/upload.middleware";
 
 const router = Router();
@@ -97,6 +114,11 @@ router.get(
   "/vendors/by-slug/:slug/manifest.webmanifest",
   validate({ params: vendorSlugParamsSchema }),
   getVendorManifestBySlug,
+);
+router.get(
+  "/vendors/by-slug/:slug/icon",
+  validate({ params: vendorSlugParamsSchema, query: vendorIconQuerySchema }),
+  getVendorIconBySlug,
 );
 
 // Vendor self-service (must precede /vendors/:vendor_id)
@@ -209,6 +231,42 @@ router.delete(
   deleteMyCustomCategory
 );
 
+// Vendor social media links (authenticated owner CRUD) — must precede /vendors/:vendor_id
+router.get(
+  "/vendors/me/social-links",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  listMySocialLinks
+);
+router.post(
+  "/vendors/me/social-links",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ body: createVendorSocialLinkSchema }),
+  createMySocialLink
+);
+router.patch(
+  "/vendors/me/social-links/reorder",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ body: reorderVendorSocialLinksSchema }),
+  reorderMySocialLinks
+);
+router.patch(
+  "/vendors/me/social-links/:social_link_id",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ params: vendorSocialLinkParamsSchema, body: updateVendorSocialLinkSchema }),
+  updateMySocialLink
+);
+router.delete(
+  "/vendors/me/social-links/:social_link_id",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ params: vendorSocialLinkParamsSchema }),
+  deleteMySocialLink
+);
+
 // Daily Location (Location Broadcast) — must precede /vendors/:vendor_id
 router.get("/vendors/me/daily-location", authenticate, requireRole(ROLES.VENDOR), getMyDailyLocation);
 router.put(
@@ -226,6 +284,16 @@ router.get(
   "/vendors/:vendor_id/custom-categories",
   validate({ params: vendorIdParamsSchema }),
   listPublicVendorCustomCategories
+);
+router.get(
+  "/vendors/:vendor_id/product-categories",
+  validate({ params: vendorIdParamsSchema }),
+  listPublicVendorProductCategories
+);
+router.get(
+  "/vendors/:vendor_id/social-links",
+  validate({ params: vendorIdParamsSchema }),
+  listPublicVendorSocialLinks
 );
 router.get("/vendors/:vendor_id/location", validate({ params: vendorIdParamsSchema }), getVendorLocation);
 router.get("/vendors/:vendor_id/daily-location", validate({ params: vendorIdParamsSchema }), getVendorDailyLocation);

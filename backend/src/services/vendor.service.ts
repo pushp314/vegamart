@@ -21,9 +21,15 @@ import * as roleRepo from "../repositories/role.repository";
 import * as sessionRepo from "../repositories/session.repository";
 import * as refreshTokenRepo from "../repositories/refresh-token.repository";
 import * as userRepo from "../repositories/user.repository";
-import { boundingBox, haversineDistanceKm } from "../utils/geo";
 import {
-  citiesMatch,
+  boundingBox,
+  DEFAULT_DELIVERY_RADIUS_KM,
+  evaluateVendorCoverage,
+  hasValidCoordinates,
+  haversineDistanceKm,
+  resolveVendorCoordinates,
+} from "../utils/geo";
+import {
   formatCanonicalCityName,
   normalizeCityName,
   reverseGeocodeCoords,
@@ -326,7 +332,7 @@ export const vendorService = {
         vendor.latitude !== null &&
         vendor.longitude !== null &&
         haversineDistanceKm(Number(vendor.latitude), Number(vendor.longitude), numLat, numLng) > 15;
-      if (!explicitCityNorm && (missingCity || movedFar) && numLat > 5 && numLng > 60) {
+      if (!explicitCityNorm && (missingCity || movedFar) && hasValidCoordinates(numLat, numLng)) {
         const geo = await reverseGeocodeCoords(numLat, numLng);
         if (geo.city) data.city = geo.city;
         if (geo.state && (!vendor.state || movedFar)) data.state = geo.state;
@@ -396,6 +402,7 @@ export const vendorService = {
     await cacheService.invalidateNamespace("vendor");
     await cacheService.invalidateNamespace("product");
     await cacheService.invalidateNamespace("category");
+    await cacheService.invalidateNamespace("search");
     await auditService.record(
       { userId, action: AUDIT_ACTIONS.VENDOR_UPDATED, entityType: "vendor", entityId: vendor.id, newValues: data },
       req
@@ -548,7 +555,7 @@ export const vendorService = {
         vendor.latitude !== null &&
         vendor.longitude !== null &&
         haversineDistanceKm(Number(vendor.latitude), Number(vendor.longitude), numLat, numLng) > 15;
-      if (!explicitCityNorm && (missingCity || movedFar) && numLat > 5 && numLng > 60) {
+      if (!explicitCityNorm && (missingCity || movedFar) && hasValidCoordinates(numLat, numLng)) {
         const geo = await reverseGeocodeCoords(numLat, numLng);
         if (geo.city) data.city = geo.city;
         if (geo.state && (!vendor.state || movedFar)) data.state = geo.state;
@@ -565,6 +572,7 @@ export const vendorService = {
     const updated = await vendorRepo.updateVendor(vendor.id, data as never);
     await cacheService.invalidateNamespace("vendor");
     await cacheService.invalidateNamespace("product");
+    await cacheService.invalidateNamespace("search");
     await auditService.record(
       { userId, action: AUDIT_ACTIONS.VENDOR_LOCATION_UPDATED, entityType: "vendor", entityId: vendor.id, newValues: data },
       req
@@ -622,6 +630,8 @@ export const vendorService = {
     per_page?: number;
     q?: string;
     city?: string;
+    lat?: number;
+    lng?: number;
     category?: string;
     category_id?: string;
     subcategory_id?: string;
@@ -629,13 +639,17 @@ export const vendorService = {
   }) {
     const page = Math.max(1, query.page ?? 1);
     const perPage = Math.min(100, Math.max(1, query.per_page ?? 20));
+    const hasCoords = hasValidCoordinates(query.lat, query.lng);
     const cacheable = !query.q && page <= 5;
-    const key = `list:${page}:${perPage}:${query.city ?? ""}:${query.category ?? ""}:${query.category_id ?? ""}:${query.subcategory_id ?? ""}:${query.is_open ?? ""}`;
+    const coordKey = hasCoords ? `${Number(query.lat).toFixed(3)}:${Number(query.lng).toFixed(3)}` : `city:${query.city ?? ""}`;
+    const key = `list:${page}:${perPage}:${coordKey}:${query.category ?? ""}:${query.category_id ?? ""}:${query.subcategory_id ?? ""}:${query.is_open ?? ""}`;
     const load = () =>
       vendorRepo.listVendors(
         {
           q: query.q,
-          city: query.city,
+          city: hasCoords ? undefined : query.city,
+          lat: hasCoords ? Number(query.lat) : undefined,
+          lng: hasCoords ? Number(query.lng) : undefined,
           category: query.category,
           category_id: query.category_id,
           ...(query.subcategory_id !== undefined ? { subcategory_id: query.subcategory_id } : {}),
@@ -657,17 +671,24 @@ export const vendorService = {
   async nearby(
     lat: number,
     lng: number,
-    radiusKm: number,
-    options: { city?: string; category?: string; category_id?: string; isOpen?: boolean; page?: number; perPage?: number } = {}
+    radiusKm?: number,
+    options: { city?: string; category?: string; category_id?: string; subcategory_id?: string; isOpen?: boolean; page?: number; perPage?: number } = {}
   ): Promise<{ vendors: NearbyVendor[]; total: number; page: number; perPage: number }> {
-    const radius = radiusKm || 10;
     const page = Math.max(1, options.page ?? 1);
     const perPage = Math.min(100, Math.max(1, options.perPage ?? 20));
-    const bounds = boundingBox(lat, lng, radius);
-    const key = `nearby:${lat.toFixed(3)}:${lng.toFixed(3)}:${radius}:${normalizeCityName(options.city)}:${options.category ?? ""}:${options.category_id ?? ""}:${options.isOpen ? "open" : "any"}:${page}:${perPage}`;
+    const rawMaxApproved =
+      typeof vendorRepo.getMaxApprovedRadiusKm === "function"
+        ? await vendorRepo.getMaxApprovedRadiusKm()
+        : DEFAULT_DELIVERY_RADIUS_KM;
+    const maxApproved = Math.max(DEFAULT_DELIVERY_RADIUS_KM, rawMaxApproved);
+    const explicitRadius = radiusKm !== undefined && Number.isFinite(radiusKm) && radiusKm > 0 ? radiusKm : undefined;
+    const bboxRadius = explicitRadius ? Math.max(explicitRadius, maxApproved) : maxApproved;
+    const bounds = boundingBox(lat, lng, bboxRadius);
+    const targetCategoryId = options.subcategory_id ?? options.category_id;
+    const key = `nearby:${lat.toFixed(3)}:${lng.toFixed(3)}:${explicitRadius ?? "auto"}:${options.category ?? ""}:${targetCategoryId ?? ""}:${options.isOpen ? "open" : "any"}:${page}:${perPage}`;
     const compute = async (): Promise<{ vendors: NearbyVendor[]; total: number }> => {
-      const categoryInfo = options.category_id
-        ? await resolveCategoryInfo(options.category_id)
+      const categoryInfo = targetCategoryId
+        ? await resolveCategoryInfo(targetCategoryId)
         : null;
       if (categoryInfo?.empty) {
         return { vendors: [], total: 0 };
@@ -681,12 +702,9 @@ export const vendorService = {
       const vendors = await vendorRepo.listWithinBoundingBox(bounds, options.isOpen === true);
 
       const seenVendorIds = new Set<string>();
-      const results: NearbyVendor[] = [];
+      const results: Array<NearbyVendor & { rawDistanceKm: number }> = [];
       for (const vendor of vendors) {
         if (seenVendorIds.has(vendor.id)) {
-          continue;
-        }
-        if (options.city && !citiesMatch(vendor.city, options.city)) {
           continue;
         }
         const vendorCatNorm = normalizeCategoryToken(vendor.vendor_category?.name ?? vendor.category);
@@ -700,26 +718,46 @@ export const vendorService = {
         if (requestedCategory && requestedCategory !== "all" && vendorCatNorm !== requestedCategory) {
           continue;
         }
-        if (vendor.latitude === null || vendor.longitude === null) {
+        const coords = resolveVendorCoordinates(vendor as any);
+        if (!hasValidCoordinates(coords.latitude, coords.longitude)) {
           continue;
         }
-        const distance = haversineDistanceKm(lat, lng, vendor.latitude, vendor.longitude);
-        if (distance > radius) {
+        const coverage = evaluateVendorCoverage({
+          customerLat: lat,
+          customerLng: lng,
+          vendorLat: coords.latitude,
+          vendorLng: coords.longitude,
+          vendorCity: vendor.city,
+          deliveryRadiusKm: vendor.delivery_radius_km,
+        });
+        if (!coverage.isCovered || coverage.distanceKm === null) {
           continue;
         }
-        const { latitude, longitude, ...rest } = vendor;
+        if (explicitRadius !== undefined && coverage.distanceKm > explicitRadius + 1e-6) {
+          continue;
+        }
+        const { latitude: _origLat, longitude: _origLng, ...rest } = vendor;
         const enriched = enrichVendor(rest as any);
         if (options.isOpen && !enriched.is_open) {
           continue;
         }
         seenVendorIds.add(vendor.id);
-        results.push({ vendor: enriched, distance_km: distance, latitude, longitude });
+        results.push({
+          vendor: enriched,
+          distance_km: Math.round(coverage.distanceKm * 100) / 100,
+          latitude: coords.latitude!,
+          longitude: coords.longitude!,
+          rawDistanceKm: coverage.distanceKm,
+        });
       }
 
-      results.sort((a, b) => a.distance_km - b.distance_km);
+      results.sort((a, b) => a.rawDistanceKm - b.rawDistanceKm);
       const total = results.length;
       const start = (page - 1) * perPage;
-      return { vendors: results.slice(start, start + perPage), total };
+      return {
+        vendors: results.slice(start, start + perPage).map(({ rawDistanceKm: _raw, ...rest }) => rest),
+        total,
+      };
     };
 
     const cached = await cacheService.remember<{ vendors: NearbyVendor[]; total: number }>("vendor", key, compute);
@@ -760,6 +798,40 @@ export const vendorService = {
       });
     }
     return manifest;
+  },
+
+  async getPublicProductCategories(vendorId: string) {
+    const found = await vendorRepo.findById(vendorId);
+    if (!found || found.status !== VendorStatus.APPROVED) {
+      throw new ApiError(HttpStatus.NOT_FOUND, "Vendor not found.", { code: "NOT_FOUND" });
+    }
+    return cacheService.remember("vendor", `product_cats:${vendorId}`, async () => {
+      const rows = await prisma.product.findMany({
+        where: {
+          vendor_id: vendorId,
+          deleted_at: null,
+          is_active: true,
+          is_available: true,
+          category: { deleted_at: null, is_active: true },
+        },
+        distinct: ["category_id"],
+        select: {
+          category: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              image_url: true,
+              icon: true,
+            },
+          },
+        },
+      });
+      return rows
+        .map((r) => r.category)
+        .filter((c): c is NonNullable<typeof c> => Boolean(c))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    });
   },
 
   async getMyMembership(userId: string) {
@@ -1014,6 +1086,8 @@ export const vendorService = {
     });
 
     await cacheService.invalidateNamespace("vendor");
+    await cacheService.invalidateNamespace("product");
+    await cacheService.invalidateNamespace("search");
 
     await discoveryService.recordLocationHistory(vendor.id, {
       area: location.area,
@@ -1062,6 +1136,8 @@ export const vendorService = {
     today.setHours(0, 0, 0, 0);
     await dailyLocationRepo.deleteByVendorAndDate(vendor.id, today);
     await cacheService.invalidateNamespace("vendor");
+    await cacheService.invalidateNamespace("product");
+    await cacheService.invalidateNamespace("search");
   },
 
   async getVendorDailyLocation(vendorId: string) {

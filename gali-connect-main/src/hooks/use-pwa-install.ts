@@ -9,27 +9,46 @@ type BIPEvent = Event & {
 };
 
 export type PwaBrowserKind =
-  | "chromium"
-  | "ios_safari"
-  | "mac_safari"
-  | "android_other"
-  | "unsupported";
+  "chromium" | "ios_safari" | "mac_safari" | "android_other" | "unsupported";
 
-let deferredInstallPrompt: BIPEvent | null = null;
+export type PwaInstallContext =
+  "browser" | "marketplace_pwa" | "installed_vendor_pwa" | "webview_or_unsupported";
+
+interface ScopedDeferredPrompt {
+  event: BIPEvent;
+  manifestHref: string;
+}
+
+let deferredPromptEntry: ScopedDeferredPrompt | null = null;
+let initialDocumentManifestHref: string | null = null;
 const listeners = new Set<() => void>();
 
 const emit = () => {
   listeners.forEach((l) => l());
 };
 
+export function readActiveManifestHref(): string {
+  if (typeof document === "undefined") return "/manifest.webmanifest";
+  return (
+    document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.getAttribute("href") ||
+    "/manifest.webmanifest"
+  );
+}
+
 if (typeof window !== "undefined") {
+  initialDocumentManifestHref = readActiveManifestHref();
+
   window.addEventListener("beforeinstallprompt", (e) => {
     e.preventDefault();
-    deferredInstallPrompt = e as BIPEvent;
+    deferredPromptEntry = {
+      event: e as BIPEvent,
+      manifestHref: readActiveManifestHref(),
+    };
     emit();
   });
+
   window.addEventListener("appinstalled", () => {
-    deferredInstallPrompt = null;
+    deferredPromptEntry = null;
     emit();
   });
 }
@@ -42,9 +61,29 @@ export function isStandalonePwa(): boolean {
   );
 }
 
-function isIOSPwa(): boolean {
+function isIOSDevice(): boolean {
   if (typeof navigator === "undefined") return false;
-  return /iPhone|iPad|iPod/i.test(navigator.userAgent) && !/CriOS|FxiOS/i.test(navigator.userAgent);
+  const ua = navigator.userAgent;
+  return /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+}
+
+function isIOSNonSafariBrowser(): boolean {
+  if (!isIOSDevice() || typeof navigator === "undefined") return false;
+  return /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/i.test(navigator.userAgent);
+}
+
+function isIOSPwa(): boolean {
+  if (!isIOSDevice() || typeof navigator === "undefined") return false;
+  return !isIOSNonSafariBrowser() && !isInAppWebView(navigator.userAgent);
+}
+
+function isInAppWebView(ua: string): boolean {
+  return (
+    /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|MicroMessenger|Snapchat|Twitter|GSA\/|; wv\)/i.test(
+      ua,
+    ) ||
+    (/Android/i.test(ua) && /\bVersion\/\d+\.\d+\b/i.test(ua) && !/Chrome\//i.test(ua))
+  );
 }
 
 function isSecureInstallContext(): boolean {
@@ -61,11 +100,13 @@ function detectBrowserKind(): PwaBrowserKind {
   if (!isSecureInstallContext()) return "unsupported";
 
   const ua = navigator.userAgent;
-  if (isIOSPwa()) return "ios_safari";
 
-  // In-app WebViews cannot install PWAs reliably
-  if (/FBAN|FBAV|Instagram|Line\/|MicroMessenger/i.test(ua)) {
+  if (isInAppWebView(ua)) {
     return "unsupported";
+  }
+
+  if (isIOSDevice()) {
+    return isIOSNonSafariBrowser() ? "unsupported" : "ios_safari";
   }
 
   // Chromium desktop/Android browsers (Chrome, Edge, Brave, Samsung Internet, Opera)
@@ -78,7 +119,7 @@ function detectBrowserKind(): PwaBrowserKind {
     return "mac_safari";
   }
 
-  // Other Android browsers (Firefox Android supports Add to Home screen / Install)
+  // Firefox Android supports Add to Home screen / Install
   if (/Android/i.test(ua) && /Firefox\//i.test(ua)) {
     return "android_other";
   }
@@ -86,23 +127,72 @@ function detectBrowserKind(): PwaBrowserKind {
   return "unsupported";
 }
 
-export function usePwaInstall() {
-  const [deferred, setDeferred] = useState<BIPEvent | null>(null);
+export interface UsePwaInstallOptions {
+  /**
+   * Expected `<link rel="manifest">` href for this surface (e.g.
+   * `/store/my-shop/manifest.webmanifest`). Prevents reusing a stale deferred
+   * install prompt captured on another manifest (such as the main Vegamart PWA).
+   */
+  expectedManifestHref?: string;
+  /**
+   * True when currently rendering inside the target vendor's storefront route.
+   */
+  isVendorStorefrontContext?: boolean;
+}
+
+export function usePwaInstall(options?: UsePwaInstallOptions) {
+  const expectedManifestHref = options?.expectedManifestHref;
+  const isVendorStorefrontContext = Boolean(options?.isVendorStorefrontContext);
+
+  const [deferred, setDeferred] = useState<ScopedDeferredPrompt | null>(null);
   const [standalone, setStandalone] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [isIOSNonSafari, setIsIOSNonSafari] = useState(false);
   const [browserKind, setBrowserKind] = useState<PwaBrowserKind>("unsupported");
+  const [activeManifestHref, setActiveManifestHref] = useState<string>("/manifest.webmanifest");
   const [isDismissed, setIsDismissed] = useState(true);
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
     setMounted(true);
-    setDeferred(deferredInstallPrompt);
+    setDeferred(deferredPromptEntry);
     setStandalone(isStandalonePwa());
     setIsIOS(isIOSPwa());
+    setIsIOSNonSafari(isIOSNonSafariBrowser());
     setBrowserKind(detectBrowserKind());
+    const currentManifest = readActiveManifestHref();
+    if (!initialDocumentManifestHref) {
+      initialDocumentManifestHref = currentManifest;
+    }
+    setActiveManifestHref(currentManifest);
 
-    const sync = () => setDeferred(deferredInstallPrompt);
+    const sync = () => {
+      setDeferred(deferredPromptEntry);
+      setActiveManifestHref(readActiveManifestHref());
+    };
     listeners.add(sync);
+
+    const manifestObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            const nextManifest = readActiveManifestHref();
+            setActiveManifestHref(nextManifest);
+            if (deferredPromptEntry && deferredPromptEntry.manifestHref !== nextManifest) {
+              deferredPromptEntry = null;
+              setDeferred(null);
+            }
+          })
+        : null;
+
+    if (manifestObserver && typeof document !== "undefined") {
+      manifestObserver.observe(document.head, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["href"],
+      });
+    }
+
     const checkDismissed = () => {
       const dismissed = Number(localStorage.getItem(DISMISS_KEY) || 0);
       setIsDismissed(Boolean(dismissed && Date.now() - dismissed < DISMISS_DAYS * 86400000));
@@ -112,22 +202,52 @@ export function usePwaInstall() {
 
     return () => {
       listeners.delete(sync);
+      manifestObserver?.disconnect();
       window.removeEventListener("pwa_dismissed", checkDismissed);
     };
   }, []);
 
+  const promptMatchesManifest = Boolean(
+    deferred &&
+    (!expectedManifestHref || deferred.manifestHref === expectedManifestHref) &&
+    deferred.manifestHref === activeManifestHref,
+  );
+
   const install = async (): Promise<"accepted" | "dismissed" | null> => {
-    const prompt = deferredInstallPrompt;
-    if (!prompt) return null;
-    await prompt.prompt();
-    const res = await prompt.userChoice;
-    deferredInstallPrompt = null;
+    const entry = deferredPromptEntry;
+    if (!entry) return null;
+    if (expectedManifestHref && entry.manifestHref !== expectedManifestHref) {
+      deferredPromptEntry = null;
+      emit();
+      return null;
+    }
+    await entry.event.prompt();
+    const res = await entry.event.userChoice;
+    deferredPromptEntry = null;
     emit();
     return res.outcome;
   };
 
-  const canInstall = Boolean(deferred);
-  const isInstallSupported = mounted && !standalone && (canInstall || browserKind !== "unsupported");
+  const canInstall = promptMatchesManifest;
+  const isInstallSupported =
+    mounted && !standalone && (canInstall || browserKind !== "unsupported");
+
+  const installContext: PwaInstallContext = standalone
+    ? isVendorStorefrontContext
+      ? "installed_vendor_pwa"
+      : "marketplace_pwa"
+    : browserKind === "unsupported" && !canInstall
+      ? "webview_or_unsupported"
+      : "browser";
+
+  const needsFullPageEntry = Boolean(
+    mounted &&
+    !standalone &&
+    expectedManifestHref &&
+    !canInstall &&
+    browserKind === "chromium" &&
+    initialDocumentManifestHref !== expectedManifestHref,
+  );
 
   const dismiss = useCallback(() => {
     localStorage.setItem(DISMISS_KEY, String(Date.now()));
@@ -139,7 +259,10 @@ export function usePwaInstall() {
     mounted,
     canInstall,
     isIOS,
+    isIOSNonSafari,
     browserKind,
+    installContext,
+    needsFullPageEntry,
     isInstallSupported,
     isStandalone: standalone,
     showInstallOption: mounted && !standalone && (canInstall || isIOS),

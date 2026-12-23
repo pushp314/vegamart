@@ -8,7 +8,7 @@ import type { Product, Vendor, Category } from "@/types";
 import { AppHeader } from "@/components/layout/app-header";
 import { ProductCard } from "@/components/marketplace/product-card";
 import { useLocation } from "@/hooks/use-location";
-import { checkProductDeliverability, checkVendorDeliverability, citiesMatch } from "@/lib/deliverability";
+import { checkProductDeliverability, checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 
 const TRENDING = [
   "Fresh Tomatoes",
@@ -93,19 +93,40 @@ function SearchPage() {
   const { recent, push, clear, remove } = useRecent();
   const { selectedCity, activeAddress } = useLocation();
 
+  const hasCoords = hasValidCoordinates(activeAddress?.latitude, activeAddress?.longitude);
   const { data: pRes } = useQuery({
-    queryKey: ["products", "search", debounced, selectedCity],
+    queryKey: [
+      "products",
+      "search",
+      debounced,
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
+    ],
     queryFn: () => {
       if (!debounced) return Promise.resolve([]);
-      const cityParam = selectedCity ? `&city=${encodeURIComponent(selectedCity)}` : "";
-      return api.get<Product[]>(`/products?q=${encodeURIComponent(debounced)}&per_page=50${cityParam}`).then(r => r.data || []);
+      const params = new URLSearchParams({ q: debounced, per_page: "50" });
+      if (hasCoords) {
+        params.set("lat", String(activeAddress!.latitude));
+        params.set("lng", String(activeAddress!.longitude));
+      } else if (selectedCity) {
+        params.set("city", selectedCity);
+      }
+      return api.get<Product[]>(`/products?${params.toString()}`).then(r => r.data || []);
     },
   });
   const { data: vRes } = useQuery({
-    queryKey: ["vendors", selectedCity],
+    queryKey: [
+      "vendors",
+      hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
+    ],
     queryFn: () => {
-      const cityParam = selectedCity ? `?city=${encodeURIComponent(selectedCity)}` : "";
-      return api.get<Vendor[]>(`/vendors${cityParam}`);
+      const params = new URLSearchParams({ per_page: "100" });
+      if (hasCoords) {
+        params.set("lat", String(activeAddress!.latitude));
+        params.set("lng", String(activeAddress!.longitude));
+      } else if (selectedCity) {
+        params.set("city", selectedCity);
+      }
+      return api.get<Vendor[]>(`/vendors?${params.toString()}`);
     },
   });
   const { data: cRes } = useQuery({
@@ -143,13 +164,12 @@ function SearchPage() {
       .filter((v) => {
         const nameMatch = v.business_name?.toLowerCase().includes(debounced) || false;
         if (!nameMatch) return false;
-        if (selectedCity && v.city && !citiesMatch(selectedCity, v.city)) return false;
         const d = checkVendorDeliverability(v, activeAddress);
         return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
       })
       .sort((a, b) => Number(Boolean(b.is_sponsored)) - Number(Boolean(a.is_sponsored)))
       .slice(0, 6);
-  }, [debounced, vendors, selectedCity, activeAddress]);
+  }, [debounced, vendors, activeAddress]);
 
   const categoryResults = useMemo(() => {
     if (!debounced) return [];

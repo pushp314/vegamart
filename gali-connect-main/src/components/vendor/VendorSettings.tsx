@@ -41,6 +41,7 @@ import { api } from "@/lib/api";
 import { prepareImageForUpload } from "@/lib/image-upload";
 import { VendorBannerCarouselManager } from "./VendorBannerCarouselManager";
 import { StoreTimingSettings } from "./StoreTimingSettings";
+import { NearbyCoveragePreview } from "./nearby-coverage-preview";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -328,7 +329,9 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
       queryClient.invalidateQueries({ queryKey: ["vendorProfile"] });
       queryClient.invalidateQueries({ queryKey: ["vendor"] });
       queryClient.invalidateQueries({ queryKey: ["vendors"] });
+      queryClient.invalidateQueries({ queryKey: ["allVendors"] });
       queryClient.invalidateQueries({ queryKey: ["nearbyVendors"] });
+      queryClient.invalidateQueries({ queryKey: ["nearbyDailyLocations"] });
       queryClient.invalidateQueries({ queryKey: ["products"] });
     },
     onError: (err: any) => {
@@ -503,6 +506,11 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
                 <p className="text-[11px] text-muted-foreground">
                   Upload an image file (PNG, JPG, WebP — auto-optimized) or paste an image URL directly.
                 </p>
+                {!logoUrl && (
+                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                    Upload your store logo so your Personal Store & installed Store App use your shop&apos;s own icon instead of a store monogram placeholder.
+                  </p>
+                )}
               </div>
             </div>
           </CardContent>
@@ -664,7 +672,7 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
               </span>
             </div>
             <CardDescription className="text-xs">
-              Configure how far your store delivers in {profile.city || "your city"}. Customers beyond this radius or in other cities cannot place home delivery orders.
+              Configure how far your store delivers from your shop coordinates. Every customer inside this circle is covered regardless of village, city, or pincode boundaries.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5 p-6">
@@ -726,12 +734,18 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
             <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-950 dark:text-emerald-200 space-y-1.5">
               <div className="font-bold flex items-center gap-1.5">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                Geo-Fencing & Out-of-Area Order Protection Active
+                Geographical Radius Coverage Active ({deliveryRadiusKm || 5} km)
               </div>
               <p className="text-[11px] text-muted-foreground leading-relaxed">
-                Only customers located within <strong className="text-foreground">{deliveryRadiusKm || 5} km</strong> of your shop can view your store in nearby discovery and place home delivery orders. Any customer attempting to order from distant locations (e.g. Bilaspur or other non-serviced districts) will be blocked at checkout with a clear out-of-range notification.
+                Every customer whose location falls within <strong className="text-foreground">{deliveryRadiusKm || 5} km</strong> straight-line distance from your shop can discover your store and place home delivery orders, regardless of village, city, or pincode boundaries. Customers outside this circle will be informed at checkout.
               </p>
             </div>
+
+            <NearbyCoveragePreview
+              latitude={profile.latitude}
+              longitude={profile.longitude}
+              radiusKm={Number(deliveryRadiusKm) || 5}
+            />
           </CardContent>
         </Card>
 
