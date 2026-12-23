@@ -42,9 +42,9 @@ su - vegamart -c "cd $release_dir/backend && npm ci --no-audit --no-fund"
 su - vegamart -c "cd $release_dir/backend && npm run prisma:generate"
 su - vegamart -c "cd $release_dir/backend && npm run build"
 
-# Frontend Build (Node SSR preset for PM2 runtime)
+# Frontend Build (Node SSR preset for PM2 runtime; fallback handles npm 10 optional peerDep quirk on unstorage/lru-cache)
 log_info "Installing frontend dependencies and building..."
-su - vegamart -c "cd $release_dir/gali-connect-main && npm ci --no-audit --no-fund"
+su - vegamart -c "cd $release_dir/gali-connect-main && (npm ci --no-audit --no-fund || npm install --no-audit --no-fund)"
 su - vegamart -c "cd $release_dir/gali-connect-main && NITRO_PRESET=node-server npm run build"
 
 # Mandatory Database Backup before migrating existing database

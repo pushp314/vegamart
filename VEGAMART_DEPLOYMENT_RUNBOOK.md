@@ -109,9 +109,9 @@ npx tsx scripts/backfill-vendor-categories.ts --dry-run
 npx prisma migrate status
 npm prune --omit=dev
 
-# 4. Install & build Frontend SSR Node runtime bundle
+# 4. Install & build Frontend SSR Node runtime bundle (fallback handles npm 10 optional peerDep edge case)
 cd /path/to/vegamart/gali-connect-main
-npm ci --no-audit --no-fund
+npm ci --no-audit --no-fund || npm install --no-audit --no-fund
 NITRO_PRESET=node-server npm run build
 
 # 5. Update Nginx config ONLY to add /sw.js no-cache and .webmanifest headers inside existing SSL server block
