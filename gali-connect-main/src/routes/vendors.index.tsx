@@ -398,7 +398,7 @@ function VendorsPage() {
                       No Stores Delivering to {displayLocation}
                     </h3>
                     <p className="text-xs text-muted-foreground leading-relaxed">
-                      No verified local stores were found within delivery range for <strong>{activeAddress?.city || displayLocation}</strong>. Shops in other cities or outside delivery radius are kept separate so you only see deliverable stores.
+                      No verified local stores were found within delivery range for <strong>{activeAddress?.city || displayLocation}</strong>. Only stores whose delivery radius covers your selected location are shown here.
                     </p>
                   </div>
                   <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-2">

@@ -91,8 +91,10 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
   const { isAuthenticated } = useAuth();
   const { displayLocation, activeAddress } = useLocation();
 
+  const productScopeKey = storefront?.vendor?.id ?? "marketplace";
+
   const { data: liveProductRes } = useQuery({
-    queryKey: ["product", initialProduct.id, storefront?.vendor?.id ?? "marketplace"],
+    queryKey: ["product", initialProduct.id, productScopeKey],
     queryFn: () =>
       api.get<Product>(
         storefront?.vendor?.id
@@ -119,7 +121,7 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
           const payload = JSON.parse(event.data);
           if (payload.type === "product_stock_update" && payload.data?.product_id === product.id) {
             const { stock, is_available } = payload.data;
-            queryClient.setQueryData<any>(["product", product.id], (old: any) => {
+            queryClient.setQueryData<any>(["product", product.id, productScopeKey], (old: any) => {
               if (!old?.data) return old;
               return { ...old, data: { ...old.data, stock, is_available } };
             });
@@ -132,7 +134,7 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
     return () => {
       if (ws) ws.close();
     };
-  }, [product.vendor_id, product.id, queryClient]);
+  }, [product.vendor_id, product.id, productScopeKey, queryClient]);
 
   useEffect(() => {
     if (isAuthenticated && product?.id) {

@@ -43,7 +43,14 @@ function CategoryPage() {
 
   useEffect(() => {
     setProductsPage(1);
-  }, [categorySlug, activeSubcategory, maxPrice, selectedCity]);
+  }, [
+    categorySlug,
+    activeSubcategory,
+    maxPrice,
+    selectedCity,
+    activeAddress?.latitude,
+    activeAddress?.longitude,
+  ]);
 
   const refresh = async () => {
     await Promise.all([

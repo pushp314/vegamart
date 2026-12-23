@@ -144,12 +144,12 @@ function OrdersList() {
     }
   };
 
-  const ordersEndpoint =
-    role === "vendor"
+  const isStorefrontScope = Boolean(storefront?.vendor?.id);
+  const ordersEndpoint = isStorefrontScope
+    ? `/orders?vendor_id=${storefront!.vendor.id}`
+    : role === "vendor"
       ? "/vendors/orders"
-      : storefront?.vendor?.id
-        ? `/orders?vendor_id=${storefront.vendor.id}`
-        : "/orders";
+      : "/orders";
 
   const { data: res, isLoading } = useQuery({
     queryKey: ["orders", role, storefront?.vendor?.id ?? "all"],
@@ -168,7 +168,7 @@ function OrdersList() {
 
   const allOrders = res?.data || [];
   const orders =
-    role === "vendor"
+    !isStorefrontScope && role === "vendor"
       ? allOrders
       : allOrders.filter((o: any) =>
           ACTIVE_STATUSES.includes(String(o.status || "pending").toLowerCase()),

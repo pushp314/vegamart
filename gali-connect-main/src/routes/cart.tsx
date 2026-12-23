@@ -91,7 +91,7 @@ export function CartContent() {
             <div className="space-y-1">
               <span className="font-bold text-sm block">Items not deliverable to {displayLocation}</span>
               <p className="text-[12px] text-muted-foreground">
-                Some items in your basket are outside your delivery zone or in a different city. Please remove them before proceeding to checkout.
+                Some items in your basket are outside the store's delivery radius for your selected location. Please remove them before proceeding to checkout.
               </p>
             </div>
           </div>
