@@ -22,7 +22,12 @@ import { InstallAppBanner } from "../components/system/install-app-banner";
 import { ClientOnly } from "../components/system/client-only";
 import { AuthProvider } from "../context/auth-context";
 import { CartProvider } from "../context/cart-context";
-import { StorefrontScopeProvider, isStorefrontPathname } from "../context/storefront-context";
+import {
+  StorefrontScopeProvider,
+  isStorefrontPathname,
+  isVendorPersonalStoreEligible,
+} from "../context/storefront-context";
+import type { Vendor } from "../types";
 import { WishlistProvider } from "../context/wishlist-context";
 import { GlobalNotificationAlertProvider } from "../components/notifications/GlobalNotificationAlertProvider";
 import { CustomerLocationPromptModal } from "../components/marketplace/CustomerLocationPromptModal";
@@ -88,62 +93,84 @@ function ErrorComponent({ error, reset }: { error: Error; reset: () => void }) {
 }
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  head: () => ({
-    meta: [
-      { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
-      { name: "apple-mobile-web-app-capable", content: "yes" },
-      { name: "apple-mobile-web-app-status-bar-style", content: "default" },
-      { name: "mobile-web-app-capable", content: "yes" },
-      { name: "apple-mobile-web-app-title", content: "Vegamart" },
-      { name: "theme-color", content: "#16a34a" },
-      { title: "Vegamart — Discover Everything Around You" },
-      {
-        name: "description",
-        content:
-          "India's hyperlocal marketplace connecting you with trusted local street vendors and neighbourhood shops. Fresh groceries, chai, street food and more — delivered in minutes.",
-      },
-      { name: "author", content: "Pushp Raj Sharma (pushpa.builds)" },
-      { name: "creator", content: "Pushp Raj Sharma" },
-      { name: "publisher", content: "Pushpa.builds" },
-      { name: "developer", content: "Pushp Raj Sharma (https://pushp-portfolio.vercel.app/)" },
-      { name: "theme-color", content: "#ffffff" },
-      { property: "og:title", content: "Vegamart — Discover Everything Around You" },
-      {
-        property: "og:description",
-        content: "Order from your favourite local vendors. Delivered in minutes.",
-      },
-      { property: "og:type", content: "website" },
-      { property: "og:image", content: "https://vegamart.in/favicon.ico" },
-      { property: "og:image:width", content: "512" },
-      { property: "og:image:height", content: "512" },
-      { property: "og:image:alt", content: "Vegamart logo" },
-      { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:image", content: "https://vegamart.in/favicon.ico" },
-      { name: "twitter:title", content: "Vegamart" },
-      { name: "twitter:description", content: "Your neighbourhood, delivered." },
-      { property: "og:site_name", content: "Vegamart" },
-      { property: "og:url", content: "https://vegamart.in" },
-      { name: "thumbnail", content: "https://vegamart.in/favicon.ico" },
-    ],
-    links: [
-      { rel: "author", href: "/humans.txt" },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
-      { rel: "shortcut icon", href: "/favicon.ico", type: "image/x-icon" },
-      { rel: "apple-touch-icon", href: "/icons/apple-touch-icon.png" },
-      { rel: "icon", href: "/icons/icon-512.png", type: "image/png", sizes: "512x512" },
-      { rel: "icon", href: "/icons/icon-192.png", type: "image/png", sizes: "192x192" },
-      { rel: "image_src", href: "https://vegamart.in/icons/icon-512.png" },
-      { rel: "stylesheet", href: appCss },
-      { rel: "manifest", href: "/manifest.webmanifest" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&family=DM+Sans:wght@400;500;600;700&display=swap",
-      },
-    ],
-  }),
+  head: ({ matches }) => {
+    const storeMatch = (
+      matches as Array<{
+        routeId?: string;
+        loaderData?: { vendor?: Vendor | null; vendorSlug?: string };
+      }>
+    )?.find((m) => m.routeId === "/store/$vendorSlug");
+    const storeVendor = storeMatch?.loaderData?.vendor;
+    const storeEligible = Boolean(storeVendor && isVendorPersonalStoreEligible(storeVendor));
+    const storeSlug = storeEligible
+      ? storeVendor?.slug || storeMatch?.loaderData?.vendorSlug || null
+      : null;
+    const manifestHref = storeSlug
+      ? `/store/${encodeURIComponent(storeSlug)}/manifest.webmanifest`
+      : "/manifest.webmanifest";
+    const appleIconHref = storeSlug
+      ? `/store/${encodeURIComponent(storeSlug)}/logo?size=192`
+      : "/icons/apple-touch-icon.png";
+    const appleTitle =
+      storeEligible && storeVendor?.business_name ? storeVendor.business_name : "Vegamart";
+
+    return {
+      meta: [
+        { charSet: "utf-8" },
+        { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+        { name: "apple-mobile-web-app-capable", content: "yes" },
+        { name: "apple-mobile-web-app-status-bar-style", content: "default" },
+        { name: "mobile-web-app-capable", content: "yes" },
+        { name: "apple-mobile-web-app-title", content: appleTitle },
+        { name: "theme-color", content: "#16a34a" },
+        { title: "Vegamart — Discover Everything Around You" },
+        {
+          name: "description",
+          content:
+            "India's hyperlocal marketplace connecting you with trusted local street vendors and neighbourhood shops. Fresh groceries, chai, street food and more — delivered in minutes.",
+        },
+        { name: "author", content: "Pushp Raj Sharma (pushpa.builds)" },
+        { name: "creator", content: "Pushp Raj Sharma" },
+        { name: "publisher", content: "Pushpa.builds" },
+        { name: "developer", content: "Pushp Raj Sharma (https://pushp-portfolio.vercel.app/)" },
+        { name: "theme-color", content: "#ffffff" },
+        { property: "og:title", content: "Vegamart — Discover Everything Around You" },
+        {
+          property: "og:description",
+          content: "Order from your favourite local vendors. Delivered in minutes.",
+        },
+        { property: "og:type", content: "website" },
+        { property: "og:image", content: "https://vegamart.in/favicon.ico" },
+        { property: "og:image:width", content: "512" },
+        { property: "og:image:height", content: "512" },
+        { property: "og:image:alt", content: "Vegamart logo" },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:image", content: "https://vegamart.in/favicon.ico" },
+        { name: "twitter:title", content: "Vegamart" },
+        { name: "twitter:description", content: "Your neighbourhood, delivered." },
+        { property: "og:site_name", content: "Vegamart" },
+        { property: "og:url", content: "https://vegamart.in" },
+        { name: "thumbnail", content: "https://vegamart.in/favicon.ico" },
+      ],
+      links: [
+        { rel: "author", href: "/humans.txt" },
+        { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+        { rel: "shortcut icon", href: "/favicon.ico", type: "image/x-icon" },
+        { rel: "apple-touch-icon", href: appleIconHref },
+        { rel: "icon", href: "/icons/icon-512.png", type: "image/png", sizes: "512x512" },
+        { rel: "icon", href: "/icons/icon-192.png", type: "image/png", sizes: "192x192" },
+        { rel: "image_src", href: "https://vegamart.in/icons/icon-512.png" },
+        { rel: "stylesheet", href: appCss },
+        { rel: "manifest", href: manifestHref },
+        { rel: "preconnect", href: "https://fonts.googleapis.com" },
+        { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+        {
+          rel: "stylesheet",
+          href: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&family=DM+Sans:wght@400;500;600;700&display=swap",
+        },
+      ],
+    };
+  },
   shellComponent: RootShell,
   component: RootComponent,
   notFoundComponent: NotFoundComponent,

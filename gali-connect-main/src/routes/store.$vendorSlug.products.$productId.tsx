@@ -42,7 +42,7 @@ function StorefrontProductNotFound() {
           This item is unavailable or does not belong to this store.
         </p>
         <Link
-          to="/store/$vendorSlug"
+          to="/store/$vendorSlug/"
           params={{ vendorSlug }}
           className="mt-2 inline-flex rounded-full bg-primary text-primary-foreground font-semibold text-sm h-11 px-5 items-center"
         >

@@ -29,10 +29,14 @@ export function StorefrontShell({
   const { itemCount } = useCart();
 
   const homePath = buildStorefrontPath(vendorSlug);
+  const productsPrefix = buildStorefrontPath(vendorSlug, "/products");
   const cartPath = buildStorefrontPath(vendorSlug, "/cart");
+  const checkoutPrefix = buildStorefrontPath(vendorSlug, "/checkout");
   const ordersPath = buildStorefrontPath(vendorSlug, "/orders");
+  const orderSuccessPrefix = buildStorefrontPath(vendorSlug, "/order-success");
   const historyPath = buildStorefrontPath(vendorSlug, "/orders/history");
   const loginPath = buildStorefrontPath(vendorSlug, "/login");
+  const signupPath = buildStorefrontPath(vendorSlug, "/signup");
 
   const profileAny = (vendor as unknown as { profile?: { logo_url?: string } }).profile;
   const logoUrl = vendor.logo_url || profileAny?.logo_url || null;
@@ -53,7 +57,8 @@ export function StorefrontShell({
       icon: Store,
       active:
         pathname === homePath ||
-        pathname.startsWith(`${homePath}/products`),
+        pathname === homePath.slice(0, -1) ||
+        pathname.startsWith(productsPrefix),
     },
     {
       id: "orders",
@@ -62,7 +67,7 @@ export function StorefrontShell({
       icon: ClipboardList,
       active:
         pathname.startsWith(ordersPath) ||
-        pathname.startsWith(`${homePath}/order-success`),
+        pathname.startsWith(orderSuccessPrefix),
     },
     {
       id: "cart",
@@ -70,15 +75,15 @@ export function StorefrontShell({
       to: cartPath,
       icon: ShoppingCart,
       badge: itemCount,
-      active: pathname.startsWith(cartPath) || pathname.startsWith(`${homePath}/checkout`),
+      active: pathname.startsWith(cartPath) || pathname.startsWith(checkoutPrefix),
     },
   ];
 
   const hideBottomBar =
-    pathname.startsWith(`${homePath}/checkout`) ||
+    pathname.startsWith(checkoutPrefix) ||
     pathname.includes("/track") ||
     pathname.startsWith(loginPath) ||
-    pathname.startsWith(`${homePath}/signup`);
+    pathname.startsWith(signupPath);
 
   return (
     <div className="min-h-screen bg-background text-foreground flex flex-col">
@@ -118,7 +123,9 @@ export function StorefrontShell({
             <Link
               to={homePath}
               className={`hidden md:inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold transition-colors ${
-                pathname === homePath || pathname.startsWith(`${homePath}/products`)
+                pathname === homePath ||
+                pathname === homePath.slice(0, -1) ||
+                pathname.startsWith(productsPrefix)
                   ? "bg-primary text-primary-foreground"
                   : "hover:bg-muted text-foreground"
               }`}

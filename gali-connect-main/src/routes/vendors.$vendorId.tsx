@@ -230,15 +230,17 @@ export function VendorStorefrontContent({
     setAllProducts([]);
   }, [vendor.id]);
 
-  // Debounce search input (300ms)
+  // Debounce search input (300ms) — only reset pagination/products when the search query actually changes
   useEffect(() => {
+    const nextSearch = searchQuery.trim();
+    if (nextSearch === debouncedSearch) return;
     const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery.trim());
+      setDebouncedSearch(nextSearch);
       setPage(1);
       setAllProducts([]);
     }, 300);
     return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [searchQuery, debouncedSearch]);
 
   type VendorPublicCustomCategory = {
     id: string;
@@ -752,17 +754,17 @@ export function VendorStorefrontContent({
               </button>
               <button
                 onClick={handleShare}
-                className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-xs h-11 px-6 shadow-md hover:bg-primary/90 transition-colors"
+                className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-xs h-11 px-5 shadow-md hover:bg-primary/90 transition-colors whitespace-nowrap"
               >
-                <Share2 className="h-4 w-4" /> Share Store
+                <Share2 className="h-4 w-4 shrink-0" /> Share Store
               </button>
               {showInstallShopButton && (
                 <button
                   type="button"
                   onClick={handleInstallShopClick}
-                  className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-600 text-white font-bold text-xs h-11 px-5 shadow-md hover:bg-emerald-500 transition-colors"
+                  className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-600 text-white font-bold text-xs h-11 px-5 shadow-md hover:bg-emerald-500 transition-colors whitespace-nowrap"
                 >
-                  <Download className="h-4 w-4" /> Download Store
+                  <Download className="h-4 w-4 shrink-0" /> Download Store
                 </button>
               )}
             </div>

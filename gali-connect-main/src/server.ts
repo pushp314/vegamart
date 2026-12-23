@@ -288,10 +288,12 @@ export default {
           (vendor.personal_store_eligible ?? vendor.personal_store_enabled),
         );
         if (eligible) {
-          return Response.redirect(
-            `${reqUrl.origin}/store/${encodeURIComponent(slug)}/${reqUrl.search}`,
-            302,
-          );
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: `/store/${encodeURIComponent(slug)}/${reqUrl.search}`,
+            },
+          });
         }
       }
 

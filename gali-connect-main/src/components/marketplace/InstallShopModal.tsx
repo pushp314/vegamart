@@ -124,8 +124,8 @@ export function InstallShopModal({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="rounded-3xl max-w-md border-border">
-        <DialogHeader className="items-center text-center space-y-3">
+      <DialogContent className="!flex !flex-col w-[calc(100vw-2rem)] max-w-md rounded-3xl border-border p-5 sm:p-6 overflow-hidden">
+        <DialogHeader className="items-center text-center space-y-3 min-w-0 w-full">
           {iconPreviewUrl ? (
             <img
               src={iconPreviewUrl}
@@ -146,7 +146,7 @@ export function InstallShopModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 pt-2">
+        <div className="space-y-4 pt-2 min-w-0 w-full">
           {canNativeInstall && installContext === "browser" ? (
             <button
               type="button"
@@ -176,9 +176,9 @@ export function InstallShopModal({
               </div>
 
               {installUrl && (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-2">
-                    <span className="text-[11px] font-mono text-muted-foreground truncate flex-1">
+                <div className="space-y-2 min-w-0 w-full">
+                  <div className="flex items-center gap-2 rounded-xl border border-border bg-muted/30 px-3 py-2 min-w-0 overflow-hidden">
+                    <span className="text-[11px] font-mono text-muted-foreground truncate flex-1 min-w-0">
                       {installUrl}
                     </span>
                     <button
