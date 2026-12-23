@@ -21,6 +21,11 @@ function makeVendorRow(id: string, name: string, isSponsored = false) {
     id,
     business_name: name,
     is_sponsored: isSponsored,
+    is_open: true,
+    auto_schedule_enabled: false,
+    store_schedule: null,
+    manual_override_status: null,
+    manual_override_until: null,
   };
 }
 

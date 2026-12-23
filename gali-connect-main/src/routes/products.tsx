@@ -63,21 +63,30 @@ function ProductsPage() {
     queryKey: ["categories"],
     queryFn: () => api.get<Category[]>("/categories"),
   });
-  const categories = useMemo(() => catsRes?.data || [], [catsRes?.data]);
-
-  const activeCategory = useMemo(
-    () =>
-      categories.find((c) => c.name === category || c.slug === category || c.id === category) ||
-      null,
-    [categories, category],
+  const categories = useMemo(
+    () => (catsRes?.data || []).filter((c) => c.is_active !== false),
+    [catsRes?.data],
   );
+
+  const activeCategory = useMemo(() => {
+    const normalizedCat = category?.trim().toLowerCase();
+    if (!normalizedCat || normalizedCat === "all") return null;
+    return (
+      categories.find(
+        (c) =>
+          c.name.trim().toLowerCase() === normalizedCat ||
+          c.slug.trim().toLowerCase() === normalizedCat ||
+          c.id === category,
+      ) || null
+    );
+  }, [categories, category]);
 
   const { data: productsRes, isLoading } = useQuery({
     queryKey: ["products", activeCategory?.id || "all", q, selectedCity],
     queryFn: () => {
       const params = new URLSearchParams({ per_page: "60" });
       if (selectedCity) params.set("city", selectedCity);
-      if (activeCategory) params.set("category_id", activeCategory.id);
+      if (activeCategory) params.set("vendor_category_id", activeCategory.id);
       if (q) params.set("q", q);
       return api.get<ProductRow[]>(`/products?${params.toString()}`);
     },
@@ -86,14 +95,13 @@ function ProductsPage() {
 
   const products = useMemo(() => {
     const data = Array.isArray(productsRes?.data) ? productsRes.data : [];
-    console.log('Products page data:', { 
-      category: activeCategory?.name, 
-      totalProducts: data.length,
-      searchQuery: q,
-      sample: data.slice(0, 2).map(p => ({ id: p.id, name: p.name }))
+    const seen = new Set<string>();
+    return data.filter((p) => {
+      if (!p?.id || seen.has(p.id)) return false;
+      seen.add(p.id);
+      return true;
     });
-    return data;
-  }, [productsRes?.data, activeCategory?.name, q]);
+  }, [productsRes?.data]);
 
   const filtered = useMemo(() => {
     const qn = q?.trim().toLowerCase();

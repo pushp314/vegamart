@@ -38,6 +38,8 @@ import {
   getPaymentMethodInfo,
   getOrderStatusInfo,
 } from "@/lib/order-helpers";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 import { OrderInvoiceModal } from "@/components/orders/OrderInvoiceModal";
 import { VendorDispatchRadar } from "@/components/vendor/VendorDispatchRadar";
 
@@ -773,7 +775,8 @@ function VendorOrdersPage() {
                     </div>
                     <div className="divide-y divide-border/50">
                       {o.items.map((item: any, idx: number) => {
-                        const itemImg = item.image_url || item.product?.images?.[0]?.url;
+                        const itemImg = resolveOrderItemImage(item);
+                        const fallbackImg = getDefaultProductImage(item.product)?.url ?? null;
                         const isRejected = item.status === "rejected";
                         return (
                           <div
@@ -783,20 +786,12 @@ function VendorOrdersPage() {
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <div className="h-10 w-10 rounded-xl bg-muted border border-border overflow-hidden shrink-0 grid place-items-center">
-                                {itemImg ? (
-                                  <img
-                                    src={itemImg}
-                                    alt={item.product_name || item.name}
-                                    className="h-full w-full object-cover"
-                                    onError={(e) => {
-                                      (e.currentTarget as HTMLElement).style.display = "none";
-                                    }}
-                                  />
-                                ) : (
-                                  <ShoppingBag className="h-4 w-4 text-muted-foreground/50" />
-                                )}
-                              </div>
+                              <OrderItemThumbnail
+                                src={itemImg}
+                                fallbackSrc={fallbackImg}
+                                alt={item.product_name || item.name || "Item"}
+                                className="h-10 w-10 rounded-xl bg-muted border border-border shrink-0"
+                              />
                               <div className="flex flex-col min-w-0">
                                 <span
                                   className={`font-bold ${
@@ -954,7 +949,8 @@ function VendorOrdersPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        const url = `${window.location.origin}/rider/${o.id}`;
+                        const path = o.rider_task_url || `/rider/${o.id}`;
+                        const url = `${window.location.origin}${path}`;
                         navigator.clipboard.writeText(url);
                         toast.success("Rider task link copied! WhatsApp it to your delivery boy.");
                       }}

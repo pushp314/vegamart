@@ -12,6 +12,7 @@ import * as sessionRepo from "../repositories/session.repository";
 import * as refreshTokenRepo from "../repositories/refresh-token.repository";
 import { cacheService } from "../database/cache";
 import { ApiError } from "../utils/ApiError";
+import { resolveVendorCategoryAssignment } from "../utils/category-filter";
 import { HttpStatus } from "../utils/httpStatus";
 
 interface KycDocuments {
@@ -243,6 +244,8 @@ export const adminVendorService = {
       commission_rate?: number | null;
       membership_tier?: string | null;
       membership_expires_at?: string | null;
+      category_id?: string | null;
+      category?: string | null;
     },
     adminId: string,
     req: Request
@@ -255,14 +258,30 @@ export const adminVendorService = {
       throw new ApiError(HttpStatus.NOT_FOUND, "Vendor not found.", { code: "NOT_FOUND" });
     }
 
-    const updated = await membershipPlanService.applyPlanToVendor(vendorId, input.membership_plan_id, {
+    let updated = await membershipPlanService.applyPlanToVendor(vendorId, input.membership_plan_id, {
       membership_expires_at: input.membership_expires_at,
       commission_rate: input.commission_rate,
       membership_tier: input.membership_tier,
     });
 
+    if (input.category_id !== undefined || input.category !== undefined) {
+      const assignment = await resolveVendorCategoryAssignment({
+        category_id: input.category_id,
+        category: input.category,
+      });
+      updated = await prisma.vendorProfile.update({
+        where: { id: vendorId },
+        data: {
+          category_id: assignment.category_id,
+          category: assignment.category,
+        },
+        include: { membership_plan: true },
+      }) as typeof updated;
+    }
+
     await cacheService.invalidateNamespace("vendor");
     await cacheService.invalidateNamespace("product");
+    await cacheService.invalidateNamespace("category");
 
     await auditService.record(
       {
@@ -275,6 +294,9 @@ export const adminVendorService = {
           membership_tier: updated.membership_tier,
           commission_rate: updated.commission_rate,
           membership_expires_at: updated.membership_expires_at,
+          ...(input.category_id !== undefined || input.category !== undefined
+            ? { category_id: updated.category_id, category: updated.category }
+            : {}),
         }
       },
       req
@@ -319,6 +341,46 @@ export const adminVendorService = {
     );
 
     return updated;
+  },
+
+  async updatePersonalStore(
+    vendorId: string,
+    personalStoreEnabled: boolean,
+    adminId: string,
+    req: Request,
+  ) {
+    const vendor = await vendorRepo.findById(vendorId);
+    if (!vendor) {
+      throw new ApiError(HttpStatus.NOT_FOUND, "Vendor not found.", { code: "NOT_FOUND" });
+    }
+
+    const updated = await vendorRepo.updateVendor(vendorId, {
+      personal_store_enabled: personalStoreEnabled,
+    });
+
+    await cacheService.invalidateNamespace("vendor");
+    await cacheService.invalidateNamespace("product");
+
+    await auditService.record(
+      {
+        userId: adminId,
+        action: AUDIT_ACTIONS.VENDOR_PERSONAL_STORE_UPDATED,
+        entityType: "vendor",
+        entityId: vendorId,
+        oldValues: { personal_store_enabled: Boolean(vendor.personal_store_enabled) },
+        newValues: {
+          personal_store_enabled: Boolean(updated.personal_store_enabled),
+          status: updated.status,
+        },
+      },
+      req,
+    );
+
+    return {
+      ...updated,
+      personal_store_eligible:
+        updated.status === VendorStatus.APPROVED && Boolean(updated.personal_store_enabled),
+    };
   },
 };
 // Trigger IDE TS Server refresh

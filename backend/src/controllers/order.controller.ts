@@ -29,11 +29,12 @@ import type { CancelOrderBody, RequestRefundBody, TransitionOrderStatusBody } fr
  *         description: Paginated order list.
  */
 export const listMyOrders = asyncHandler(async (req: Request, res: Response) => {
-  const query = req.query as { page?: string; per_page?: string; status?: string };
+  const query = req.query as { page?: string; per_page?: string; status?: string; vendor_id?: string };
   const result = await orderService.listMyOrders(req.user!.id, {
     page: query.page ? Number(query.page) : undefined,
     per_page: query.per_page ? Number(query.per_page) : undefined,
     status: query.status,
+    vendor_id: query.vendor_id,
   });
   return sendSuccess(res, result.rows, {
     pagination: buildPaginationMeta({ page: result.page, per_page: result.perPage }, result.total),
@@ -60,7 +61,10 @@ export const listMyOrders = asyncHandler(async (req: Request, res: Response) => 
  *         $ref: "#/components/responses/NotFound"
  */
 export const getOrder = asyncHandler(async (req: Request, res: Response) => {
-  const order = await orderService.getOrderForUser(req.user!.id, req.params.order_id as string);
+  const { vendor_id } = req.query as { vendor_id?: string };
+  const order = await orderService.getOrderForUser(req.user!.id, req.params.order_id as string, {
+    vendorId: vendor_id,
+  });
   return sendSuccess(res, order);
 });
 

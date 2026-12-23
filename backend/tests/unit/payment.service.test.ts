@@ -2,6 +2,16 @@ import { paymentService } from "../../src/services/payment.service";
 import { notificationService } from "../../src/services/notification.service";
 import { realtime } from "../../src/realtime/realtime";
 
+jest.mock("../../src/database/prisma", () => ({
+  __esModule: true,
+  default: {
+    masterOrder: { findUnique: jest.fn(), update: jest.fn() },
+    order: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
+    transaction: { create: jest.fn() },
+    deliveryProfile: { findUnique: jest.fn() },
+  },
+}));
+
 jest.mock("../../src/services/audit.service", () => ({
   auditService: { record: jest.fn().mockResolvedValue(undefined) },
 }));
@@ -40,8 +50,10 @@ jest.mock("../../src/repositories/payment.repository", () => ({
 
 jest.mock("../../src/repositories/order.repository", () => ({
   findById: jest.fn(),
+  findMasterOrderById: jest.fn(),
   updateOrder: jest.fn(),
   updateOrderStatus: jest.fn(),
+  updateMasterOrderStatus: jest.fn(),
 }));
 
 jest.mock("../../src/repositories/inventory.repository", () => ({
@@ -69,10 +81,17 @@ jest.mock("../../src/database/cache", () => ({
   },
 }));
 
+jest.mock("../../src/services/payout.service", () => ({
+  payoutService: {
+    settleVendorOrderEarnings: jest.fn().mockResolvedValue(undefined),
+  },
+}));
+
 jest.mock("../../src/services/earning.service", () => ({
   reverseOrderEarnings: jest.fn().mockResolvedValue(undefined),
 }));
 
+import prisma from "../../src/database/prisma";
 import * as paymentRepo from "../../src/repositories/payment.repository";
 import * as orderRepo from "../../src/repositories/order.repository";
 import * as inventoryRepo from "../../src/repositories/inventory.repository";
@@ -169,6 +188,61 @@ function capturedEntity(overrides: Record<string, unknown> = {}) {
 describe("payment service - verifyPayment", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma.order.findUnique as jest.Mock).mockImplementation((args: any) =>
+      orderRepoMock.findById(args?.where?.id)
+    );
+    (prisma.order.update as jest.Mock).mockImplementation((args: any) =>
+      orderRepoMock.updateOrder(args?.where?.id, args?.data)
+    );
+    (prisma.masterOrder.findUnique as jest.Mock).mockImplementation((args: any) =>
+      orderRepoMock.findMasterOrderById(args?.where?.id)
+    );
+    (prisma.order.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+    orderRepoMock.updateOrderStatus.mockResolvedValue(makeOrder({ status: "CONFIRMED" }));
+  });
+
+  it("rejects an unassigned delivery partner attempting to verify payment", async () => {
+    payRepo.findByRazorpayOrderId.mockResolvedValue(makePayment());
+    orderRepoMock.findById.mockResolvedValue(makeOrder({ delivery_partner_id: "dp-assigned" }));
+
+    await expect(
+      paymentService.verifyPayment(
+        "delivery-user-other",
+        { razorpay_order_id: "rzp-order-1", razorpay_payment_id: "rzp-pay-1", razorpay_signature: "sig" },
+        { user: { id: "delivery-user-other", role: "delivery", delivery_id: "dp-other" } } as any
+      )
+    ).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+    expect(gatewayMock.verifySignature).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unassigned delivery partner on retryPayment and generateDynamicOrderQr", async () => {
+    orderRepoMock.findById.mockResolvedValue(makeOrder({ delivery_partner_id: "dp-assigned" }));
+    const otherDeliveryReq = { user: { id: "delivery-user-other", role: "delivery", delivery_id: "dp-other" } } as any;
+
+    await expect(
+      paymentService.retryPayment("delivery-user-other", "order-1", otherDeliveryReq)
+    ).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+
+    await expect(
+      paymentService.generateDynamicOrderQr("delivery-user-other", "order-1", otherDeliveryReq)
+    ).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+  });
+
+  it("allows the assigned delivery partner to verify payment", async () => {
+    payRepo.findByRazorpayOrderId
+      .mockResolvedValueOnce(makePayment())
+      .mockResolvedValue(makePayment({ status: "PAID" }));
+    orderRepoMock.findById.mockResolvedValue(makeOrder({ delivery_partner_id: "dp-1" }));
+    gatewayMock.verifySignature.mockReturnValue(true);
+    gatewayMock.fetchPayment.mockResolvedValue(capturedEntity());
+    payRepo.claimAsPaid.mockResolvedValue(1);
+
+    const res = await paymentService.verifyPayment(
+      "delivery-user-1",
+      { razorpay_order_id: "rzp-order-1", razorpay_payment_id: "rzp-pay-1", razorpay_signature: "good" },
+      { user: { id: "delivery-user-1", role: "delivery", delivery_id: "dp-1" } } as any
+    );
+    expect(res.payment.status).toBe("PAID");
   });
 
   it("rejects verification when the signature is invalid", async () => {
@@ -316,6 +390,12 @@ describe("payment service - verifyPayment", () => {
 describe("payment service - webhook", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma.order.findUnique as jest.Mock).mockImplementation((args: any) =>
+      orderRepoMock.findById(args?.where?.id)
+    );
+    (prisma.masterOrder.findUnique as jest.Mock).mockImplementation((args: any) =>
+      orderRepoMock.findMasterOrderById(args?.where?.id)
+    );
   });
 
   it("rejects webhooks with a missing or invalid signature", async () => {

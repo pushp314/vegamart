@@ -1,12 +1,18 @@
-import { useState } from "react";
-import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
+import { useEffect, useState } from "react";
+import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import L from "leaflet";
 import iconUrl from "leaflet/dist/images/marker-icon.png";
 import iconRetinaUrl from "leaflet/dist/images/marker-icon-2x.png";
 import shadowUrl from "leaflet/dist/images/marker-shadow.png";
 import { MapLayerToggle } from "@/components/maps/MapLayerToggle";
-import { MAP_LAYERS, type MapLayerType } from "@/components/maps/map-layers";
+import {
+  CLOSE_UP_SHOP_ZOOM,
+  DEFAULT_MAP_LAYER,
+  MAP_LAYERS,
+  PASSIVE_EMBED_MAP_OPTIONS,
+  type MapLayerType,
+} from "@/components/maps/map-layers";
 
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -14,6 +20,14 @@ L.Icon.Default.mergeOptions({
   iconUrl,
   shadowUrl,
 });
+
+function RecenterMap({ lat, lng, zoom }: { lat: number; lng: number; zoom: number }) {
+  const map = useMap();
+  useEffect(() => {
+    map.setView([lat, lng], zoom, { animate: false });
+  }, [map, lat, lng, zoom]);
+  return null;
+}
 
 export default function VendorMap({
   lat,
@@ -26,22 +40,29 @@ export default function VendorMap({
   businessName: string;
   address: string;
 }) {
-  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>(DEFAULT_MAP_LAYER);
 
   return (
-    <div className="relative h-full w-full overflow-hidden">
+    <div className="vegamart-passive-map relative h-full w-full overflow-hidden">
       <MapContainer
         center={[lat, lng]}
-        zoom={15}
-        scrollWheelZoom={false}
+        zoom={CLOSE_UP_SHOP_ZOOM}
+        zoomControl={PASSIVE_EMBED_MAP_OPTIONS.zoomControl}
+        dragging={PASSIVE_EMBED_MAP_OPTIONS.dragging}
+        scrollWheelZoom={PASSIVE_EMBED_MAP_OPTIONS.scrollWheelZoom}
+        touchZoom={PASSIVE_EMBED_MAP_OPTIONS.touchZoom}
+        doubleClickZoom={PASSIVE_EMBED_MAP_OPTIONS.doubleClickZoom}
+        boxZoom={PASSIVE_EMBED_MAP_OPTIONS.boxZoom}
+        keyboard={PASSIVE_EMBED_MAP_OPTIONS.keyboard}
         style={{ height: "100%", width: "100%" }}
       >
+        <RecenterMap lat={lat} lng={lng} zoom={CLOSE_UP_SHOP_ZOOM} />
         <TileLayer
           key={currentLayer}
           attribution={MAP_LAYERS[currentLayer].attribution}
           url={MAP_LAYERS[currentLayer].url}
           subdomains={MAP_LAYERS[currentLayer].subdomains}
-          maxZoom={19}
+          maxZoom={MAP_LAYERS[currentLayer].maxZoom}
         />
         <Marker position={[lat, lng]}>
           <Popup>
@@ -51,7 +72,7 @@ export default function VendorMap({
         </Marker>
       </MapContainer>
 
-      {/* Google Maps-style Free Satellite / Road Map Toggle */}
+      {/* Google Maps-style Satellite / Road Map Toggle */}
       <MapLayerToggle
         currentLayer={currentLayer}
         onToggle={setCurrentLayer}

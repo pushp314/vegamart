@@ -24,6 +24,7 @@ import { validate } from "../../middlewares/validate";
 import { ROLES } from "../../constants/roles";
 import {
   cancelOrderSchema,
+  getOrderQuerySchema,
   listOrdersQuerySchema,
   orderIdParamsSchema,
   transitionOrderStatusSchema,
@@ -38,7 +39,7 @@ const router = Router();
 
 // Customer order views
 router.get("/orders", authenticate, requireRole(ROLES.CUSTOMER), validate({ query: listOrdersQuerySchema }), listMyOrders);
-router.get("/orders/:order_id", authenticate, requireRole(ROLES.CUSTOMER), validate({ params: orderIdParamsSchema }), getOrder);
+router.get("/orders/:order_id", authenticate, requireRole(ROLES.CUSTOMER), validate({ params: orderIdParamsSchema, query: getOrderQuerySchema }), getOrder);
 router.get("/orders/:order_id/timeline", authenticate, requireRole(ROLES.CUSTOMER), validate({ params: orderIdParamsSchema }), getOrderTimeline);
 router.get("/orders/:order_id/invoice", authenticate, requireRole(ROLES.CUSTOMER), validate({ params: orderIdParamsSchema }), getOrderInvoice);
 router.post("/orders/:order_id/cancel", authenticate, blockGuest, requireRole(ROLES.CUSTOMER), validate({ params: orderIdParamsSchema, body: cancelOrderSchema }), cancelOrder);

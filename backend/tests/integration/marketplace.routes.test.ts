@@ -144,4 +144,34 @@ describe("Phase 3 marketplace routes (validation & authorization)", () => {
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe("VALIDATION_ERROR");
   });
+
+  it("vendor review submission requires auth", async () => {
+    const res = await request(app)
+      .post("/api/v1/vendors/11111111-1111-1111-1111-111111111111/reviews")
+      .send({ rating: 5 });
+    expect(res.status).toBe(401);
+  });
+
+  it("vendor review submission requires a valid rating", async () => {
+    const guest = await request(app).post("/api/v1/auth/guest");
+    const token = guest.body.data.access_token as string;
+    const res = await request(app)
+      .post("/api/v1/vendors/11111111-1111-1111-1111-111111111111/reviews")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ rating: 6 });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+  });
+
+  it("vendor reviews retrieval rejects non-UUID vendor_id and invalid pagination", async () => {
+    const badId = await request(app).get("/api/v1/vendors/not-a-uuid/reviews");
+    expect(badId.status).toBe(422);
+    expect(badId.body.error.code).toBe("VALIDATION_ERROR");
+
+    const badPage = await request(app).get(
+      "/api/v1/vendors/11111111-1111-1111-1111-111111111111/reviews?page=0",
+    );
+    expect(badPage.status).toBe(422);
+    expect(badPage.body.error.code).toBe("VALIDATION_ERROR");
+  });
 });

@@ -843,7 +843,7 @@ function FeaturedProducts({ defaultAddress }: { defaultAddress?: any }) {
               search={{ product: product.id }}
               className={`group rounded-2xl bg-card border hover:border-primary/40 transition-colors overflow-hidden ${isStoreClosed ? "opacity-75 grayscale-[25%]" : ""}`}
             >
-              <div className="aspect-square bg-muted relative">
+              <div className="aspect-square w-full bg-muted relative overflow-hidden">
                 {image ? (
                   <img src={image} alt={product.name} className="w-full h-full object-cover" />
                 ) : (
@@ -920,7 +920,10 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
           ? rawData.data
           : [];
     const map = new Map<string, { vendor: StoreVendor; products: ShopProduct[] }>();
+    const seenProductIds = new Set<string>();
     for (const p of products) {
+      if (!p?.id || seenProductIds.has(p.id)) continue;
+      seenProductIds.add(p.id);
       const vid = p.vendor_id || p.vendor?.id;
       if (!vid) continue;
       const v: StoreVendor = p.vendor || { id: vid, business_name: "Store" };
@@ -1143,7 +1146,7 @@ function Categories() {
   });
 
   const dbCats = res?.data || [];
-  const activeCats = dbCats.filter((c: any) => c.is_active !== false);
+  const activeCats = dbCats.filter((c: any) => c.is_active !== false && !c.parent_id);
   const VISIBLE_COUNT = 6;
   const [showAll, setShowAll] = useState(false);
   const hasMore = activeCats.length > VISIBLE_COUNT;
@@ -1151,10 +1154,21 @@ function Categories() {
 
   return (
     <section className="px-4 md:px-0 pt-6 md:pt-10">
-      <h2 className="font-display text-[22px] md:text-3xl font-bold tracking-tight">
-        Shop by category
-      </h2>
-      <p className="text-[13px] md:text-sm text-muted-foreground">Everything your gali offers</p>
+      <div className="flex items-end justify-between">
+        <div>
+          <h2 className="font-display text-[22px] md:text-3xl font-bold tracking-tight">
+            Shop by category
+          </h2>
+          <p className="text-[13px] md:text-sm text-muted-foreground">Everything your gali offers</p>
+        </div>
+        <Link
+          to="/categories/$categorySlug"
+          params={{ categorySlug: "all" }}
+          className="text-sm md:text-base font-semibold text-primary"
+        >
+          All →
+        </Link>
+      </div>
       <div className="mt-4 grid grid-cols-4 md:grid-cols-8 gap-4 md:gap-6 px-1">
         <Link
           to="/street-vendors"
@@ -1273,7 +1287,9 @@ function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
         : Array.isArray(res)
           ? (res as any)
           : [];
+  const seenSponsoredIds = new Set<string>();
   const sponsoredList = rawList.filter((v: any) => {
+    if (!v?.id || seenSponsoredIds.has(v.id)) return false;
     if (v.is_sponsored !== true) return false;
     // 1. FILTER OUT CLOSED SHOPS: only show opened stores
     if (v.is_open === false || v.status === "rejected" || v.status === "suspended") return false;
@@ -1293,6 +1309,7 @@ function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
     if (defaultAddress?.city && v.city) {
       if (!citiesMatch(defaultAddress.city, v.city)) return false;
     }
+    seenSponsoredIds.add(v.id);
     return true;
   });
 
@@ -1346,7 +1363,7 @@ function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
                     {v.business_name}
                   </h3>
                   <p className="text-xs text-muted-foreground truncate">
-                    {v.profile?.description || v.category || "Featured Partner"}
+                    {v.profile?.description || v.vendor_category?.name || v.category || "Featured Partner"}
                   </p>
                   <div className="mt-1 flex items-center gap-1 text-[11px] font-bold text-amber-700">
                     <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
@@ -1411,7 +1428,9 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
       : item,
   );
 
+  const seenRoamingIds = new Set<string>();
   const roamingOnly = normalizedList.filter((v: any) => {
+    if (!v?.id || seenRoamingIds.has(v.id)) return false;
     if (!isRoamingVendor(v)) return false;
     const isVendorOpen =
       v.is_open !== false &&
@@ -1433,6 +1452,7 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
     if (defaultAddress?.city && v.city) {
       if (!citiesMatch(defaultAddress.city, v.city)) return false;
     }
+    seenRoamingIds.add(v.id);
     return true;
   });
   const list = roamingOnly.slice(0, 6);
@@ -1555,6 +1575,11 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
                           </span>
                         )}
                       </div>
+                      {(v.vendor_category?.name || v.category) && (
+                        <p className="text-[11px] font-semibold text-white/85 truncate drop-shadow-xs">
+                          {v.vendor_category?.name || v.category}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1634,7 +1659,9 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
       : item,
   );
 
+  const seenShopIds = new Set<string>();
   const nearbyNonRoaming = normalizedList.filter((v) => {
+    if (!v?.id || seenShopIds.has(v.id)) return false;
     if (isRoamingVendor(v)) return false;
     if (v.status === "rejected" || v.status === "suspended") return false;
     // 2. FILTER OUT OUT-OF-RANGE SHOPS: only show vendors within customer delivery radius
@@ -1653,6 +1680,7 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
     if (defaultAddress?.city && v.city) {
       if (!citiesMatch(defaultAddress.city, v.city)) return false;
     }
+    seenShopIds.add(v.id);
     return true;
   });
 
@@ -1752,7 +1780,7 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-full bg-black/50 backdrop-blur-md text-white px-2.5 py-0.5 text-[10px] font-bold">
-                        <Store className="h-3 w-3 text-emerald-400" /> {v.category || tags[0]}
+                        <Store className="h-3 w-3 text-emerald-400" /> {v.vendor_category?.name || v.category || tags[0]}
                       </span>
                     )}
 
@@ -1789,6 +1817,11 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
                           </span>
                         )}
                       </div>
+                      {(v.vendor_category?.name || v.category) && (
+                        <p className="text-[11px] font-semibold text-white/85 truncate drop-shadow-xs">
+                          {v.vendor_category?.name || v.category}
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1899,7 +1932,7 @@ function RecentlyViewed({ defaultAddress }: { defaultAddress?: any }) {
                 search={{ product: p.id }}
                 className="snap-start shrink-0 md:shrink w-[46%] md:w-auto rounded-2xl bg-card border overflow-hidden shadow-sm hover:border-primary/40 transition-colors"
               >
-                <div className="relative aspect-square bg-muted">
+                <div className="relative aspect-square w-full overflow-hidden bg-muted">
                   <img
                     src={imageUrl}
                     alt={p.name}
@@ -1982,7 +2015,7 @@ function Trending({ defaultAddress }: { defaultAddress?: any }) {
                 search={{ product: p.id }}
                 className={`snap-start shrink-0 md:shrink w-[46%] md:w-auto rounded-2xl bg-card border overflow-hidden shadow-sm hover:border-primary/40 transition-colors ${isStoreClosed ? "opacity-75 grayscale-[25%]" : ""}`}
               >
-                <div className="relative aspect-square bg-muted">
+                <div className="relative aspect-square w-full overflow-hidden bg-muted">
                   <img
                     src={imageUrl}
                     alt={p.name}
@@ -2322,7 +2355,7 @@ function Recommended({ defaultAddress }: { defaultAddress?: any }) {
                 search={{ product: p.id }}
                 className="snap-start shrink-0 md:shrink w-[46%] md:w-auto rounded-2xl bg-card border overflow-hidden shadow-sm hover:border-primary/40 transition-colors"
               >
-                <div className="relative aspect-square bg-muted">
+                <div className="relative aspect-square w-full overflow-hidden bg-muted">
                   <img
                     src={imageUrl}
                     alt={p.name}

@@ -39,7 +39,14 @@ export interface StoreAvailability {
 export type VendorProfile = {
   vendor_id: string;
   description?: string;
+  category_id?: string | null;
   category: string;
+  vendor_category?: {
+    id: string;
+    name: string;
+    slug: string;
+    parent_id?: string | null;
+  } | null;
   tags?: string;
   logo_url?: string;
   banner_url?: string;
@@ -62,6 +69,8 @@ export type VendorProfile = {
   manual_override_until?: string | null;
   store_availability?: StoreAvailability;
   provides_delivery?: boolean;
+  personal_store_enabled?: boolean;
+  personal_store_eligible?: boolean;
   phone?: string;
   owner_name: string;
 };
@@ -74,6 +83,8 @@ export type Vendor = {
   status: VendorStatus;
   is_verified: boolean;
   is_sponsored?: boolean;
+  personal_store_enabled?: boolean;
+  personal_store_eligible?: boolean;
   sponsored_until?: string | null;
   sponsored_priority?: number;
   logo_url?: string | null;
@@ -93,6 +104,14 @@ export type Vendor = {
     includes_sponsorship: boolean;
   } | null;
   profile?: VendorProfile;
+  category_id?: string | null;
+  category?: string | null;
+  vendor_category?: {
+    id: string;
+    name: string;
+    slug: string;
+    parent_id?: string | null;
+  } | null;
   city?: string;
   state?: string;
   address?: string;

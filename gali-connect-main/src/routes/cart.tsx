@@ -5,8 +5,11 @@ import { AppHeader } from "@/components/layout/app-header";
 import { useCart } from "@/context/cart-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability } from "@/lib/deliverability";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 import { formatAmount } from "@/lib/format";
 import { MultiStoreLiveBadge } from "@/components/marketplace/MultiStoreLiveBadge";
+import { useOptionalStorefront } from "@/context/storefront-context";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/cart")({
@@ -15,6 +18,16 @@ export const Route = createFileRoute("/cart")({
 });
 
 function Cart() {
+  return <CartContent />;
+}
+
+export function CartContent() {
+  const storefront = useOptionalStorefront();
+  const checkoutPath = storefront ? storefront.storePath("/checkout") : "/checkout";
+  const browsePath = storefront ? storefront.basePath : "/vendors";
+  const browseLabel = storefront
+    ? `Continue shopping at ${storefront.vendor.business_name}`
+    : "Browse vendors";
   const {
     items,
     updateQuantity,
@@ -53,10 +66,10 @@ function Cart() {
             Add fresh vegetables, snacks or your favourite chai from vendors nearby.
           </p>
           <Link
-            to="/vendors"
+            to={browsePath}
             className="mt-6 inline-flex items-center gap-2 rounded-full bg-primary text-primary-foreground font-semibold text-sm px-5 py-3"
           >
-            Browse vendors <ArrowRight className="h-4 w-4" />
+            {browseLabel} <ArrowRight className="h-4 w-4" />
           </Link>
         </main>
       </div>
@@ -66,11 +79,11 @@ function Cart() {
   return (
     <div className="min-h-screen bg-background">
       <AppHeader
-        title="Your cart"
+        title={storefront ? `${storefront.vendor.business_name} Cart` : "Your cart"}
         subtitle={`${itemCount} item${itemCount === 1 ? "" : "s"} · ${displayLocation}`}
       />
       <main className="mx-auto max-w-6xl px-4 md:px-6 lg:px-8 pt-4 md:pt-8 pb-40 md:pb-16 space-y-4">
-        <MultiStoreLiveBadge />
+        {!storefront && <MultiStoreLiveBadge />}
 
         {hasUndeliverableItems && (
           <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-900 dark:text-amber-200 flex items-start gap-3 text-xs font-medium">
@@ -88,9 +101,10 @@ function Cart() {
           <div>
             <ul className="space-y-3">
               {items.map((i) => {
-                const image =
-                  i.product.images?.[0]?.url ||
+                const fallbackImage =
+                  getDefaultProductImage(i.product)?.url ||
                   "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=800&h=600&fit=crop";
+                const image = resolveOrderItemImage(i) || fallbackImage;
                 const itemD = checkProductDeliverability(i.product, activeAddress);
                 const isItemUndeliverable =
                   !itemD.isDeliverable &&
@@ -98,11 +112,12 @@ function Cart() {
 
                 return (
                   <li key={i.id} className={`flex gap-3 p-3 rounded-2xl bg-card border shadow-sm ${isItemUndeliverable ? "border-amber-500/40 bg-amber-500/5" : ""}`}>
-                    <div className="h-20 w-20 md:h-24 md:w-24 shrink-0 overflow-hidden rounded-xl bg-muted relative">
-                      <img
+                    <div className="aspect-square h-20 w-20 md:h-24 md:w-24 shrink-0 overflow-hidden rounded-xl bg-muted relative">
+                      <OrderItemThumbnail
                         src={image}
+                        fallbackSrc={fallbackImage}
                         alt={i.product.name}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full"
                       />
                       {isItemUndeliverable && (
                         <div className="absolute inset-x-0 bottom-0 bg-amber-950/90 text-amber-300 text-[9px] font-black uppercase text-center py-0.5">
@@ -250,7 +265,7 @@ function Cart() {
                 </button>
               ) : (
                 <Link
-                  to="/checkout"
+                  to={checkoutPath}
                   className="hidden md:inline-flex mt-4 w-full items-center justify-center gap-2 rounded-full bg-primary text-primary-foreground font-semibold text-sm h-12"
                 >
                   Checkout <ArrowRight className="h-4 w-4" />
@@ -285,7 +300,7 @@ function Cart() {
               </button>
             ) : (
               <Link
-                to="/checkout"
+                to={checkoutPath}
                 className="inline-flex items-center gap-2 rounded-full bg-white text-emerald-900 font-semibold text-sm h-11 px-4"
               >
                 Checkout <ArrowRight className="h-4 w-4" />

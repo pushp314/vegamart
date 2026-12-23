@@ -7,6 +7,7 @@ type DbClient = PrismaClient | Prisma.TransactionClient;
 const baseSelect = {
   id: true,
   order_id: true,
+  master_order_id: true,
   razorpay_order_id: true,
   razorpay_payment_id: true,
   razorpay_signature: true,

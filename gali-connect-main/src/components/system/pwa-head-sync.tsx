@@ -1,0 +1,71 @@
+import { useEffect } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import {
+  extractStorefrontSlugFromPathname,
+  isStorefrontPathname,
+  isVendorPersonalStoreEligible,
+  useStorefrontScopeController,
+} from "@/context/storefront-context";
+
+/**
+ * Keeps `<link rel="manifest">`, `<link rel="apple-touch-icon">`, and
+ * `<meta name="apple-mobile-web-app-title">` synchronized across client-side
+ * navigation between the main Vegamart PWA and vendor personal storefronts.
+ */
+export function PwaHeadSync() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const scopeCtrl = useStorefrontScopeController();
+  const session = scopeCtrl?.session ?? null;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+
+    const inStorefront = isStorefrontPathname(pathname);
+    const routeSlug = extractStorefrontSlugFromPathname(pathname);
+    const activeVendor =
+      inStorefront &&
+      routeSlug &&
+      session?.vendorSlug === routeSlug &&
+      isVendorPersonalStoreEligible(session.vendor)
+        ? session.vendor
+        : null;
+
+    const encodedSlug = activeVendor ? encodeURIComponent(activeVendor.slug || routeSlug!) : null;
+    const manifestHref = encodedSlug
+      ? `/store/${encodedSlug}/manifest.webmanifest`
+      : "/manifest.webmanifest";
+    const appleIconHref = encodedSlug
+      ? `/store/${encodedSlug}/logo?size=192`
+      : "/icons/apple-touch-icon.png";
+    const appleTitle = activeVendor ? activeVendor.business_name : "Vegamart";
+
+    let manifestEl = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!manifestEl) {
+      manifestEl = document.createElement("link");
+      manifestEl.rel = "manifest";
+      document.head.appendChild(manifestEl);
+    }
+    if (manifestEl.getAttribute("href") !== manifestHref) {
+      manifestEl.setAttribute("href", manifestHref);
+    }
+
+    const appleIconEl = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+    if (appleIconEl && appleIconEl.getAttribute("href") !== appleIconHref) {
+      appleIconEl.setAttribute("href", appleIconHref);
+    }
+
+    let appleTitleEl = document.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-title"]',
+    );
+    if (!appleTitleEl) {
+      appleTitleEl = document.createElement("meta");
+      appleTitleEl.name = "apple-mobile-web-app-title";
+      document.head.appendChild(appleTitleEl);
+    }
+    if (appleTitleEl.getAttribute("content") !== appleTitle) {
+      appleTitleEl.setAttribute("content", appleTitle);
+    }
+  }, [pathname, session]);
+
+  return null;
+}

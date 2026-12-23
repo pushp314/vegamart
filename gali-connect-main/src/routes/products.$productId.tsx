@@ -22,10 +22,20 @@ import type { Product, Vendor } from "@/types";
 import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
 import { useWishlist } from "@/context/wishlist-context";
+import {
+  buildShareProductUrl,
+  useOptionalStorefront,
+} from "@/context/storefront-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
 import { ReviewModal } from "@/components/marketplace/review-modal";
+import { FormattedDescription } from "@/components/marketplace/formatted-description";
+import {
+  getDefaultProductImage,
+  isVideoMediaUrl,
+  normalizeProductDescription,
+} from "@/lib/product-display";
 
 export const Route = createFileRoute("/products/$productId")({
   loader: async ({ params }) => {
@@ -70,15 +80,25 @@ export const Route = createFileRoute("/products/$productId")({
 
 function ProductDetail() {
   const { product: initialProduct } = Route.useLoaderData();
+  return <ProductDetailContent initialProduct={initialProduct} />;
+}
+
+export function ProductDetailContent({ initialProduct }: { initialProduct: Product }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const storefront = useOptionalStorefront();
   const { addToCart } = useCart();
   const { isAuthenticated } = useAuth();
   const { displayLocation, activeAddress } = useLocation();
 
   const { data: liveProductRes } = useQuery({
-    queryKey: ["product", initialProduct.id],
-    queryFn: () => api.get<Product>(`/products/${initialProduct.id}`),
+    queryKey: ["product", initialProduct.id, storefront?.vendor?.id ?? "marketplace"],
+    queryFn: () =>
+      api.get<Product>(
+        storefront?.vendor?.id
+          ? `/products/${initialProduct.id}?vendor_id=${storefront.vendor.id}`
+          : `/products/${initialProduct.id}`,
+      ),
     initialData: { success: true, data: initialProduct },
   });
 
@@ -132,13 +152,28 @@ function ProductDetail() {
     enabled: !!product.category_id,
   });
 
-  const vendor = product.vendor || vendorRes?.data;
+  const vendor = storefront?.vendor || product.vendor || vendorRes?.data;
   const category = categoryRes?.data;
 
   const { data: relatedRes } = useQuery({
-    queryKey: ["products", { category_id: product.category_id }],
-    queryFn: () => api.get<Product[]>(`/products?category_id=${product.category_id}`),
-    enabled: !!product.category_id,
+    queryKey: [
+      "products",
+      {
+        category_id: product.category_id,
+        vendor_id: storefront?.vendor?.id ?? undefined,
+      },
+    ],
+    queryFn: () => {
+      const params = new URLSearchParams();
+      if (storefront?.vendor?.id) {
+        params.set("vendor_id", storefront.vendor.id);
+      }
+      if (product.category_id) {
+        params.set("category_id", product.category_id);
+      }
+      return api.get<Product[]>(`/products?${params.toString()}`);
+    },
+    enabled: !!product.category_id || !!storefront?.vendor?.id,
   });
 
   const { data: settingsRes } = useQuery({
@@ -157,12 +192,26 @@ function ProductDetail() {
   const { isWishlisted, toggleWishlist } = useWishlist();
   const wishlisted = isWishlisted(product.id);
 
-  const gallery = useMemo(() => {
+  const galleryItems: Array<{ id?: string; url: string }> = useMemo(() => {
     if (product.images && product.images.length > 0) {
-      return product.images.sort((a, b) => a.sort_order - b.sort_order).map((img) => img.url);
+      return [...product.images]
+        .sort((a, b) => a.sort_order - b.sort_order)
+        .map((img) => ({ id: img.id, url: img.url }));
     }
-    return ["https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=800&h=600&fit=crop"];
+    return [{ url: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?w=800&h=600&fit=crop" }];
   }, [product.images]);
+
+  const gallery = useMemo(() => galleryItems.map((img) => img.url), [galleryItems]);
+
+  const selectedCartImage = useMemo(() => {
+    const hasRealImages = Boolean(product.images && product.images.length > 0);
+    if (!hasRealImages) return undefined;
+    const active = galleryItems[imageIdx];
+    if (active && active.url && !isVideoMediaUrl(active.url)) {
+      return { id: active.id, url: active.url };
+    }
+    return getDefaultProductImage(product) ?? undefined;
+  }, [product, galleryItems, imageIdx]);
 
   // Build variant list — base product is always included as the first option
   const allVariants = useMemo(() => {
@@ -174,6 +223,12 @@ function ProductDetail() {
   }, [product]);
 
   const [selectedVariantIdx, setSelectedVariantIdx] = useState(0);
+
+  useEffect(() => {
+    setImageIdx(0);
+    setSelectedVariantIdx(0);
+    setQty(1);
+  }, [product.id]);
   const selectedVariant = allVariants[selectedVariantIdx] || allVariants[0];
 
   const unitPrice = selectedVariant.price;
@@ -181,7 +236,15 @@ function ProductDetail() {
   const total = unitPrice * qty;
   const discount = unitMrp > unitPrice ? Math.round(((unitMrp - unitPrice) / unitMrp) * 100) : 0;
 
-  const related = (relatedRes?.data || []).filter((p) => p.id !== product.id).slice(0, 4);
+  const related = (relatedRes?.data || [])
+    .filter((p) => {
+      if (p.id === product.id) return false;
+      if (storefront?.vendor?.id) {
+        return p.vendor_id === storefront.vendor.id;
+      }
+      return true;
+    })
+    .slice(0, 4);
   const reviewCount = product.review_count || 0;
 
   const availability = (vendor as any)?.store_availability;
@@ -212,7 +275,12 @@ function ProductDetail() {
       toast.error("Product is out of stock");
       return;
     }
-    addToCart({ ...product, price: unitPrice, mrp: unitMrp }, qty, selectedVariant.unit);
+    addToCart(
+      { ...product, price: unitPrice, mrp: unitMrp },
+      qty,
+      selectedVariant.unit,
+      selectedCartImage,
+    );
     toast.success(`Added ${qty} × ${product.name} (${selectedVariant.unit}) to cart`);
   };
 
@@ -229,13 +297,23 @@ function ProductDetail() {
       toast.error("Product is out of stock");
       return;
     }
-    addToCart({ ...product, price: unitPrice, mrp: unitMrp }, qty, selectedVariant.unit);
-    navigate({ to: "/checkout" });
+    addToCart(
+      { ...product, price: unitPrice, mrp: unitMrp },
+      qty,
+      selectedVariant.unit,
+      selectedCartImage,
+    );
+    navigate({ to: storefront ? storefront.storePath("/checkout") : "/checkout" });
   };
 
   const handleShare = async () => {
-    const url = `${window.location.origin}/products/${product.id}`;
-    const data = { title: product.name, text: `Check out ${product.name} on Vegamart`, url };
+    const url = buildShareProductUrl(
+      window.location.origin,
+      product.id,
+      vendor || storefront?.vendor,
+    );
+    const storeLabel = vendor?.business_name || storefront?.vendor?.business_name || "Vegamart";
+    const data = { title: product.name, text: `Check out ${product.name} at ${storeLabel}`, url };
     try {
       if (navigator.share) {
         await navigator.share(data);
@@ -256,7 +334,7 @@ function ProductDetail() {
         <div className="relative bg-emerald-50 lg:rounded-3xl lg:overflow-hidden lg:sticky lg:top-24 lg:self-start">
           <div className="absolute top-4 left-4 right-4 z-10 flex justify-between lg:hidden">
             <Link
-              to="/"
+              to={storefront ? storefront.basePath : "/"}
               aria-label="Back"
               className="grid h-10 w-10 place-items-center rounded-full bg-white/95 backdrop-blur shadow"
             >
@@ -328,8 +406,9 @@ function ProductDetail() {
                   return (
                     <button
                       key={i}
+                      type="button"
                       onClick={() => setImageIdx(i)}
-                      className={`relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border-2 transition bg-muted flex items-center justify-center shadow-md ${
+                      className={`relative aspect-square h-14 w-14 shrink-0 overflow-hidden rounded-xl border-2 transition bg-muted flex items-center justify-center shadow-md ${
                         imageIdx === i ? "border-primary" : "border-white/60 opacity-80"
                       } ${isOutOfStock ? "grayscale" : ""}`}
                       aria-label={`View media ${i + 1}`}
@@ -349,6 +428,40 @@ function ProductDetail() {
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {/* Desktop 1:1 Gallery Controls & Thumbnails */}
+          {gallery.length > 1 && (
+            <div className="hidden lg:flex items-center gap-2.5 p-3 bg-card border-t border-border overflow-x-auto">
+              {gallery.map((src, i) => {
+                const isVideo = src.match(/\.(mp4|webm|ogg)$/i);
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => setImageIdx(i)}
+                    className={`relative aspect-square h-16 w-16 shrink-0 overflow-hidden rounded-xl border-2 transition bg-muted flex items-center justify-center ${
+                      imageIdx === i
+                        ? "border-primary ring-2 ring-primary/20"
+                        : "border-border opacity-75 hover:opacity-100"
+                    } ${isOutOfStock ? "grayscale" : ""}`}
+                    aria-label={`Select media ${i + 1}`}
+                  >
+                    {isVideo ? (
+                      <>
+                        <video
+                          src={src}
+                          className="absolute inset-0 h-full w-full object-cover opacity-50"
+                        />
+                        <PlayCircle className="h-5 w-5 text-white drop-shadow-md relative z-10" />
+                      </>
+                    ) : (
+                      <img src={src} alt="" className="h-full w-full object-cover" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -388,13 +501,22 @@ function ProductDetail() {
             {vendor && (
               <p className="mt-1 text-[13px] text-muted-foreground">
                 by{" "}
-                <Link
-                  to="/vendors/$vendorId"
-                  params={{ vendorId: vendor.id }}
-                  className="text-primary font-semibold"
-                >
-                  {vendor.business_name}
-                </Link>{" "}
+                {storefront ? (
+                  <Link
+                    to={storefront.basePath}
+                    className="text-primary font-semibold hover:underline"
+                  >
+                    {vendor.business_name}
+                  </Link>
+                ) : (
+                  <Link
+                    to="/vendors/$vendorId"
+                    params={{ vendorId: vendor.id }}
+                    className="text-primary font-semibold"
+                  >
+                    {vendor.business_name}
+                  </Link>
+                )}{" "}
                 · {selectedVariant.unit}
               </p>
             )}
@@ -545,9 +667,11 @@ function ProductDetail() {
             <div className="flex items-center gap-2 text-sm">
               <MapPin className="h-4 w-4 text-primary" />
               <span className="font-semibold">Delivering to {displayLocation}</span>
-              <Link to="/addresses" className="ml-auto text-[12px] font-semibold text-primary">
-                Change
-              </Link>
+              {!storefront && (
+                <Link to="/addresses" className="ml-auto text-[12px] font-semibold text-primary">
+                  Change
+                </Link>
+              )}
             </div>
             <div className="mt-3 grid grid-cols-2 gap-2">
               <Fact icon={<Truck className="h-4 w-4" />} label="Delivery" value={`Free ₹${freeDeliveryThreshold}+`} />
@@ -565,12 +689,10 @@ function ProductDetail() {
       {/* Full-width bottom sections (About & Related) */}
       <div className="lg:mx-auto lg:max-w-6xl lg:px-6">
         {/* About */}
-        {product.description && (
+        {normalizeProductDescription(product.description) && (
           <section className="mt-4 lg:mt-8 mx-4 lg:mx-0 rounded-2xl bg-card border p-5 shadow-sm">
             <h2 className="font-display text-[16px] lg:text-xl font-bold">About this product</h2>
-            <p className="mt-2 text-[13.5px] lg:text-[15px] text-muted-foreground leading-relaxed max-w-4xl">
-              {product.description}
-            </p>
+            <FormattedDescription description={product.description} className="mt-2" />
           </section>
         )}
 
@@ -591,16 +713,25 @@ function ProductDetail() {
                 return (
                   <Link
                     key={p.id}
-                    to="/products/$productId"
-                    params={{ productId: p.id }}
+                    to={storefront ? "/store/$vendorSlug/products/$productId" : "/products/$productId"}
+                    params={
+                      storefront
+                        ? ({ vendorSlug: storefront.vendorSlug, productId: p.id } as never)
+                        : ({ productId: p.id } as never)
+                    }
                     className={`rounded-2xl border overflow-hidden shadow-sm transition-all ${
                       pOutOfStock
                         ? "bg-muted/40 grayscale contrast-90 brightness-95 opacity-85"
                         : "bg-card hover:border-primary/40"
                     }`}
                   >
-                    <div className="relative aspect-square bg-white border-b overflow-hidden flex items-center justify-center p-2">
-                      <img src={imageUrl} alt={p.name} className={`max-h-full max-w-full object-contain ${pOutOfStock ? "grayscale" : ""}`} />
+                    <div className="relative aspect-square w-full overflow-hidden bg-muted border-b">
+                      <img
+                        src={imageUrl}
+                        alt={p.name}
+                        loading="lazy"
+                        className={`h-full w-full object-cover ${pOutOfStock ? "grayscale" : ""}`}
+                      />
                       {disc > 0 && !pOutOfStock && (
                         <span className="absolute top-2 left-2 rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white shadow-sm">
                           {disc}% OFF

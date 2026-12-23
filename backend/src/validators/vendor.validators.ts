@@ -13,6 +13,7 @@ export const vendorSlugParamsSchema = z.object({
 export const createVendorSchema = z.object({
   business_name: z.string().trim().min(2, "Business name must be at least 2 characters.").max(160),
   description: z.string().max(5000).optional().nullable(),
+  category_id: z.string().uuid("category_id must be a valid UUID.").optional().nullable(),
   category: z.string().trim().max(120).optional().nullable(),
   tags: z.string().trim().max(300).optional().nullable(),
   logo_url: z.string().url().max(500).optional().nullable(),
@@ -172,6 +173,11 @@ export const vendorReviewSchema = z.object({
   reason: z.string().max(1000).optional().nullable(),
 }).strict();
 
+export const listVendorReviewsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).optional(),
+  per_page: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+}).strict();
+
 export const listVendorsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   per_page: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
@@ -179,6 +185,7 @@ export const listVendorsQuerySchema = z.object({
   city: z.string().trim().max(100).optional(),
   category: z.string().trim().max(120).optional(),
   category_id: z.string().uuid().optional(),
+  subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional(),
   is_open: z.enum(["true", "false"]).optional(),
   sort: z.enum(["relevance", "rating", "name", "distance", "newest"]).optional(),
   order: z.enum(["asc", "desc"]).optional(),
@@ -192,6 +199,7 @@ export const nearbyVendorsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   per_page: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
   category: z.string().trim().max(120).optional(),
+  category_id: z.string().uuid("category_id must be a valid UUID.").optional(),
   is_open: z.enum(["true", "false"]).optional(),
 }).strict();
 

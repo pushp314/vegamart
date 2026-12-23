@@ -201,7 +201,11 @@ export const submitDeliveryKyc = asyncHandler(async (req: Request, res: Response
 });
 
 export const getDeliveryTracking = asyncHandler(async (req: Request, res: Response) => {
-  const user = req.user || ({ id: "guest", role: "CUSTOMER" } as any);
+  const riderOrderId = (req as any).riderOrderId as string | undefined;
+  const user = req.user ?? (riderOrderId ? ({ id: `rider:${riderOrderId}`, role: "SHOP_RIDER", riderOrderId } as any) : null);
+  if (!user) {
+    throw new Error("Authentication required.");
+  }
   return sendSuccess(res, await deliveryService.getDeliveryTracking(user, req.params.id as string));
 });
 
@@ -281,18 +285,25 @@ export const listMyCashSettlements = asyncHandler(async (req: Request, res: Resp
 export const updateOrderRiderLocation = asyncHandler(async (req: Request, res: Response) => {
   const orderId = req.params.id as string;
   const { latitude, longitude, heading, speed } = req.body;
-  const result = await deliveryService.updateOrderRiderLocation(orderId, {
-    latitude: Number(latitude),
-    longitude: Number(longitude),
-    heading: heading != null ? Number(heading) : undefined,
-    speed: speed != null ? Number(speed) : undefined,
-  });
+  const result = await deliveryService.updateOrderRiderLocation(
+    orderId,
+    {
+      latitude: Number(latitude),
+      longitude: Number(longitude),
+      heading: heading != null ? Number(heading) : undefined,
+      speed: speed != null ? Number(speed) : undefined,
+    },
+    { user: req.user, riderOrderId: (req as any).riderOrderId }
+  );
   return sendSuccess(res, result, { message: "Rider location updated." });
 });
 
 export const completeRiderOrderWithOtp = asyncHandler(async (req: Request, res: Response) => {
   const orderId = req.params.id as string;
   const { otp } = req.body;
-  const result = await deliveryService.completeRiderOrderWithOtp(orderId, otp);
+  const result = await deliveryService.completeRiderOrderWithOtp(orderId, otp, {
+    user: req.user,
+    riderOrderId: (req as any).riderOrderId,
+  });
   return sendSuccess(res, result, { message: "Order delivered successfully!" });
 });

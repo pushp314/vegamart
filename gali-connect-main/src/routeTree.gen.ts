@@ -72,6 +72,7 @@ import { Route as DeliveryLoginRouteImport } from './routes/delivery.login'
 import { Route as OrdersHistoryRouteImport } from './routes/orders.history'
 import { Route as ProductsProductIdRouteImport } from './routes/products.$productId'
 import { Route as RiderOrderIdRouteImport } from './routes/rider.$orderId'
+import { Route as StoreVendorSlugRouteImport } from './routes/store.$vendorSlug'
 import { Route as VendorIndexRouteImport } from './routes/vendor.index'
 import { Route as VendorAnalyticsRouteImport } from './routes/vendor.analytics'
 import { Route as VendorCouponsRouteImport } from './routes/vendor.coupons'
@@ -87,8 +88,18 @@ import { Route as VendorSettingsRouteImport } from './routes/vendor.settings'
 import { Route as VendorsIndexRouteImport } from './routes/vendors.index'
 import { Route as VendorsVendorIdRouteImport } from './routes/vendors.$vendorId'
 import { Route as OrdersOrderIdTrackRouteImport } from './routes/orders.$orderId.track'
+import { Route as StoreVendorSlugIndexRouteImport } from './routes/store.$vendorSlug.index'
+import { Route as StoreVendorSlugCartRouteImport } from './routes/store.$vendorSlug.cart'
+import { Route as StoreVendorSlugCheckoutRouteImport } from './routes/store.$vendorSlug.checkout'
+import { Route as StoreVendorSlugLoginRouteImport } from './routes/store.$vendorSlug.login'
+import { Route as StoreVendorSlugOrderSuccessRouteImport } from './routes/store.$vendorSlug.order-success'
+import { Route as StoreVendorSlugSignupRouteImport } from './routes/store.$vendorSlug.signup'
 import { Route as VendorMembershipIndexRouteImport } from './routes/vendor.membership.index'
 import { Route as VendorMembershipUpgradeRouteImport } from './routes/vendor.membership.upgrade'
+import { Route as StoreVendorSlugOrdersIndexRouteImport } from './routes/store.$vendorSlug.orders.index'
+import { Route as StoreVendorSlugOrdersHistoryRouteImport } from './routes/store.$vendorSlug.orders.history'
+import { Route as StoreVendorSlugProductsProductIdRouteImport } from './routes/store.$vendorSlug.products.$productId'
+import { Route as StoreVendorSlugOrdersOrderIdTrackRouteImport } from './routes/store.$vendorSlug.orders.$orderId.track'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -405,6 +416,11 @@ const RiderOrderIdRoute = RiderOrderIdRouteImport.update({
   path: '/rider/$orderId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const StoreVendorSlugRoute = StoreVendorSlugRouteImport.update({
+  id: '/store/$vendorSlug',
+  path: '/store/$vendorSlug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const VendorIndexRoute = VendorIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -480,6 +496,37 @@ const OrdersOrderIdTrackRoute = OrdersOrderIdTrackRouteImport.update({
   path: '/$orderId/track',
   getParentRoute: () => OrdersRoute,
 } as any)
+const StoreVendorSlugIndexRoute = StoreVendorSlugIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => StoreVendorSlugRoute,
+} as any)
+const StoreVendorSlugCartRoute = StoreVendorSlugCartRouteImport.update({
+  id: '/cart',
+  path: '/cart',
+  getParentRoute: () => StoreVendorSlugRoute,
+} as any)
+const StoreVendorSlugCheckoutRoute = StoreVendorSlugCheckoutRouteImport.update({
+  id: '/checkout',
+  path: '/checkout',
+  getParentRoute: () => StoreVendorSlugRoute,
+} as any)
+const StoreVendorSlugLoginRoute = StoreVendorSlugLoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => StoreVendorSlugRoute,
+} as any)
+const StoreVendorSlugOrderSuccessRoute =
+  StoreVendorSlugOrderSuccessRouteImport.update({
+    id: '/order-success',
+    path: '/order-success',
+    getParentRoute: () => StoreVendorSlugRoute,
+  } as any)
+const StoreVendorSlugSignupRoute = StoreVendorSlugSignupRouteImport.update({
+  id: '/signup',
+  path: '/signup',
+  getParentRoute: () => StoreVendorSlugRoute,
+} as any)
 const VendorMembershipIndexRoute = VendorMembershipIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -490,6 +537,30 @@ const VendorMembershipUpgradeRoute = VendorMembershipUpgradeRouteImport.update({
   path: '/upgrade',
   getParentRoute: () => VendorMembershipRoute,
 } as any)
+const StoreVendorSlugOrdersIndexRoute =
+  StoreVendorSlugOrdersIndexRouteImport.update({
+    id: '/orders/',
+    path: '/orders/',
+    getParentRoute: () => StoreVendorSlugRoute,
+  } as any)
+const StoreVendorSlugOrdersHistoryRoute =
+  StoreVendorSlugOrdersHistoryRouteImport.update({
+    id: '/orders/history',
+    path: '/orders/history',
+    getParentRoute: () => StoreVendorSlugRoute,
+  } as any)
+const StoreVendorSlugProductsProductIdRoute =
+  StoreVendorSlugProductsProductIdRouteImport.update({
+    id: '/products/$productId',
+    path: '/products/$productId',
+    getParentRoute: () => StoreVendorSlugRoute,
+  } as any)
+const StoreVendorSlugOrdersOrderIdTrackRoute =
+  StoreVendorSlugOrdersOrderIdTrackRouteImport.update({
+    id: '/orders/$orderId/track',
+    path: '/orders/$orderId/track',
+    getParentRoute: () => StoreVendorSlugRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -554,6 +625,7 @@ export interface FileRoutesByFullPath {
   '/orders/history': typeof OrdersHistoryRoute
   '/products/$productId': typeof ProductsProductIdRoute
   '/rider/$orderId': typeof RiderOrderIdRoute
+  '/store/$vendorSlug': typeof StoreVendorSlugRouteWithChildren
   '/vendor/analytics': typeof VendorAnalyticsRoute
   '/vendor/coupons': typeof VendorCouponsRoute
   '/vendor/earnings': typeof VendorEarningsRoute
@@ -570,8 +642,18 @@ export interface FileRoutesByFullPath {
   '/vendor/': typeof VendorIndexRoute
   '/vendors/': typeof VendorsIndexRoute
   '/orders/$orderId/track': typeof OrdersOrderIdTrackRoute
+  '/store/$vendorSlug/cart': typeof StoreVendorSlugCartRoute
+  '/store/$vendorSlug/checkout': typeof StoreVendorSlugCheckoutRoute
+  '/store/$vendorSlug/login': typeof StoreVendorSlugLoginRoute
+  '/store/$vendorSlug/order-success': typeof StoreVendorSlugOrderSuccessRoute
+  '/store/$vendorSlug/signup': typeof StoreVendorSlugSignupRoute
   '/vendor/membership/upgrade': typeof VendorMembershipUpgradeRoute
+  '/store/$vendorSlug/': typeof StoreVendorSlugIndexRoute
   '/vendor/membership/': typeof VendorMembershipIndexRoute
+  '/store/$vendorSlug/orders/history': typeof StoreVendorSlugOrdersHistoryRoute
+  '/store/$vendorSlug/products/$productId': typeof StoreVendorSlugProductsProductIdRoute
+  '/store/$vendorSlug/orders/': typeof StoreVendorSlugOrdersIndexRoute
+  '/store/$vendorSlug/orders/$orderId/track': typeof StoreVendorSlugOrdersOrderIdTrackRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -649,8 +731,18 @@ export interface FileRoutesByTo {
   '/vendor': typeof VendorIndexRoute
   '/vendors': typeof VendorsIndexRoute
   '/orders/$orderId/track': typeof OrdersOrderIdTrackRoute
+  '/store/$vendorSlug/cart': typeof StoreVendorSlugCartRoute
+  '/store/$vendorSlug/checkout': typeof StoreVendorSlugCheckoutRoute
+  '/store/$vendorSlug/login': typeof StoreVendorSlugLoginRoute
+  '/store/$vendorSlug/order-success': typeof StoreVendorSlugOrderSuccessRoute
+  '/store/$vendorSlug/signup': typeof StoreVendorSlugSignupRoute
   '/vendor/membership/upgrade': typeof VendorMembershipUpgradeRoute
+  '/store/$vendorSlug': typeof StoreVendorSlugIndexRoute
   '/vendor/membership': typeof VendorMembershipIndexRoute
+  '/store/$vendorSlug/orders/history': typeof StoreVendorSlugOrdersHistoryRoute
+  '/store/$vendorSlug/products/$productId': typeof StoreVendorSlugProductsProductIdRoute
+  '/store/$vendorSlug/orders': typeof StoreVendorSlugOrdersIndexRoute
+  '/store/$vendorSlug/orders/$orderId/track': typeof StoreVendorSlugOrdersOrderIdTrackRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -716,6 +808,7 @@ export interface FileRoutesById {
   '/orders/history': typeof OrdersHistoryRoute
   '/products/$productId': typeof ProductsProductIdRoute
   '/rider/$orderId': typeof RiderOrderIdRoute
+  '/store/$vendorSlug': typeof StoreVendorSlugRouteWithChildren
   '/vendor/analytics': typeof VendorAnalyticsRoute
   '/vendor/coupons': typeof VendorCouponsRoute
   '/vendor/earnings': typeof VendorEarningsRoute
@@ -732,8 +825,18 @@ export interface FileRoutesById {
   '/vendor/': typeof VendorIndexRoute
   '/vendors/': typeof VendorsIndexRoute
   '/orders/$orderId/track': typeof OrdersOrderIdTrackRoute
+  '/store/$vendorSlug/cart': typeof StoreVendorSlugCartRoute
+  '/store/$vendorSlug/checkout': typeof StoreVendorSlugCheckoutRoute
+  '/store/$vendorSlug/login': typeof StoreVendorSlugLoginRoute
+  '/store/$vendorSlug/order-success': typeof StoreVendorSlugOrderSuccessRoute
+  '/store/$vendorSlug/signup': typeof StoreVendorSlugSignupRoute
   '/vendor/membership/upgrade': typeof VendorMembershipUpgradeRoute
+  '/store/$vendorSlug/': typeof StoreVendorSlugIndexRoute
   '/vendor/membership/': typeof VendorMembershipIndexRoute
+  '/store/$vendorSlug/orders/history': typeof StoreVendorSlugOrdersHistoryRoute
+  '/store/$vendorSlug/products/$productId': typeof StoreVendorSlugProductsProductIdRoute
+  '/store/$vendorSlug/orders/': typeof StoreVendorSlugOrdersIndexRoute
+  '/store/$vendorSlug/orders/$orderId/track': typeof StoreVendorSlugOrdersOrderIdTrackRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -800,6 +903,7 @@ export interface FileRouteTypes {
     | '/orders/history'
     | '/products/$productId'
     | '/rider/$orderId'
+    | '/store/$vendorSlug'
     | '/vendor/analytics'
     | '/vendor/coupons'
     | '/vendor/earnings'
@@ -816,8 +920,18 @@ export interface FileRouteTypes {
     | '/vendor/'
     | '/vendors/'
     | '/orders/$orderId/track'
+    | '/store/$vendorSlug/cart'
+    | '/store/$vendorSlug/checkout'
+    | '/store/$vendorSlug/login'
+    | '/store/$vendorSlug/order-success'
+    | '/store/$vendorSlug/signup'
     | '/vendor/membership/upgrade'
+    | '/store/$vendorSlug/'
     | '/vendor/membership/'
+    | '/store/$vendorSlug/orders/history'
+    | '/store/$vendorSlug/products/$productId'
+    | '/store/$vendorSlug/orders/'
+    | '/store/$vendorSlug/orders/$orderId/track'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -895,8 +1009,18 @@ export interface FileRouteTypes {
     | '/vendor'
     | '/vendors'
     | '/orders/$orderId/track'
+    | '/store/$vendorSlug/cart'
+    | '/store/$vendorSlug/checkout'
+    | '/store/$vendorSlug/login'
+    | '/store/$vendorSlug/order-success'
+    | '/store/$vendorSlug/signup'
     | '/vendor/membership/upgrade'
+    | '/store/$vendorSlug'
     | '/vendor/membership'
+    | '/store/$vendorSlug/orders/history'
+    | '/store/$vendorSlug/products/$productId'
+    | '/store/$vendorSlug/orders'
+    | '/store/$vendorSlug/orders/$orderId/track'
   id:
     | '__root__'
     | '/'
@@ -961,6 +1085,7 @@ export interface FileRouteTypes {
     | '/orders/history'
     | '/products/$productId'
     | '/rider/$orderId'
+    | '/store/$vendorSlug'
     | '/vendor/analytics'
     | '/vendor/coupons'
     | '/vendor/earnings'
@@ -977,8 +1102,18 @@ export interface FileRouteTypes {
     | '/vendor/'
     | '/vendors/'
     | '/orders/$orderId/track'
+    | '/store/$vendorSlug/cart'
+    | '/store/$vendorSlug/checkout'
+    | '/store/$vendorSlug/login'
+    | '/store/$vendorSlug/order-success'
+    | '/store/$vendorSlug/signup'
     | '/vendor/membership/upgrade'
+    | '/store/$vendorSlug/'
     | '/vendor/membership/'
+    | '/store/$vendorSlug/orders/history'
+    | '/store/$vendorSlug/products/$productId'
+    | '/store/$vendorSlug/orders/'
+    | '/store/$vendorSlug/orders/$orderId/track'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -1016,6 +1151,7 @@ export interface RootRouteChildren {
   AuthCallbackRoute: typeof AuthCallbackRoute
   CategoriesCategorySlugRoute: typeof CategoriesCategorySlugRoute
   RiderOrderIdRoute: typeof RiderOrderIdRoute
+  StoreVendorSlugRoute: typeof StoreVendorSlugRouteWithChildren
   VendorsVendorIdRoute: typeof VendorsVendorIdRoute
   VendorsIndexRoute: typeof VendorsIndexRoute
 }
@@ -1463,6 +1599,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RiderOrderIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/store/$vendorSlug': {
+      id: '/store/$vendorSlug'
+      path: '/store/$vendorSlug'
+      fullPath: '/store/$vendorSlug'
+      preLoaderRoute: typeof StoreVendorSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/vendor/': {
       id: '/vendor/'
       path: '/'
@@ -1568,6 +1711,48 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrdersOrderIdTrackRouteImport
       parentRoute: typeof OrdersRoute
     }
+    '/store/$vendorSlug/': {
+      id: '/store/$vendorSlug/'
+      path: '/'
+      fullPath: '/store/$vendorSlug/'
+      preLoaderRoute: typeof StoreVendorSlugIndexRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/cart': {
+      id: '/store/$vendorSlug/cart'
+      path: '/cart'
+      fullPath: '/store/$vendorSlug/cart'
+      preLoaderRoute: typeof StoreVendorSlugCartRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/checkout': {
+      id: '/store/$vendorSlug/checkout'
+      path: '/checkout'
+      fullPath: '/store/$vendorSlug/checkout'
+      preLoaderRoute: typeof StoreVendorSlugCheckoutRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/login': {
+      id: '/store/$vendorSlug/login'
+      path: '/login'
+      fullPath: '/store/$vendorSlug/login'
+      preLoaderRoute: typeof StoreVendorSlugLoginRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/order-success': {
+      id: '/store/$vendorSlug/order-success'
+      path: '/order-success'
+      fullPath: '/store/$vendorSlug/order-success'
+      preLoaderRoute: typeof StoreVendorSlugOrderSuccessRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/signup': {
+      id: '/store/$vendorSlug/signup'
+      path: '/signup'
+      fullPath: '/store/$vendorSlug/signup'
+      preLoaderRoute: typeof StoreVendorSlugSignupRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
     '/vendor/membership/': {
       id: '/vendor/membership/'
       path: '/'
@@ -1581,6 +1766,34 @@ declare module '@tanstack/react-router' {
       fullPath: '/vendor/membership/upgrade'
       preLoaderRoute: typeof VendorMembershipUpgradeRouteImport
       parentRoute: typeof VendorMembershipRoute
+    }
+    '/store/$vendorSlug/orders/': {
+      id: '/store/$vendorSlug/orders/'
+      path: '/orders'
+      fullPath: '/store/$vendorSlug/orders/'
+      preLoaderRoute: typeof StoreVendorSlugOrdersIndexRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/orders/history': {
+      id: '/store/$vendorSlug/orders/history'
+      path: '/orders/history'
+      fullPath: '/store/$vendorSlug/orders/history'
+      preLoaderRoute: typeof StoreVendorSlugOrdersHistoryRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/products/$productId': {
+      id: '/store/$vendorSlug/products/$productId'
+      path: '/products/$productId'
+      fullPath: '/store/$vendorSlug/products/$productId'
+      preLoaderRoute: typeof StoreVendorSlugProductsProductIdRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
+    }
+    '/store/$vendorSlug/orders/$orderId/track': {
+      id: '/store/$vendorSlug/orders/$orderId/track'
+      path: '/orders/$orderId/track'
+      fullPath: '/store/$vendorSlug/orders/$orderId/track'
+      preLoaderRoute: typeof StoreVendorSlugOrdersOrderIdTrackRouteImport
+      parentRoute: typeof StoreVendorSlugRoute
     }
   }
 }
@@ -1730,6 +1943,37 @@ const VendorRouteChildren: VendorRouteChildren = {
 const VendorRouteWithChildren =
   VendorRoute._addFileChildren(VendorRouteChildren)
 
+interface StoreVendorSlugRouteChildren {
+  StoreVendorSlugCartRoute: typeof StoreVendorSlugCartRoute
+  StoreVendorSlugCheckoutRoute: typeof StoreVendorSlugCheckoutRoute
+  StoreVendorSlugLoginRoute: typeof StoreVendorSlugLoginRoute
+  StoreVendorSlugOrderSuccessRoute: typeof StoreVendorSlugOrderSuccessRoute
+  StoreVendorSlugSignupRoute: typeof StoreVendorSlugSignupRoute
+  StoreVendorSlugIndexRoute: typeof StoreVendorSlugIndexRoute
+  StoreVendorSlugOrdersHistoryRoute: typeof StoreVendorSlugOrdersHistoryRoute
+  StoreVendorSlugProductsProductIdRoute: typeof StoreVendorSlugProductsProductIdRoute
+  StoreVendorSlugOrdersIndexRoute: typeof StoreVendorSlugOrdersIndexRoute
+  StoreVendorSlugOrdersOrderIdTrackRoute: typeof StoreVendorSlugOrdersOrderIdTrackRoute
+}
+
+const StoreVendorSlugRouteChildren: StoreVendorSlugRouteChildren = {
+  StoreVendorSlugCartRoute: StoreVendorSlugCartRoute,
+  StoreVendorSlugCheckoutRoute: StoreVendorSlugCheckoutRoute,
+  StoreVendorSlugLoginRoute: StoreVendorSlugLoginRoute,
+  StoreVendorSlugOrderSuccessRoute: StoreVendorSlugOrderSuccessRoute,
+  StoreVendorSlugSignupRoute: StoreVendorSlugSignupRoute,
+  StoreVendorSlugIndexRoute: StoreVendorSlugIndexRoute,
+  StoreVendorSlugOrdersHistoryRoute: StoreVendorSlugOrdersHistoryRoute,
+  StoreVendorSlugProductsProductIdRoute: StoreVendorSlugProductsProductIdRoute,
+  StoreVendorSlugOrdersIndexRoute: StoreVendorSlugOrdersIndexRoute,
+  StoreVendorSlugOrdersOrderIdTrackRoute:
+    StoreVendorSlugOrdersOrderIdTrackRoute,
+}
+
+const StoreVendorSlugRouteWithChildren = StoreVendorSlugRoute._addFileChildren(
+  StoreVendorSlugRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AdminRouteRoute: AdminRouteRouteWithChildren,
@@ -1765,6 +2009,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthCallbackRoute: AuthCallbackRoute,
   CategoriesCategorySlugRoute: CategoriesCategorySlugRoute,
   RiderOrderIdRoute: RiderOrderIdRoute,
+  StoreVendorSlugRoute: StoreVendorSlugRouteWithChildren,
   VendorsVendorIdRoute: VendorsVendorIdRoute,
   VendorsIndexRoute: VendorsIndexRoute,
 }

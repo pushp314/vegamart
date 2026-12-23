@@ -829,7 +829,7 @@ export const deliveryService = {
         rows = legacyOrders.map((o: any) => ({
           ...o,
           orders: [o],
-          customer: o.user,
+          customer: o.customer ?? o.user ?? null,
         }));
       }
     }
@@ -1058,6 +1058,28 @@ export const deliveryService = {
         "This order already has a delivery partner assigned.",
       );
     }
+    if (
+      Array.isArray(masterOrder.orders) &&
+      masterOrder.orders.length > 0 &&
+      masterOrder.orders.every((o: any) => !isVegaMartDeliveryPartnerOrder(o.delivery_note))
+    ) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        "This order does not use a VegaMart Delivery Partner.",
+        { code: "INVALID_DELIVERY_OPTION" },
+      );
+    }
+    if (
+      Array.isArray(masterOrder.orders) &&
+      masterOrder.orders.length > 0 &&
+      masterOrder.orders.every((o: any) => !ACCEPTABLE_DELIVERY_ASSIGNMENT_STATUSES.includes(o.status as any))
+    ) {
+      throw new ApiError(
+        HttpStatus.CONFLICT,
+        "This order is no longer in an acceptable state for delivery assignment.",
+        { code: "ORDER_NOT_ACCEPTABLE" },
+      );
+    }
     
     // allow picking up unless order specifies self-pickup etc (if needed)
     
@@ -1214,6 +1236,11 @@ export const deliveryService = {
       lng: partner.current_lng ?? 0,
       orderId: orderId,
     } as any);
+
+    return {
+      ...updated,
+      delivery_partner_id: partner.id,
+    };
   },
 
   async updateDeliveryStatus(
@@ -1793,12 +1820,22 @@ export const deliveryService = {
       throw new NotFoundError("Order not found.");
     }
     
-    const userRole = (user?.role || "CUSTOMER").toUpperCase();
+    const userRole = (user?.role || "").toUpperCase();
     let canSeeDriverInfo = false;
     if (userRole === "ADMIN" || userRole === "SUPER_ADMIN") {
        canSeeDriverInfo = true;
+    } else if (userRole === "SHOP_RIDER") {
+       const scopedOrderId = (user as any)?.riderOrderId;
+       const matchesOrder =
+         Boolean(scopedOrderId) &&
+         (masterOrder.id === scopedOrderId ||
+           (masterOrder.orders || []).some((o: any) => o.id === scopedOrderId));
+       if (!matchesOrder) {
+         throw new ForbiddenError("Invalid rider token for this order.");
+       }
+       canSeeDriverInfo = false;
     } else if (userRole === "CUSTOMER") {
-       if (user?.id && user.id !== "guest" && masterOrder.user_id !== user.id) {
+       if (!user?.id || masterOrder.user_id !== user.id) {
          throw new ForbiddenError("You can only track your own orders.");
        }
        canSeeDriverInfo = false;
@@ -2483,7 +2520,8 @@ export const deliveryService = {
 
   async updateOrderRiderLocation(
     orderId: string,
-    location: { latitude: number; longitude: number; heading?: number; speed?: number }
+    location: { latitude: number; longitude: number; heading?: number; speed?: number },
+    actor?: { user?: Request["user"]; riderOrderId?: string }
   ) {
     let order = await prisma.order.findUnique({
       where: { id: orderId },
@@ -2505,6 +2543,31 @@ export const deliveryService = {
       }
     }
     if (!order) throw new NotFoundError("Order not found.");
+
+    if (actor) {
+      if (actor.riderOrderId) {
+        const matches = actor.riderOrderId === order.id || actor.riderOrderId === order.master_order_id;
+        if (!matches) throw new ForbiddenError("Invalid rider token for this order.");
+      } else if (actor.user) {
+        const role = (actor.user.role || "").toUpperCase();
+        if (role === "VENDOR") {
+          const vendor = await vendorRepo.findByUserId(actor.user.id);
+          if (!vendor || vendor.id !== order.vendor_id) {
+            throw new ForbiddenError("You do not have permission to update this delivery.");
+          }
+        } else if (role === "DELIVERY") {
+          const partner = await deliveryRepo.findByUserId(actor.user.id);
+          const masterPartnerId = (order as any).master_order?.delivery_partner_id;
+          if (!partner || (order.delivery_partner_id !== partner.id && masterPartnerId !== partner.id)) {
+            throw new ForbiddenError("You are not assigned to this delivery.");
+          }
+        } else if (role !== "ADMIN" && role !== "SUPER_ADMIN") {
+          throw new ForbiddenError("You do not have permission to update rider location.");
+        }
+      } else {
+        throw new ForbiddenError("Authentication required.");
+      }
+    }
 
     if (order.status === "DELIVERED" || order.status === "CANCELLED") {
       return { success: false, message: "Order is already completed or cancelled." };
@@ -2548,7 +2611,11 @@ export const deliveryService = {
     return { success: true };
   },
 
-  async completeRiderOrderWithOtp(orderId: string, otp: string) {
+  async completeRiderOrderWithOtp(
+    orderId: string,
+    otp: string,
+    actor?: { user?: Request["user"]; riderOrderId?: string }
+  ) {
     let order = await prisma.order.findUnique({
       where: { id: orderId },
     });
@@ -2558,6 +2625,30 @@ export const deliveryService = {
       });
     }
     if (!order) throw new NotFoundError("Order not found.");
+
+    if (actor) {
+      if (actor.riderOrderId) {
+        const matches = actor.riderOrderId === order.id || actor.riderOrderId === order.master_order_id;
+        if (!matches) throw new ForbiddenError("Invalid rider token for this order.");
+      } else if (actor.user) {
+        const role = (actor.user.role || "").toUpperCase();
+        if (role === "VENDOR") {
+          const vendor = await vendorRepo.findByUserId(actor.user.id);
+          if (!vendor || vendor.id !== order.vendor_id) {
+            throw new ForbiddenError("You do not have permission to complete this delivery.");
+          }
+        } else if (role === "DELIVERY") {
+          const partner = await deliveryRepo.findByUserId(actor.user.id);
+          if (!partner || order.delivery_partner_id !== partner.id) {
+            throw new ForbiddenError("You are not assigned to this delivery.");
+          }
+        } else if (role !== "ADMIN" && role !== "SUPER_ADMIN") {
+          throw new ForbiddenError("You do not have permission to complete this delivery.");
+        }
+      } else {
+        throw new ForbiddenError("Authentication required.");
+      }
+    }
 
     await verifyDeliveryOtp(order as any, otp, [
       "OUT_FOR_DELIVERY",

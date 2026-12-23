@@ -1,5 +1,13 @@
 import { uploadService } from "../../src/services/upload.service";
 
+jest.mock("../../src/database/prisma", () => ({
+  __esModule: true,
+  default: {
+    productImage: { findFirst: jest.fn() },
+    vendorProfile: { findFirst: jest.fn() },
+  },
+}));
+
 jest.mock("../../src/storage/r2.client", () => ({
   uploadObject: jest.fn().mockResolvedValue("https://cdn.example.com/products/abc.png"),
   deleteObject: jest.fn().mockResolvedValue(undefined),
@@ -19,8 +27,14 @@ jest.mock("../../src/utils/file-validation", () => {
   };
 });
 
+import prisma from "../../src/database/prisma";
 import * as r2 from "../../src/storage/r2.client";
 import * as fileValidation from "../../src/utils/file-validation";
+
+const mockPrisma = prisma as unknown as {
+  productImage: { findFirst: jest.Mock };
+  vendorProfile: { findFirst: jest.Mock };
+};
 
 const mockUpload = r2.uploadObject as jest.Mock;
 const mockDelete = r2.deleteObject as jest.Mock;
@@ -79,8 +93,19 @@ describe("upload service", () => {
     expect(mockDelete).not.toHaveBeenCalled();
   });
 
-  it("deletes a file and audits the action", async () => {
+  it("deletes a file owned by the user and audits the action", async () => {
+    mockPrisma.productImage.findFirst.mockResolvedValue({ id: "img-1" });
+    mockPrisma.vendorProfile.findFirst.mockResolvedValue(null);
     await uploadService.deleteFile("user-1", "products/abc.png", mockReq);
     expect(mockDelete).toHaveBeenCalledWith("products/abc.png");
+  });
+
+  it("forbids non-admin users from deleting another vendor's file", async () => {
+    mockPrisma.productImage.findFirst.mockResolvedValue(null);
+    mockPrisma.vendorProfile.findFirst.mockResolvedValue(null);
+    await expect(
+      uploadService.deleteFile("user-other", "products/abc.png", { user: { id: "user-other", role: "vendor" } } as any)
+    ).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+    expect(mockDelete).not.toHaveBeenCalled();
   });
 });

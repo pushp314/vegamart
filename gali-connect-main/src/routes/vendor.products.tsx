@@ -28,7 +28,12 @@ import {
   Maximize2,
   CheckCircle2,
   ChevronDown,
+  Shapes,
 } from "lucide-react";
+import {
+  VendorCustomCategoriesManager,
+  type VendorCustomCategory,
+} from "@/components/vendor/VendorCustomCategoriesManager";
 import {
   Dialog,
   DialogContent,
@@ -61,6 +66,8 @@ type Product = {
   stock?: number;
   description?: string;
   category_id?: string;
+  vendor_custom_category_id?: string | null;
+  vendor_custom_category?: { id: string; name: string; image_url: string | null } | null;
   is_active: boolean;
   is_available: boolean;
   is_vegetarian?: boolean | null;
@@ -72,6 +79,8 @@ function VendorProductsPage() {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("ALL");
+  const [selectedCustomCategory, setSelectedCustomCategory] = useState("ALL");
+  const [activeSection, setActiveSection] = useState<"products" | "categories">("products");
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
@@ -102,6 +111,7 @@ function VendorProductsPage() {
   );
   const [prodStock, setProdStock] = useState("");
   const [prodCategoryId, setProdCategoryId] = useState("");
+  const [prodCustomCategoryId, setProdCustomCategoryId] = useState("");
   const [prodIsVegetarian, setProdIsVegetarian] = useState<boolean | null>(null);
   const [prodDescription, setProdDescription] = useState("");
   const [prodImages, setProdImages] = useState<ProductImageItem[]>([]);
@@ -183,6 +193,13 @@ function VendorProductsPage() {
   });
   const categoriesList: Category[] = categoriesRes?.data || [];
 
+  const { data: customCategoriesRes } = useQuery({
+    queryKey: ["vendorCustomCategories"],
+    queryFn: () => api.get<VendorCustomCategory[]>("/vendors/me/custom-categories"),
+    enabled: !!vendor?.id,
+  });
+  const customCategoriesList: VendorCustomCategory[] = customCategoriesRes?.data || [];
+
   const { data: galleryRes, isLoading: galleryLoading } = useQuery({
     queryKey: ["productGallery"],
     queryFn: () => api.get<string[]>("/products/gallery"),
@@ -190,10 +207,16 @@ function VendorProductsPage() {
   });
   const galleryImages: string[] = galleryRes?.data || [];
 
-  // Filtered list (category only - search is done server-side)
+  // Filtered list (category + storefront custom category - search is done server-side)
   const filteredProducts = productList.filter((p) => {
     const matchesCategory = selectedCategory === "ALL" || p.category_id === selectedCategory;
-    return matchesCategory;
+    const matchesCustomCategory =
+      selectedCustomCategory === "ALL"
+        ? true
+        : selectedCustomCategory === "UNCATEGORIZED"
+          ? !p.vendor_custom_category_id
+          : p.vendor_custom_category_id === selectedCustomCategory;
+    return matchesCategory && matchesCustomCategory;
   });
 
   // Bulk Selection Helpers
@@ -253,7 +276,13 @@ function VendorProductsPage() {
     setProdTag("");
     setProdVariants([]);
     setProdStock("10");
-    setProdCategoryId(categoriesList[0]?.id || "");
+    const matchedVendorCat = vendor?.category
+      ? categoriesList.find(
+          (c) => c.name.trim().toLowerCase() === String(vendor.category).trim().toLowerCase(),
+        )
+      : null;
+    setProdCategoryId(matchedVendorCat?.id || categoriesList[0]?.id || "");
+    setProdCustomCategoryId("");
     setProdIsVegetarian(null);
     setProdDescription("");
     setProdImages([]);
@@ -282,6 +311,7 @@ function VendorProductsPage() {
     );
     setProdStock(String(p.stock ?? 0));
     setProdCategoryId(p.category_id || "");
+    setProdCustomCategoryId(p.vendor_custom_category_id || "");
     setProdIsVegetarian(p.is_vegetarian ?? null);
     setProdDescription(p.description || "");
 
@@ -366,8 +396,15 @@ function VendorProductsPage() {
             : undefined,
         stock: Number(prodStock) || 0,
         category_id: prodCategoryId,
+        vendor_custom_category_id: prodCustomCategoryId
+          ? prodCustomCategoryId
+          : editingProduct
+            ? null
+            : undefined,
         is_vegetarian: prodIsVegetarian,
-        description: prodDescription.trim() || undefined,
+        description: editingProduct
+          ? prodDescription.replace(/\r\n?/g, "\n").trim() || null
+          : prodDescription.replace(/\r\n?/g, "\n").trim() || undefined,
       };
 
       let res: any;
@@ -430,6 +467,8 @@ function VendorProductsPage() {
       );
       setProductModalOpen(false);
       queryClient.invalidateQueries({ queryKey: ["vendorProducts"] });
+      queryClient.invalidateQueries({ queryKey: ["vendorCustomCategories"] });
+      queryClient.invalidateQueries({ queryKey: ["vendorPublicCustomCategories"] });
     },
     onError: (err: any) => {
       toast.error(err?.message || "Failed to save product", { duration: 6000 });
@@ -630,7 +669,22 @@ function VendorProductsPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setActiveSection((prev) => (prev === "products" ? "categories" : "products"))
+              }
+              className={`rounded-2xl border px-4 py-2.5 text-xs font-bold whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-colors ${
+                activeSection === "categories"
+                  ? "border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-border bg-card hover:bg-muted"
+              }`}
+            >
+              <Shapes className="h-3.5 w-3.5" />
+              {activeSection === "categories" ? "Back to Products" : "Manage Categories"}
+            </button>
+
             <input
               type="file"
               ref={fileInputRef}
@@ -660,7 +714,39 @@ function VendorProductsPage() {
           </div>
         </div>
 
-        {/* Filters */}
+        {/* Section Tabs */}
+        <div className="flex items-center gap-2 border-b border-border pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveSection("products")}
+            className={`rounded-xl px-4 py-2 text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
+              activeSection === "products"
+                ? "bg-emerald-500 text-black shadow-sm"
+                : "bg-muted/60 text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Package className="h-3.5 w-3.5" />
+            Products ({totalProducts})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveSection("categories")}
+            className={`rounded-xl px-4 py-2 text-xs font-bold transition-colors inline-flex items-center gap-1.5 ${
+              activeSection === "categories"
+                ? "bg-emerald-500 text-black shadow-sm"
+                : "bg-muted/60 text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Shapes className="h-3.5 w-3.5" />
+            Manage Categories ({customCategoriesList.length})
+          </button>
+        </div>
+
+        {activeSection === "categories" ? (
+          <VendorCustomCategoriesManager />
+        ) : (
+          <>
+            {/* Filters */}
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
@@ -711,6 +797,50 @@ function VendorProductsPage() {
             ))}
           </div>
         </div>
+
+        {customCategoriesList.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground whitespace-nowrap">
+              Storefront Category:
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedCustomCategory("ALL")}
+              className={`rounded-full px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                selectedCustomCategory === "ALL"
+                  ? "bg-foreground text-background"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              All
+            </button>
+            {customCategoriesList.map((cc) => (
+              <button
+                key={cc.id}
+                type="button"
+                onClick={() => setSelectedCustomCategory(cc.id)}
+                className={`rounded-full px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                  selectedCustomCategory === cc.id
+                    ? "bg-emerald-500 text-black"
+                    : "bg-muted text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {cc.name}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setSelectedCustomCategory("UNCATEGORIZED")}
+              className={`rounded-full px-3 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                selectedCustomCategory === "UNCATEGORIZED"
+                  ? "bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30"
+                  : "bg-muted text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Uncategorized
+            </button>
+          </div>
+        )}
 
         {/* Product Grid */}
         {prodsLoading ? (
@@ -794,6 +924,12 @@ function VendorProductsPage() {
                     <h4 className="font-bold text-[11px] line-clamp-1 group-hover:text-emerald-500 transition-colors">
                       {p.name}
                     </h4>
+
+                    {p.vendor_custom_category?.name && (
+                      <span className="mt-1 inline-flex items-center rounded-full bg-emerald-500/10 px-2 py-0.5 text-[9px] font-bold text-emerald-700 dark:text-emerald-300 max-w-full truncate">
+                        {p.vendor_custom_category.name}
+                      </span>
+                    )}
 
                     <div className="flex items-center gap-1 mt-0.5">
                       <span className="font-black text-xs text-foreground">₹{formatAmount(p.price)}</span>
@@ -900,6 +1036,8 @@ function VendorProductsPage() {
               )}
             </div>
           </div>
+        )}
+          </>
         )}
 
         {/* Add / Edit Product Modal */}
@@ -1239,6 +1377,43 @@ function VendorProductsPage() {
                 </select>
               </div>
 
+              {/* Storefront Custom Category */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Storefront Category (Optional)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProductModalOpen(false);
+                      setActiveSection("categories");
+                    }}
+                    className="text-[10px] font-bold text-emerald-600 hover:underline"
+                  >
+                    + Manage Categories
+                  </button>
+                </div>
+                <select
+                  value={prodCustomCategoryId}
+                  onChange={(e) => setProdCustomCategoryId(e.target.value)}
+                  className="w-full rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                >
+                  <option value="">Uncategorized (None)</option>
+                  {customCategoriesList.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+                {customCategoriesList.length === 0 && (
+                  <p className="text-[10px] text-muted-foreground">
+                    No custom storefront categories yet. Create categories under Manage Categories
+                    to group items on your shop page.
+                  </p>
+                )}
+              </div>
+
               {/* Dietary Preference & Product Tag */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
@@ -1479,10 +1654,13 @@ function VendorProductsPage() {
                 <textarea
                   value={prodDescription}
                   onChange={(e) => setProdDescription(e.target.value)}
-                  rows={2}
-                  placeholder="Fresh local produce, crisp quality..."
-                  className="w-full rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                  rows={4}
+                  placeholder={"Fresh local produce, crisp quality...\n\nKey highlights:\n• Hand-picked daily\n• Packed hygienically"}
+                  className="w-full min-h-[104px] resize-y rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
                 />
+                <p className="text-[10px] text-muted-foreground">
+                  Supports multiple lines and blank lines for paragraph spacing.
+                </p>
               </div>
 
               {/* Submit Buttons */}

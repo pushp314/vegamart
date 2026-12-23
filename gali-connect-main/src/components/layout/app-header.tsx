@@ -1,7 +1,8 @@
 import { Link, useRouter } from "@tanstack/react-router";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Store } from "lucide-react";
 import type { ReactNode } from "react";
 import { Logo } from "@/components/system/logo";
+import { useOptionalStorefront } from "@/context/storefront-context";
 
 export function AppHeader({
   title,
@@ -15,9 +16,11 @@ export function AppHeader({
   right?: ReactNode;
 }) {
   const router = useRouter();
+  const storefront = useOptionalStorefront();
+  const homePath = storefront?.basePath ?? "/";
   const goBack = () => {
     if (typeof window !== "undefined" && window.history.length > 1) router.history.back();
-    else router.navigate({ to: "/" });
+    else router.navigate({ to: homePath });
   };
   return (
     <header className="md:hidden sticky top-0 z-30 bg-background/90 backdrop-blur border-b">
@@ -32,8 +35,8 @@ export function AppHeader({
             <ChevronLeft className="h-5 w-5" />
           </button>
         ) : (
-          <Link to="/" aria-label="Home" className="grid h-10 w-10 place-items-center rounded-full">
-            <Logo className="h-9 w-9" />
+          <Link to={homePath} aria-label="Home" className="grid h-10 w-10 place-items-center rounded-full">
+            {storefront ? <Store className="h-6 w-6 text-emerald-600" /> : <Logo className="h-9 w-9" />}
           </Link>
         )}
         <div className="min-w-0 flex-1">

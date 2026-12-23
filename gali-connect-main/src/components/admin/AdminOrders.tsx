@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -370,23 +372,20 @@ export function AdminOrders() {
                             {order.items && order.items.length > 0 && (
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 {order.items.slice(0, 2).map((i: any, itemIdx: number) => {
-                                  const itemImg = i.image_url || i.product?.images?.[0]?.url;
+                                  const itemImg = resolveOrderItemImage(i);
+                                  const fallbackImg = getDefaultProductImage(i.product)?.url ?? null;
                                   return (
                                     <div
                                       key={itemIdx}
                                       className="flex items-center gap-1.5 bg-muted/60 border border-border/70 rounded-lg px-2 py-0.5 text-xs text-muted-foreground"
                                     >
-                                      <div className="h-4 w-4 rounded bg-muted overflow-hidden shrink-0 grid place-items-center">
-                                        {itemImg ? (
-                                          <img
-                                            src={itemImg}
-                                            alt=""
-                                            className="h-full w-full object-cover"
-                                          />
-                                        ) : (
-                                          <ShoppingBag className="h-3 w-3 text-muted-foreground/60" />
-                                        )}
-                                      </div>
+                                      <OrderItemThumbnail
+                                        src={itemImg}
+                                        fallbackSrc={fallbackImg}
+                                        alt=""
+                                        className="h-4 w-4 rounded bg-muted shrink-0"
+                                        iconClassName="h-3 w-3 text-muted-foreground/60"
+                                      />
                                       <span
                                         className="truncate max-w-[140px] font-medium text-foreground"
                                         title={`${i.quantity}x ${i.product_name}${
@@ -936,7 +935,8 @@ export function AdminOrders() {
                     <div className="rounded-xl border border-border overflow-hidden">
                       <div className="divide-y divide-border/50 bg-card">
                         {(detail.items || []).map((item: any, idx: number) => {
-                          const itemImg = item.image_url || item.product?.images?.[0]?.url;
+                          const itemImg = resolveOrderItemImage(item);
+                          const fallbackImg = getDefaultProductImage(item.product)?.url ?? null;
                           const isRejected = item.status === "rejected";
                           return (
                             <div
@@ -946,20 +946,13 @@ export function AdminOrders() {
                               }`}
                             >
                               <div className="flex items-center gap-4">
-                                <div className="h-11 w-11 rounded-xl bg-muted border border-border overflow-hidden flex-shrink-0 grid place-items-center">
-                                  {itemImg ? (
-                                    <img
-                                      src={itemImg}
-                                      alt={item.product_name}
-                                      className="h-full w-full object-cover"
-                                      onError={(e) => {
-                                        (e.currentTarget as HTMLElement).style.display = "none";
-                                      }}
-                                    />
-                                  ) : (
-                                    <ShoppingBag className="h-5 w-5 text-muted-foreground/50" />
-                                  )}
-                                </div>
+                                <OrderItemThumbnail
+                                  src={itemImg}
+                                  fallbackSrc={fallbackImg}
+                                  alt={item.product_name || "Item"}
+                                  className="h-11 w-11 rounded-xl bg-muted border border-border shrink-0"
+                                  iconClassName="h-5 w-5 text-muted-foreground/50"
+                                />
                                 <div>
                                   <p
                                     className={`font-semibold ${

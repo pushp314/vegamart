@@ -37,3 +37,16 @@ export const MAP_LAYERS: Record<MapLayerType, MapLayerConfig> = {
     maxZoom: 19,
   },
 };
+
+export const DEFAULT_MAP_LAYER: MapLayerType = "satellite";
+export const CLOSE_UP_SHOP_ZOOM = 18;
+
+export const PASSIVE_EMBED_MAP_OPTIONS = {
+  dragging: false,
+  scrollWheelZoom: false,
+  touchZoom: false,
+  doubleClickZoom: false,
+  boxZoom: false,
+  keyboard: false,
+  zoomControl: true,
+} as const;

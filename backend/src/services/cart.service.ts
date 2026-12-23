@@ -10,6 +10,7 @@ import { findById as findProductById } from "../repositories/product.repository"
 import { settingsService } from "./settings.service";
 import { ApiError, NotFoundError } from "../utils/ApiError";
 import { HttpStatus } from "../utils/httpStatus";
+import { resolveValidatedProductImage } from "../utils/product-image";
 
 export const CART_MAX_QUANTITY = 50;
 
@@ -20,7 +21,13 @@ export const cartService = {
 
   async addItem(
     userId: string,
-    input: { product_id: string; quantity: number; selected_unit?: string },
+    input: {
+      product_id: string;
+      quantity: number;
+      selected_unit?: string;
+      selected_image_id?: string | null;
+      selected_image_url?: string | null;
+    },
     req: Request
   ): Promise<cartRepo.CartRow> {
     const product = await findProductById(input.product_id);
@@ -30,6 +37,11 @@ export const cartService = {
     if (product.vendor?.is_open === false || product.vendor?.status !== "APPROVED") {
       throw new ApiError(HttpStatus.NOT_FOUND, "Product is unavailable because the vendor is offline.", { code: "NOT_FOUND" });
     }
+
+    const resolvedImage = resolveValidatedProductImage(product.images, {
+      selected_image_id: input.selected_image_id,
+      selected_image_url: input.selected_image_url,
+    });
 
     const selectedUnit = input.selected_unit?.trim() || product.unit;
     let unitPrice = product.price.toNumber();
@@ -97,7 +109,28 @@ export const cartService = {
       }
     }
 
-    const updated = await cartRepo.addItem(cart.id, input.product_id, input.quantity, new Prisma.Decimal(unitPrice), selectedUnit);
+    const hasResolvedImage =
+      Boolean(resolvedImage.selected_image_id) ||
+      Boolean(resolvedImage.image_url) ||
+      Boolean(input.selected_image_id) ||
+      Boolean(input.selected_image_url);
+
+    const updated = hasResolvedImage
+      ? await cartRepo.addItem(
+          cart.id,
+          input.product_id,
+          input.quantity,
+          new Prisma.Decimal(unitPrice),
+          selectedUnit,
+          resolvedImage,
+        )
+      : await cartRepo.addItem(
+          cart.id,
+          input.product_id,
+          input.quantity,
+          new Prisma.Decimal(unitPrice),
+          selectedUnit,
+        );
     await auditService.record(
       { userId, action: AUDIT_ACTIONS.CART_ITEM_ADDED, entityType: "cart_item", entityId: input.product_id, newValues: { product_id: input.product_id, quantity: input.quantity, selected_unit: selectedUnit } },
       req

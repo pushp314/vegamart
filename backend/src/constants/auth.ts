@@ -45,6 +45,7 @@ export const AUDIT_ACTIONS = {
   VENDOR_APPROVED: "vendor.approved",
   VENDOR_REJECTED: "vendor.rejected",
   VENDOR_SUSPENDED: "vendor.suspended",
+  VENDOR_PERSONAL_STORE_UPDATED: "vendor.personal_store_updated",
   VENDOR_STATUS_TOGGLED: "vendor.status_toggled",
   VENDOR_LOCATION_UPDATED: "vendor.location_updated",
   VENDOR_DELETED: "vendor.deleted",

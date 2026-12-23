@@ -33,10 +33,16 @@ function RiderOrderTaskPage() {
   const [lastPingTime, setLastPingTime] = useState<Date | null>(null);
   const [isCompleted, setIsCompleted] = useState(false);
 
+  const riderToken = useMemo(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("token") || "";
+  }, []);
+  const tokenQuery = riderToken ? `?token=${encodeURIComponent(riderToken)}` : "";
+
   // Fetch tracking / order snapshot
   const { data: trackingRes, isLoading, refetch } = useQuery({
-    queryKey: ["riderTracking", orderId],
-    queryFn: () => api.get<any>(`/delivery/order/${orderId}/tracking`),
+    queryKey: ["riderTracking", orderId, riderToken],
+    queryFn: () => api.get<any>(`/delivery/order/${orderId}/tracking${tokenQuery}`),
     refetchInterval: 10000,
   });
 
@@ -93,7 +99,7 @@ function RiderOrderTaskPage() {
       };
 
       api
-        .post(`/delivery/order/${orderId}/location`, payload)
+        .post(`/delivery/order/${orderId}/location${tokenQuery}`, payload)
         .then(() => {
           setGpsActive(true);
           setLastPingTime(new Date());
@@ -114,12 +120,12 @@ function RiderOrderTaskPage() {
     return () => {
       if (watchId) navigator.geolocation.clearWatch(watchId);
     };
-  }, [orderId, isAlreadyDelivered]);
+  }, [orderId, isAlreadyDelivered, tokenQuery]);
 
   // OTP Verification Mutation
   const completeOrderMutation = useMutation({
     mutationFn: (otp: string) =>
-      api.post(`/delivery/order/${orderId}/complete-otp`, { otp }),
+      api.post(`/delivery/order/${orderId}/complete-otp${tokenQuery}`, { otp }),
     onSuccess: () => {
       toast.success("Order marked as Delivered! 🎉");
       setIsCompleted(true);

@@ -5,6 +5,7 @@ import { AUDIT_ACTIONS } from "../constants/auth";
 import { auditService } from "./audit.service";
 import * as categoryRepo from "../repositories/category.repository";
 import { cacheService } from "../database/cache";
+import prisma from "../database/prisma";
 import { ApiError, ConflictError } from "../utils/ApiError";
 import { HttpStatus } from "../utils/httpStatus";
 import { uniqueSlug } from "../utils/slug";
@@ -182,7 +183,27 @@ export const categoryService = {
 
     const category = await categoryRepo.updateCategory(id, data as never);
 
+    if (input.name && input.name.trim() !== existing.name) {
+      const vpModel = (
+        prisma as unknown as { vendorProfile?: { updateMany?: (args: unknown) => Promise<unknown> } }
+      )?.vendorProfile;
+      if (vpModel && typeof vpModel.updateMany === "function") {
+        await vpModel.updateMany({
+          where: {
+            deleted_at: null,
+            OR: [
+              { category_id: id },
+              { category_id: null, category: { equals: existing.name, mode: "insensitive" } },
+            ],
+          },
+          data: { category: category.name },
+        });
+      }
+    }
+
     await cacheService.invalidateNamespace("category");
+    await cacheService.invalidateNamespace("vendor");
+    await cacheService.invalidateNamespace("product");
 
     await auditService.record(
       { userId: req.user?.id, action: AUDIT_ACTIONS.CATEGORY_UPDATED, entityType: "category", entityId: id, newValues: data },
@@ -199,6 +220,8 @@ export const categoryService = {
     }
     await categoryRepo.softDelete(id);
     await cacheService.invalidateNamespace("category");
+    await cacheService.invalidateNamespace("vendor");
+    await cacheService.invalidateNamespace("product");
     await auditService.record(
       { userId: req.user?.id, action: AUDIT_ACTIONS.CATEGORY_DELETED, entityType: "category", entityId: id },
       req

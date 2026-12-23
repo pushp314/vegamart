@@ -2,6 +2,7 @@ import { Router } from "express";
 
 import {
   createVendorReview,
+  getVendorReviews,
   cancelVendorApplication,
   createVendor,
   getMyDashboard,
@@ -12,6 +13,7 @@ import {
   getMyVendor,
   getVendorById,
   getVendorBySlug,
+  getVendorManifestBySlug,
   getVendorDailyLocation,
   getVendorEarnings,
   getVendorKyc,
@@ -63,11 +65,24 @@ import {
   vendorLocationSchema,
   vendorLocationUpdateSchema,
   vendorReviewSchema,
+  listVendorReviewsQuerySchema,
   vendorSlugParamsSchema,
   verifyMembershipPaymentSchema,
 } from "../../validators/vendor.validators";
 import { vendorKycSchema, ringBellSchema } from "../../validators/integration.validators";
 import { createReviewSchema } from "../../validators/product.validators";
+import {
+  createVendorCustomCategorySchema,
+  updateVendorCustomCategorySchema,
+  vendorCustomCategoryParamsSchema,
+} from "../../validators/vendor-custom-category.validators";
+import {
+  createMyCustomCategory,
+  deleteMyCustomCategory,
+  listMyCustomCategories,
+  listPublicVendorCustomCategories,
+  updateMyCustomCategory,
+} from "../../controllers/vendor-custom-category.controller";
 import { upload } from "../../middlewares/upload.middleware";
 
 const router = Router();
@@ -78,6 +93,11 @@ router.get("/locations/cities", getServiceableCities);
 router.get("/vendors", validate({ query: listVendorsQuerySchema }), listVendors);
 router.get("/vendors/nearby", optionalAuthenticate, validate({ query: nearbyVendorsQuerySchema }), nearbyVendors);
 router.get("/vendors/by-slug/:slug", validate({ params: vendorSlugParamsSchema }), getVendorBySlug);
+router.get(
+  "/vendors/by-slug/:slug/manifest.webmanifest",
+  validate({ params: vendorSlugParamsSchema }),
+  getVendorManifestBySlug,
+);
 
 // Vendor self-service (must precede /vendors/:vendor_id)
 router.get("/vendors/me", authenticate, getMyVendor);
@@ -160,6 +180,35 @@ router.get(
 );
 router.get("/vendors/me/reviews", authenticate, requireRole(ROLES.VENDOR), getMyReviews);
 
+// Vendor custom categories (authenticated owner CRUD) — must precede /vendors/:vendor_id
+router.get(
+  "/vendors/me/custom-categories",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  listMyCustomCategories
+);
+router.post(
+  "/vendors/me/custom-categories",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ body: createVendorCustomCategorySchema }),
+  createMyCustomCategory
+);
+router.patch(
+  "/vendors/me/custom-categories/:custom_category_id",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ params: vendorCustomCategoryParamsSchema, body: updateVendorCustomCategorySchema }),
+  updateMyCustomCategory
+);
+router.delete(
+  "/vendors/me/custom-categories/:custom_category_id",
+  authenticate,
+  requireRole(ROLES.VENDOR),
+  validate({ params: vendorCustomCategoryParamsSchema }),
+  deleteMyCustomCategory
+);
+
 // Daily Location (Location Broadcast) — must precede /vendors/:vendor_id
 router.get("/vendors/me/daily-location", authenticate, requireRole(ROLES.VENDOR), getMyDailyLocation);
 router.put(
@@ -173,6 +222,11 @@ router.delete("/vendors/me/daily-location", authenticate, requireRole(ROLES.VEND
 router.get("/vendors/nearby/daily", optionalAuthenticate, validate({ query: nearbyVendorsQuerySchema }), nearbyDailyLocations);
 
 router.get("/vendors/:vendor_id", validate({ params: vendorIdParamsSchema }), getVendorById);
+router.get(
+  "/vendors/:vendor_id/custom-categories",
+  validate({ params: vendorIdParamsSchema }),
+  listPublicVendorCustomCategories
+);
 router.get("/vendors/:vendor_id/location", validate({ params: vendorIdParamsSchema }), getVendorLocation);
 router.get("/vendors/:vendor_id/daily-location", validate({ params: vendorIdParamsSchema }), getVendorDailyLocation);
 router.post(
@@ -180,6 +234,11 @@ router.post(
   authenticate,
   validate({ params: vendorIdParamsSchema, body: ringBellSchema }),
   ringBell
+);
+router.get(
+  "/vendors/:vendor_id/reviews",
+  validate({ params: vendorIdParamsSchema, query: listVendorReviewsQuerySchema }),
+  getVendorReviews
 );
 router.post(
   "/vendors/:vendor_id/reviews",

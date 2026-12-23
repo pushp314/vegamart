@@ -79,6 +79,20 @@ function assertCapturedPayment(
   }
 }
 
+function isAssignedDeliveryPartner(
+  order: { delivery_partner_id?: string | null },
+  user?: Request["user"]
+): boolean {
+  const role = (user?.role || "").toLowerCase();
+  if (role !== "delivery" || !order.delivery_partner_id) {
+    return false;
+  }
+  return (
+    order.delivery_partner_id === user?.delivery_id ||
+    order.delivery_partner_id === user?.id
+  );
+}
+
 export const paymentService = {
   async verifyPayment(userId: string, input: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }, req: Request) {
     const payment = await paymentRepo.findByRazorpayOrderId(input.razorpay_order_id);
@@ -99,12 +113,7 @@ export const paymentService = {
       throw new NotFoundError("Order not found.");
     }
     const isOwner = order.user_id === userId;
-    const isAssignedDelivery = req.user?.role === "delivery" && (
-      !order.delivery_partner_id ||
-      order.delivery_partner_id === req.user?.delivery_id ||
-      order.delivery_partner_id === req.user?.id ||
-      req.user?.role === "delivery"
-    );
+    const isAssignedDelivery = isAssignedDeliveryPartner(order, req.user);
     if (!isOwner && !isAssignedDelivery) {
       throw new ApiError(HttpStatus.FORBIDDEN, "You do not own this order.", { code: "FORBIDDEN" });
     }
@@ -193,6 +202,29 @@ export const paymentService = {
               actorType: "customer",
               actorId: userId,
             }).catch(() => {});
+        }
+        if (order.vendor?.user_id) {
+          await notificationService.vendor(
+            order.vendor.user_id,
+            "New Paid Order Received 🛍️",
+            `Order #${order.order_number} (₹${amountPaid.toFixed(2)}) has been paid via Razorpay.`,
+            { order_id: order.id, order_number: order.order_number, total: amountPaid, payment_method: "RAZORPAY" }
+          ).catch(() => {});
+          await realtime.publishVendorOrder(order.vendor_id, {
+            order_id: order.id,
+            order_number: order.order_number,
+            total: amountPaid,
+            items_count: order.items?.length ?? 0,
+            customer_name: order.customer?.name ?? undefined,
+            customer_phone: order.customer?.phone ?? undefined,
+            payment_method: "RAZORPAY",
+            items: order.items?.map((it: any) => ({
+              name: it.product_name,
+              quantity: it.quantity,
+              price: Number(it.total_price),
+            })),
+            created_at: new Date().toISOString(),
+          });
         }
         await payoutService.settleVendorOrderEarnings(order.id, input.razorpay_payment_id).catch(() => {});
     }
@@ -619,12 +651,7 @@ export const paymentService = {
   async retryPayment(userId: string, orderId: string, _req: Request) {
     const { order, isMasterOrder, userIdOwner, paymentStatus, orderStatus, orderNumber, orderTotal } = await this.resolveOrderContext(orderId);
     const isOwner = userIdOwner === userId;
-    const isAssignedDelivery = _req.user?.role === "delivery" && (
-      !order.delivery_partner_id ||
-      order.delivery_partner_id === _req.user?.delivery_id ||
-      order.delivery_partner_id === _req.user?.id ||
-      _req.user?.role === "delivery"
-    );
+    const isAssignedDelivery = isAssignedDeliveryPartner(order, _req.user);
     if (!isOwner && !isAssignedDelivery) {
       throw new ApiError(HttpStatus.FORBIDDEN, "You do not own this order.", { code: "FORBIDDEN" });
     }
@@ -692,8 +719,9 @@ export const paymentService = {
   async generateDynamicOrderQr(userId: string, orderId: string, _req: Request) {
     const { order, isMasterOrder, userIdOwner, paymentStatus, orderNumber, orderTotal } = await this.resolveOrderContext(orderId);
     const isOwner = userIdOwner === userId;
-    const isAssignedDelivery = _req.user?.role === "delivery";
-    if (!isOwner && !isAssignedDelivery && _req.user?.role !== "admin") {
+    const isAssignedDelivery = isAssignedDeliveryPartner(order, _req.user);
+    const isAdmin = (_req.user?.role || "").toLowerCase() === "admin" || (_req.user?.role || "").toLowerCase() === "super_admin";
+    if (!isOwner && !isAssignedDelivery && !isAdmin) {
       throw new ApiError(HttpStatus.FORBIDDEN, "You are not authorized for this order.", { code: "FORBIDDEN" });
     }
     if (paymentStatus === "PAID") {
@@ -1060,12 +1088,14 @@ export const paymentService = {
     input: { reason?: string; error_code?: string; error_description?: string },
     _req: Request
   ) {
-    const { order, userIdOwner } = await this.resolveOrderContext(orderId);
+    const { order, isMasterOrder, userIdOwner, orderNumber, orderTotal } = await this.resolveOrderContext(orderId);
     if (userIdOwner !== userId) {
       throw new ApiError(HttpStatus.FORBIDDEN, "You do not own this order.", { code: "FORBIDDEN" });
     }
 
-    const existingPayment = await paymentRepo.findByOrderId(order.id);
+    const existingPayment = isMasterOrder
+      ? await paymentRepo.findByMasterOrderId(order.id)
+      : await paymentRepo.findByOrderId(order.id);
     if (existingPayment) {
       await paymentRepo.updatePayment(existingPayment.id, {
         status: "FAILED",
@@ -1073,17 +1103,20 @@ export const paymentService = {
       });
     }
 
-    await orderRepo.updateOrderStatus(order.id, {
-      status: order.status === "PENDING" ? "PENDING" : order.status,
-      note: `Payment attempt failed: ${input.error_description || input.reason || "Gateway Error"} (Code: ${input.error_code || "UNKNOWN"})`,
-      actorType: "system",
-    });
+    const targetOrders = isMasterOrder && Array.isArray(order.orders) ? order.orders : [order];
+    for (const sub of targetOrders) {
+      await orderRepo.updateOrderStatus(sub.id, {
+        status: sub.status === "PENDING" ? "PENDING" : sub.status,
+        note: `Payment attempt failed: ${input.error_description || input.reason || "Gateway Error"} (Code: ${input.error_code || "UNKNOWN"})`,
+        actorType: "system",
+      });
+    }
 
     await notificationService.payment(
       userId,
       "Payment Incomplete ⚠️",
-      `Payment of ₹${Number(order.total).toFixed(2)} for order #${order.order_number} was incomplete or declined. If your bank deducted any amount, it will be automatically refunded within 3-5 days. You can retry or switch to COD anytime.`,
-      { order_id: order.id }
+      `Payment of ₹${Number(orderTotal).toFixed(2)} for order #${orderNumber} was incomplete or declined. If your bank deducted any amount, it will be automatically refunded within 3-5 days. You can retry or switch to COD anytime.`,
+      { order_id: targetOrders[0]?.id ?? order.id }
     );
 
     return {

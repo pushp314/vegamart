@@ -94,6 +94,16 @@ export function VendorBannerCarouselManager({
     };
   }, [emblaApi, onSelectPreview]);
 
+  React.useEffect(() => {
+    if (!emblaApi || activeView !== "preview" || bannerUrls.length <= 1) return;
+    const timer = window.setInterval(() => {
+      emblaApi.scrollNext();
+    }, 3000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [emblaApi, activeView, bannerUrls.length, previewIndex]);
+
   // Upload single or multiple files
   const handleUploadFiles = async (files: FileList | File[]) => {
     const fileArray = Array.from(files);

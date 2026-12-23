@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import type { Prisma } from "@prisma/client";
 
 import { AUDIT_ACTIONS } from "../constants/auth";
 import prisma from "../database/prisma";
@@ -20,11 +21,13 @@ import { trackingCreditService, isNonDeliveryOrder } from "./tracking-credit.ser
 import { ApiError, ForbiddenError, NotFoundError } from "../utils/ApiError";
 import { HttpStatus } from "../utils/httpStatus";
 import { generateInvoiceNumber } from "../utils/order";
+import { signRiderToken } from "../utils/rider-token";
 
 export interface OrderListQuery {
   page?: number;
   per_page?: number;
   status?: string;
+  vendor_id?: string;
 }
 
 const CUSTOMER_CANCELABLE = new Set(["PENDING"]);
@@ -36,6 +39,9 @@ export const orderService = {
     const skip = (page - 1) * perPage;
     
     const where: any = { user_id: userId };
+    if (query.vendor_id) {
+      where.orders = { some: { vendor_id: query.vendor_id } };
+    }
     if (query.status) {
       if (query.status.includes(",")) {
         where.status = { in: query.status.split(",") };
@@ -54,8 +60,9 @@ export const orderService = {
           select: { id: true, user: { select: { name: true, phone: true } } },
         },
         orders: {
+          ...(query.vendor_id ? { where: { vendor_id: query.vendor_id } } : {}),
           include: {
-            vendor: { select: { id: true, business_name: true, phone: true } },
+            vendor: { select: { id: true, business_name: true, slug: true, phone: true } },
             items: {
               include: {
                 product: {
@@ -63,7 +70,7 @@ export const orderService = {
                     images: {
                       select: { url: true },
                       take: 1,
-                      orderBy: { sort_order: "asc" },
+                      orderBy: [{ is_primary: "desc" }, { sort_order: "asc" }],
                     },
                   },
                 },
@@ -77,30 +84,38 @@ export const orderService = {
     const total = await prisma.masterOrder.count({ where });
 
     const mappedRows = rows.map((m: any) => {
-      const allItems = m.orders.flatMap((o: any) =>
+      const scopedOrders = query.vendor_id
+        ? (m.orders || []).filter((o: any) => o.vendor_id === query.vendor_id || o.vendor?.id === query.vendor_id)
+        : (m.orders || []);
+      const allItems = scopedOrders.flatMap((o: any) =>
         o.items.map((item: any) => ({
           ...item,
           image_url: item.image_url || item.product?.images?.[0]?.url || null,
           status: o.status === "CANCELLED" ? "rejected" : item.status,
         }))
       );
-      const vendors = m.orders.map((o: any) => o.vendor);
-      const firstOrder = m.orders[0];
-      const activeOtp = m.orders.find((o: any) => Boolean(o.otp_code))?.otp_code || firstOrder?.otp_code;
-      const activeDeliveryNote = firstOrder?.delivery_note || m.orders.find((o: any) => Boolean(o.delivery_note))?.delivery_note || null;
+      const vendors = scopedOrders.map((o: any) => o.vendor);
+      const firstOrder = scopedOrders[0];
+      const activeOtp = scopedOrders.find((o: any) => Boolean(o.otp_code))?.otp_code || firstOrder?.otp_code;
+      const activeDeliveryNote = firstOrder?.delivery_note || scopedOrders.find((o: any) => Boolean(o.delivery_note))?.delivery_note || null;
 
       const itemsSubtotal = allItems
         .filter((i: any) => i.status !== "rejected")
         .reduce((sum: number, i: any) => sum + Number(i.unit_price) * Number(i.quantity), 0);
 
+      const scopedTotalAmount =
+        query.vendor_id && scopedOrders.length > 0
+          ? scopedOrders.reduce((sum: number, o: any) => sum + Number(o.total || 0), 0)
+          : m.total_amount;
+
       return {
         id: m.id,
         order_number: m.order_number,
-        status: m.status,
-        total_amount: m.total_amount,
+        status: query.vendor_id && scopedOrders.length === 1 ? scopedOrders[0].status : m.status,
+        total_amount: scopedTotalAmount,
         items_subtotal: itemsSubtotal,
-        delivery_fee: m.delivery_fee,
-        tax: m.tax,
+        delivery_fee: query.vendor_id && scopedOrders.length === 1 ? Number(scopedOrders[0].delivery_fee || 0) : m.delivery_fee,
+        tax: query.vendor_id && scopedOrders.length === 1 ? Number(scopedOrders[0].tax || 0) : m.tax,
         platform_fee: Number(m.platform_fee || 0),
         additional_charges: m.additional_charges || [],
         payment_method: m.payment_method,
@@ -113,7 +128,7 @@ export const orderService = {
         delivery_partner: m.delivery_partner,
         items: allItems,
         vendors: vendors,
-        sub_orders: m.orders.map((o: any) => ({
+        sub_orders: scopedOrders.map((o: any) => ({
           id: o.id,
           order_number: o.order_number,
           status: o.status,
@@ -129,7 +144,7 @@ export const orderService = {
             status: o.status === "CANCELLED" ? "rejected" : i.status,
           })),
         })),
-        total: m.total_amount,
+        total: scopedTotalAmount,
         vendor: vendors.length === 1 ? vendors[0] : { business_name: `${vendors.length} Stores` },
         otp_code: activeOtp,
       };
@@ -149,12 +164,19 @@ export const orderService = {
     );
     const sanitizedRows = rows.map((r: any) => {
       const { otp_code: _otp_code, otp_expires_at: _otp_expires_at, otp_attempts: _otp_attempts, ...rest } = r;
-      return rest;
+      return {
+        ...rest,
+        rider_task_url: `/rider/${r.id}?token=${signRiderToken(r.id)}`,
+      };
     });
     return { rows: sanitizedRows, total, page, perPage };
   },
 
-  async getOrderForUser(userId: string, orderId: string): Promise<any> {
+  async getOrderForUser(
+    userId: string,
+    orderId: string,
+    options?: { vendorId?: string },
+  ): Promise<any> {
     const orderInclude = {
       customer: { select: { id: true, name: true, phone: true, email: true } },
       address: true,
@@ -238,7 +260,10 @@ export const orderService = {
               images: {
                 select: { url: true },
                 take: 1,
-                orderBy: { sort_order: "asc" },
+                orderBy: [
+                  { is_primary: "desc" },
+                  { sort_order: "asc" },
+                ] as Prisma.ProductImageOrderByWithRelationInput[],
               },
             },
           },
@@ -284,6 +309,9 @@ export const orderService = {
     if (!m && subOrder) {
       if (subOrder.user_id !== userId) {
         throw new ForbiddenError("You do not own this order.");
+      }
+      if (options?.vendorId && subOrder.vendor_id !== options.vendorId) {
+        throw new NotFoundError("Order not found in this store.");
       }
       const allItems = (subOrder.items || []).map((item: any) => ({
         ...item,
@@ -377,7 +405,14 @@ export const orderService = {
       throw new ForbiddenError("You do not own this order.");
     }
 
-    const allItems = m.orders.flatMap((o: any) =>
+    const vendorFilteredOrders = options?.vendorId
+      ? (m.orders || []).filter((o: any) => o.vendor_id === options.vendorId || o.vendor?.id === options.vendorId)
+      : (m.orders || []);
+    if (options?.vendorId && vendorFilteredOrders.length === 0) {
+      throw new NotFoundError("Order not found in this store.");
+    }
+
+    const allItems = vendorFilteredOrders.flatMap((o: any) =>
       o.items.map((item: any) => ({
         ...item,
         image_url: item.image_url || item.product?.images?.[0]?.url || null,
@@ -388,16 +423,16 @@ export const orderService = {
         status: o.status === "CANCELLED" ? "rejected" : item.status,
       }))
     );
-    const vendors = m.orders.map((o: any) => o.vendor);
-    const firstOrder = m.orders[0];
+    const vendors = vendorFilteredOrders.map((o: any) => o.vendor);
+    const firstOrder = vendorFilteredOrders[0];
     const payment = m.payment || firstOrder?.payment || firstOrder?.transactions?.find((t: any) => t.status === "COMPLETED");
-    const activeOtp = m.orders.find((o: any) => Boolean(o.otp_code))?.otp_code || firstOrder?.otp_code;
-    const activeEtaMinutes = m.orders.find((o: any) => o.eta_minutes != null)?.eta_minutes || firstOrder?.eta_minutes || null;
+    const activeOtp = vendorFilteredOrders.find((o: any) => Boolean(o.otp_code))?.otp_code || firstOrder?.otp_code;
+    const activeEtaMinutes = vendorFilteredOrders.find((o: any) => o.eta_minutes != null)?.eta_minutes || firstOrder?.eta_minutes || null;
     const invoiceNumber = firstOrder?.invoice_number || generateInvoiceNumber(m.order_number);
-    const masterDiscount = m.orders.reduce((sum: number, o: any) => sum + Number(o.discount || 0), 0);
+    const masterDiscount = vendorFilteredOrders.reduce((sum: number, o: any) => sum + Number(o.discount || 0), 0);
     const activeCouponCode = (firstOrder as any)?.coupon?.code || (firstOrder as any)?.coupon_id || (m as any).coupon_code || null;
 
-    const subOrders = m.orders.map((o: any) => ({
+    const subOrders = vendorFilteredOrders.map((o: any) => ({
       id: o.id,
       order_number: o.order_number,
       invoice_number: o.invoice_number || generateInvoiceNumber(o.order_number),
@@ -894,7 +929,18 @@ export const orderService = {
                 coupon: true,
                 items: {
                   include: {
-                    product: { select: { id: true, name: true, unit: true, images: { select: { url: true }, take: 1 } } },
+                    product: {
+                      select: {
+                        id: true,
+                        name: true,
+                        unit: true,
+                        images: {
+                          select: { url: true },
+                          take: 1,
+                          orderBy: [{ is_primary: "desc" }, { sort_order: "asc" }],
+                        },
+                      },
+                    },
                   },
                 },
               },
@@ -1455,7 +1501,7 @@ export const orderService = {
       order_id: order.id,
       status: "OUT_FOR_DELIVERY",
       rider: inHouseRiderData,
-      rider_task_url: `/rider/${order.id}`,
+      rider_task_url: `/rider/${order.id}?token=${signRiderToken(order.id)}`,
     };
   },
 

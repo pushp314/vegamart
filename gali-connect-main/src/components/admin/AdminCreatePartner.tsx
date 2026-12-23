@@ -29,7 +29,7 @@ export function AdminCreatePartner() {
 
   // Vendor Fields
   const [businessName, setBusinessName] = useState("");
-  const [category, setCategory] = useState("vegetables");
+  const [category, setCategory] = useState("");
   const [vendorType, setVendorType] = useState<"shop" | "roaming">("shop");
   const [address, setAddress] = useState("");
   const [city, setCity] = useState("Sakti");
@@ -46,10 +46,10 @@ export function AdminCreatePartner() {
     queryKey: ["categories"],
     queryFn: () => api.get<Category[]>("/categories"),
   });
-  const categories = categoriesRes?.data || [];
+  const categories = (categoriesRes?.data || []).filter((c) => c.is_active !== false);
 
   useEffect(() => {
-    if (categories.length > 0 && !categories.some((c) => c.name === category)) {
+    if (categories.length > 0 && !categories.some((c) => c.name.toLowerCase() === category.toLowerCase())) {
       setCategory(categories[0].name);
     }
   }, [categories, category]);
@@ -97,6 +97,7 @@ export function AdminCreatePartner() {
         }
 
         // Step 2: Register Vendor using user token
+        const selectedCatObj = categories.find((c) => c.name === category);
         const vendorRes = await api.request<any>("/vendors/register", {
           method: "POST",
           headers: {
@@ -105,6 +106,7 @@ export function AdminCreatePartner() {
           },
           body: JSON.stringify({
             business_name: businessName,
+            ...(selectedCatObj ? { category_id: selectedCatObj.id } : {}),
             category,
             vendor_type: vendorType,
             phone,

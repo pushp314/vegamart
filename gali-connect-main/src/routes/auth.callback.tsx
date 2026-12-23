@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
+import { consumePendingAuthRedirect } from "@/context/storefront-context";
 import { homePathForRole, getSafeRedirect } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -43,7 +44,9 @@ function AuthCallback() {
           setStatus("success");
           toast.success("Signed in with Google successfully!");
           setTimeout(() => {
-            navigate({ to: getSafeRedirect() || homePathForRole(res.role) });
+            navigate({
+              to: getSafeRedirect() || consumePendingAuthRedirect() || homePathForRole(res.role),
+            });
           }, 800);
         } else {
           setStatus("error");

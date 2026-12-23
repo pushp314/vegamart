@@ -68,6 +68,7 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
   const profile = vendorProfile || fetchedProfile || {};
 
   const [gstin, setGstin] = useState(profile.gstin || "");
+  const [storeCategory, setStoreCategory] = useState(profile.vendor_category?.name || profile.category || "");
   const [freeDeliveryMin, setFreeDeliveryMin] = useState(
     profile.free_delivery_min_order ? String(profile.free_delivery_min_order) : "",
   );
@@ -139,6 +140,12 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
   const [newStaffPhone, setNewStaffPhone] = useState("");
   const [newStaffVehicle, setNewStaffVehicle] = useState("");
 
+  const { data: categoriesRes } = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => api.get<Array<{ id: string; name: string; is_active?: boolean }>>("/categories"),
+  });
+  const marketplaceCategories = (categoriesRes?.data || []).filter((c) => c.is_active !== false);
+
   const { data: ridersRes, isLoading: ridersLoading } = useQuery({
     queryKey: ["vendorRiders"],
     queryFn: () => api.get<{ riders: any[]; pickup_point: any }>("/vendors/me/riders"),
@@ -201,6 +208,9 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
 
   useEffect(() => {
     if (profile.gstin !== undefined) setGstin(profile.gstin || "");
+    if (profile.vendor_category?.name !== undefined || profile.category !== undefined) {
+      setStoreCategory(profile.vendor_category?.name || profile.category || "");
+    }
     if (profile.free_delivery_min_order !== undefined)
       setFreeDeliveryMin(
         profile.free_delivery_min_order ? String(profile.free_delivery_min_order) : "",
@@ -371,7 +381,13 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
       },
     };
 
+    const matchedCat = marketplaceCategories.find(
+      (c) => c.name.trim().toLowerCase() === storeCategory.trim().toLowerCase(),
+    );
+
     updateMutation.mutate({
+      category_id: matchedCat ? matchedCat.id : storeCategory ? undefined : null,
+      category: storeCategory || null,
       gstin: gstin,
       provides_delivery: shopDeliveryEnabled,
       free_delivery_min_order: freeDeliveryMin ? Number(freeDeliveryMin) : null,
@@ -518,6 +534,30 @@ export function VendorSettings({ vendorProfile }: { vendorProfile?: any }) {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="space-y-1.5 max-w-md">
+              <Label
+                htmlFor="storeCategory"
+                className="text-xs font-bold uppercase tracking-wider text-muted-foreground"
+              >
+                Marketplace Category
+              </Label>
+              <select
+                id="storeCategory"
+                value={storeCategory}
+                onChange={(e) => setStoreCategory(e.target.value)}
+                className="flex h-10 w-full rounded-2xl border border-input bg-muted/40 px-3 py-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-primary/20"
+              >
+                <option value="">Select marketplace category</option>
+                {marketplaceCategories.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-muted-foreground">
+                Determines which marketplace category your store and products appear under.
+              </p>
+            </div>
             <div className="space-y-1.5 max-w-md">
               <Label
                 htmlFor="gstin"

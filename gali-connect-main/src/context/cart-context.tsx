@@ -1,10 +1,12 @@
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useContext, useState, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { Product, Vendor, CouponValidation } from "@/types";
 import { api, formatErrorMessage } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
+import { useOptionalStorefront } from "@/context/storefront-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability } from "@/lib/deliverability";
+import { getDefaultProductImage } from "@/lib/product-display";
 import { toast } from "sonner";
 import { Store, AlertTriangle, Trash2, ArrowRight } from "lucide-react";
 import {
@@ -17,11 +19,18 @@ import {
 
 export const MAX_ITEM_QTY = 20;
 
+export interface SelectedProductImage {
+  id?: string;
+  url: string;
+}
+
 export interface CartItem {
   id: string;
   product: Product;
   quantity: number;
   selectedVariant?: string;
+  selectedImageId?: string;
+  selectedImageUrl?: string;
 }
 
 export interface AppliedCouponInfo {
@@ -44,7 +53,12 @@ interface CartContextType {
   appliedCoupon: string | null;
   appliedCouponData: AppliedCouponInfo | null;
   isFreeDelivery: boolean;
-  addToCart: (product: Product, quantity?: number, variantLabel?: string) => void;
+  addToCart: (
+    product: Product,
+    quantity?: number,
+    variantLabel?: string,
+    selectedImage?: SelectedProductImage,
+  ) => void;
   updateQuantity: (id: string, qty: number) => void;
   removeItem: (id: string) => void;
   clearCart: () => void;
@@ -57,6 +71,13 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const { activeAddress } = useLocation();
+  const storefront = useOptionalStorefront();
+  const storefrontVendorId = storefront?.vendor?.id ?? null;
+  const cartStorageKey = storefrontVendorId
+    ? `vegamart_cart_store_${storefrontVendorId}`
+    : "vegamart_cart";
+  const loadedStorageKeyRef = useRef<string | null>(null);
+
   const [items, setItems] = useState<CartItem[]>([]);
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
   const [appliedCouponData, setAppliedCouponData] = useState<AppliedCouponInfo | null>(null);
@@ -67,6 +88,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     product: Product;
     quantity: number;
     variantLabel?: string;
+    selectedImage?: SelectedProductImage;
   } | null>(null);
 
   const { data: settingsRes } = useQuery({
@@ -78,28 +100,33 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const isVegaMartFleetEnabled = settings["platform.vegamart_delivery_enabled"] !== false;
   const hasActiveDeliveryPartners = !!settings.has_active_delivery_partners && isVegaMartFleetEnabled;
-  // Multi-Store Ordering is enabled automatically when a Delivery Partner is Online
-  const multiStoreEnabled = hasActiveDeliveryPartners;
+  // Multi-Store Ordering is enabled automatically when a Delivery Partner is Online,
+  // but personal storefronts always enforce single-vendor cart isolation.
+  const multiStoreEnabled = storefrontVendorId ? false : hasActiveDeliveryPartners;
 
-  // Restore cart from localStorage on mount
+  // Restore scoped cart from localStorage on mount and whenever active storefront changes
   useEffect(() => {
     try {
-      const stored = localStorage.getItem("vegamart_cart");
-      if (stored) {
-        setItems(JSON.parse(stored));
-      }
+      const stored = localStorage.getItem(cartStorageKey);
+      setItems(stored ? JSON.parse(stored) : []);
+    } catch {
+      setItems([]);
+    }
+    setAppliedCoupon(null);
+    setAppliedCouponData(null);
+    setCouponDiscount(0);
+    setPendingItem(null);
+    loadedStorageKeyRef.current = cartStorageKey;
+  }, [cartStorageKey]);
+
+  useEffect(() => {
+    if (loadedStorageKeyRef.current !== cartStorageKey) return;
+    try {
+      localStorage.setItem(cartStorageKey, JSON.stringify(items));
     } catch (err) {
       void err;
     }
-  }, []);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem("vegamart_cart", JSON.stringify(items));
-    } catch (err) {
-      void err;
-    }
-  }, [items]);
+  }, [items, cartStorageKey]);
 
   const firstProduct = items.length > 0 ? items[0]?.product : null;
   const vendorId = firstProduct?.vendor_id || (firstProduct as any)?.vendorId || null;
@@ -108,11 +135,20 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     (firstProduct?.vendor as any)?.name ||
     (vendorId ? vendorId.replace(/-/g, " ").toUpperCase() : "Current Store");
 
-  const addToCartDirectly = (product: Product, quantity = 1, variantLabel?: string) => {
+  const addToCartDirectly = (
+    product: Product,
+    quantity = 1,
+    variantLabel?: string,
+    selectedImage?: SelectedProductImage,
+  ) => {
     const availableStock =
       typeof product.stock === "number" && product.stock > 0
         ? Math.min(MAX_ITEM_QTY, product.stock)
         : MAX_ITEM_QTY;
+    const defaultImg = getDefaultProductImage(product);
+    const resolvedImageId = selectedImage?.id ?? (!selectedImage?.url ? defaultImg?.id : undefined);
+    const resolvedImageUrl =
+      (selectedImage?.url && selectedImage.url.trim()) || defaultImg?.url || undefined;
 
     setItems((prev) => {
       const existingIndex = prev.findIndex(
@@ -122,21 +158,41 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       if (existingIndex > -1) {
         const next = [...prev];
         const existing = next[existingIndex];
-        if (existing.quantity + quantity > availableStock) {
+        const nextQty = existing.quantity + quantity;
+        if (nextQty > availableStock) {
           toast.warning(`Only ${availableStock} units available in stock`);
-          next[existingIndex] = { ...existing, quantity: availableStock };
-          return next;
         }
-        next[existingIndex].quantity += quantity;
+        next[existingIndex] = {
+          ...existing,
+          quantity: Math.min(nextQty, availableStock),
+          ...(resolvedImageUrl
+            ? { selectedImageId: resolvedImageId, selectedImageUrl: resolvedImageUrl }
+            : {}),
+        };
         return next;
       }
 
       const initialQty = Math.min(quantity, availableStock);
-      return [...prev, { id: `c_${Date.now()}`, product, quantity: initialQty, selectedVariant: variantLabel }];
+      return [
+        ...prev,
+        {
+          id: `c_${Date.now()}`,
+          product,
+          quantity: initialQty,
+          selectedVariant: variantLabel,
+          ...(resolvedImageId ? { selectedImageId: resolvedImageId } : {}),
+          ...(resolvedImageUrl ? { selectedImageUrl: resolvedImageUrl } : {}),
+        },
+      ];
     });
   };
 
-  const addToCart = (product: Product, quantity = 1, variantLabel?: string) => {
+  const addToCart = (
+    product: Product,
+    quantity = 1,
+    variantLabel?: string,
+    selectedImage?: SelectedProductImage,
+  ) => {
     // Deliverability & Multi-City Service Area evaluation
     const deliverability = checkProductDeliverability(product, activeAddress);
     if (
@@ -175,6 +231,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     }
 
     const pVendorId = product.vendor_id || (product as any).vendorId;
+    if (storefrontVendorId && pVendorId && pVendorId !== storefrontVendorId) {
+      toast.error(
+        `Only products from ${storefront?.vendor?.business_name || "this store"} can be added to this cart.`,
+      );
+      return;
+    }
     const prevVendorId = items[0]?.product?.vendor_id || (items[0]?.product as any)?.vendorId;
 
     // Single Store Enforcement Rule when Delivery Partner is Offline
@@ -186,7 +248,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       prevVendorId !== pVendorId
     ) {
       // Trigger Store Changed Premium Modal Popup
-      setPendingItem({ product, quantity, variantLabel });
+      setPendingItem({ product, quantity, variantLabel, selectedImage });
       return;
     }
 
@@ -207,7 +269,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    addToCartDirectly(product, quantity, variantLabel);
+    addToCartDirectly(product, quantity, variantLabel, selectedImage);
     toast.success(`Added ${product.name} to cart`);
   };
 
@@ -218,6 +280,13 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         ? Math.min(MAX_ITEM_QTY, pendingItem.product.stock)
         : MAX_ITEM_QTY;
     const initialQty = Math.min(pendingItem.quantity, availableStock);
+    const defaultImg = getDefaultProductImage(pendingItem.product);
+    const resolvedImageId =
+      pendingItem.selectedImage?.id ?? (!pendingItem.selectedImage?.url ? defaultImg?.id : undefined);
+    const resolvedImageUrl =
+      (pendingItem.selectedImage?.url && pendingItem.selectedImage.url.trim()) ||
+      defaultImg?.url ||
+      undefined;
 
     setItems([
       {
@@ -225,6 +294,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         product: pendingItem.product,
         quantity: initialQty,
         selectedVariant: pendingItem.variantLabel,
+        ...(resolvedImageId ? { selectedImageId: resolvedImageId } : {}),
+        ...(resolvedImageUrl ? { selectedImageUrl: resolvedImageUrl } : {}),
       },
     ]);
     setAppliedCoupon(null);
@@ -308,7 +379,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   // business rules; the settings-based estimate below is only a fallback for
   // guests, who cannot call the preview endpoint.
   const previewRes = useQuery({
-    queryKey: ["checkout-preview", items, appliedCoupon],
+    queryKey: ["checkout-preview", storefrontVendorId ?? "marketplace", items, appliedCoupon],
     queryFn: async () => {
       const res = await api.post<{
         items_subtotal?: number;
@@ -318,8 +389,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         total?: number;
         coupon?: any;
       }>("/checkout/preview", {
+        ...(storefrontVendorId ? { vendor_id: storefrontVendorId } : {}),
         coupon_code: appliedCoupon ?? undefined,
-        items: items.map((item) => ({ product_id: item.product.id, quantity: item.quantity })),
+        items: items.map((item) => ({
+          product_id: item.product.id,
+          quantity: item.quantity,
+          selected_unit: item.selectedVariant || item.product.unit,
+          ...(item.selectedImageId ? { selected_image_id: item.selectedImageId } : {}),
+          ...(item.selectedImageUrl ? { selected_image_url: item.selectedImageUrl } : {}),
+        })),
       });
       if (!res.success) {
         throw new Error(formatErrorMessage(res.error, "Preview failed"));

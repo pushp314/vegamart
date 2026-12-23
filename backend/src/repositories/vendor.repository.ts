@@ -1,6 +1,12 @@
 import { Prisma } from "@prisma/client";
 
 import prisma from "../database/prisma";
+import {
+  dedupeById,
+  normalizeCategoryToken,
+  resolveCategoryInfo,
+  vendorCategoryFilter,
+} from "../utils/category-filter";
 
 const baseSelect = {
   id: true,
@@ -8,7 +14,16 @@ const baseSelect = {
   business_name: true,
   slug: true,
   description: true,
+  category_id: true,
   category: true,
+  vendor_category: {
+    select: {
+      id: true,
+      name: true,
+      slug: true,
+      parent_id: true,
+    },
+  },
   tags: true,
   logo_url: true,
   banner_url: true,
@@ -41,6 +56,7 @@ const baseSelect = {
   manual_override_until: true,
   is_verified: true,
   is_sponsored: true,
+  personal_store_enabled: true,
   sponsored_until: true,
   sponsored_priority: true,
   status: true,
@@ -84,7 +100,14 @@ export type VendorRow = {
   business_name: string;
   slug: string;
   description: string | null;
+  category_id: string | null;
   category: string | null;
+  vendor_category?: {
+    id: string;
+    name: string;
+    slug: string;
+    parent_id: string | null;
+  } | null;
   tags: string | null;
   logo_url: string | null;
   banner_url: string | null;
@@ -118,6 +141,8 @@ export type VendorRow = {
   store_availability?: any;
   is_verified: boolean;
   is_sponsored: boolean;
+  personal_store_enabled: boolean;
+  personal_store_eligible?: boolean;
   sponsored_until: Date | null;
   status: import("@prisma/client").VendorStatus;
   owner_name: string | null;
@@ -189,6 +214,7 @@ export async function createVendor(data: {
   business_name: string;
   slug: string;
   description?: string | null;
+  category_id?: string | null;
   category?: string | null;
   tags?: string | null;
   logo_url?: string | null;
@@ -229,6 +255,7 @@ export async function createVendor(data: {
         business_name: data.business_name,
         slug: data.slug,
         description: data.description ?? null,
+        category_id: data.category_id ?? null,
         category: data.category ?? null,
         tags: data.tags ?? null,
         logo_url: data.logo_url ?? null,
@@ -256,6 +283,7 @@ export async function createVendor(data: {
         ...(data.delivery_configs !== undefined ? { delivery_configs: data.delivery_configs } : {}),
         status: "PENDING",
         is_open: false,
+        personal_store_enabled: false,
       },
       select: baseSelect,
     });
@@ -267,6 +295,7 @@ export async function createVendor(data: {
       business_name: data.business_name,
       slug: data.slug,
       description: data.description ?? null,
+      category_id: data.category_id ?? null,
       category: data.category ?? null,
       tags: data.tags ?? null,
       logo_url: data.logo_url ?? null,
@@ -291,6 +320,7 @@ export async function createVendor(data: {
       available_to: data.available_to ?? null,
       roaming: data.roaming ?? false,
       estimated_delivery_time: data.estimated_delivery_time ?? "20-30 mins",
+      personal_store_enabled: false,
       ...(data.delivery_configs !== undefined ? { delivery_configs: data.delivery_configs } : {}),
     },
     select: baseSelect,
@@ -312,14 +342,19 @@ export interface VendorFilter {
   city?: string;
   category?: string;
   category_id?: string;
+  subcategory_id?: string;
   isOpen?: boolean;
   status?: import("@prisma/client").VendorStatus;
   includeAll?: boolean;
   roaming?: boolean;
 }
 
-function buildVendorWhere(filter: VendorFilter): Prisma.VendorProfileWhereInput {
+async function buildVendorWhere(
+  filter: VendorFilter
+): Promise<{ where: Prisma.VendorProfileWhereInput; empty: boolean }> {
   const where: Prisma.VendorProfileWhereInput = { deleted_at: null };
+  const andConditions: Prisma.VendorProfileWhereInput[] = [];
+
   if (!filter.includeAll) {
     where.status = filter.status ?? "APPROVED";
   } else if (filter.status) {
@@ -329,18 +364,33 @@ function buildVendorWhere(filter: VendorFilter): Prisma.VendorProfileWhereInput 
   if (filter.city) {
     where.city = { contains: filter.city, mode: "insensitive" };
   }
-  if (filter.category) {
-    where.category = { contains: filter.category, mode: "insensitive" };
+  if (filter.category && normalizeCategoryToken(filter.category) !== "all") {
+    const trimmedCategory = filter.category.trim();
+    andConditions.push({
+      OR: [
+        { vendor_category: { name: { equals: trimmedCategory, mode: "insensitive" } } },
+        { vendor_category: { slug: { equals: trimmedCategory, mode: "insensitive" } } },
+        { category_id: null, category: { equals: trimmedCategory, mode: "insensitive" } },
+      ],
+    });
   }
-  if (filter.category_id) {
-    where.products = {
-      some: {
-        category_id: filter.category_id,
-        is_active: true,
-        is_available: true,
-        deleted_at: null,
-      },
-    };
+  const targetCategoryId = filter.subcategory_id ?? filter.category_id;
+  if (targetCategoryId) {
+    const info = await resolveCategoryInfo(targetCategoryId);
+    if (info !== null) {
+      if (info.empty) {
+        return { where, empty: true };
+      }
+      andConditions.push(vendorCategoryFilter(info.categoryIds, info.tokens));
+    } else {
+      // Fallback when Prisma category model is mocked without findFirst
+      andConditions.push({
+        OR: [
+          { category_id: targetCategoryId },
+          { category: { equals: targetCategoryId, mode: "insensitive" } },
+        ],
+      });
+    }
   }
   if (filter.isOpen !== undefined) {
     where.is_open = filter.isOpen;
@@ -349,14 +399,19 @@ function buildVendorWhere(filter: VendorFilter): Prisma.VendorProfileWhereInput 
     where.roaming = filter.roaming;
   }
   if (filter.q) {
-    where.OR = [
-      { business_name: { contains: filter.q, mode: "insensitive" } },
-      { slug: { contains: filter.q, mode: "insensitive" } },
-      { description: { contains: filter.q, mode: "insensitive" } },
-      { city: { contains: filter.q, mode: "insensitive" } },
-    ];
+    andConditions.push({
+      OR: [
+        { business_name: { contains: filter.q, mode: "insensitive" } },
+        { slug: { contains: filter.q, mode: "insensitive" } },
+        { description: { contains: filter.q, mode: "insensitive" } },
+        { city: { contains: filter.q, mode: "insensitive" } },
+      ],
+    });
   }
-  return where;
+  if (andConditions.length > 0) {
+    where.AND = andConditions;
+  }
+  return { where, empty: false };
 }
 
 export async function listVendors(
@@ -364,7 +419,10 @@ export async function listVendors(
   skip: number,
   take: number
 ): Promise<{ rows: VendorRow[]; total: number }> {
-  const where = buildVendorWhere(filter);
+  const { where, empty } = await buildVendorWhere(filter);
+  if (empty) {
+    return { rows: [], total: 0 };
+  }
 
   const [rows, total] = await Promise.all([
     prisma.vendorProfile.findMany({
@@ -376,7 +434,7 @@ export async function listVendors(
     }),
     prisma.vendorProfile.count({ where }),
   ]);
-  return { rows: rows as unknown as VendorRow[], total };
+  return { rows: dedupeById(rows as unknown as VendorRow[]), total };
 }
 
 export interface AdminVendorRow extends VendorRow {
@@ -402,7 +460,10 @@ export async function listVendorsAdmin(
   skip: number,
   take: number
 ): Promise<{ rows: AdminVendorRow[]; total: number }> {
-  const where = buildVendorWhere(filter);
+  const { where, empty } = await buildVendorWhere(filter);
+  if (empty) {
+    return { rows: [], total: 0 };
+  }
 
   const [rows, total] = await Promise.all([
     prisma.vendorProfile.findMany({

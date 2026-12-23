@@ -69,7 +69,7 @@ export function ProductCard({
         aria-label={product.name}
       />
 
-      <div className="relative aspect-square overflow-hidden rounded-xl bg-muted">
+      <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-muted">
         <img
           src={image}
           alt={product.name}

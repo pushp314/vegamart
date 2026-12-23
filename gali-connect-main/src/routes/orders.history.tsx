@@ -7,8 +7,11 @@ import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
+import { useOptionalStorefront } from "@/context/storefront-context";
 import { getDeliveryOptionInfo, getPaymentMethodInfo } from "@/lib/order-helpers";
 import { formatAmount } from "@/lib/format";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 
 export const Route = createFileRoute("/orders/history")({
   head: () => ({ meta: [{ title: "Order history — Vegamart" }] }),
@@ -38,13 +41,27 @@ function statusBadgeClass(status: string): string {
 }
 
 function OrderHistoryPage() {
+  return <OrderHistoryContent />;
+}
+
+export function OrderHistoryContent() {
   const navigate = useNavigate();
+  const storefront = useOptionalStorefront();
   const { user, isAuthenticated, isGuest, isLoading: authLoading } = useAuth();
   const { addToCart, clearCart } = useCart();
 
+  const ordersPath = storefront ? storefront.storePath("/orders") : "/orders";
+  const loginPath = storefront ? storefront.storePath("/login") : "/login";
+  const cartPath = storefront ? storefront.storePath("/cart") : "/cart";
+
   const { data: res, isLoading, refetch } = useQuery({
-    queryKey: ["orderHistory"],
-    queryFn: () => api.get<any[]>("/orders"),
+    queryKey: ["orderHistory", storefront?.vendor?.id ?? "all"],
+    queryFn: () =>
+      api.get<any[]>(
+        storefront?.vendor?.id
+          ? `/orders?vendor_id=${storefront.vendor.id}`
+          : "/orders",
+      ),
     enabled: !!user && !isGuest,
   });
 
@@ -55,23 +72,34 @@ function OrderHistoryPage() {
   );
 
   const handleReorder = (o: any) => {
-    const products: any[] = (o.items || []).map((item: any) => ({
-      id: item.product_id,
-      name: item.product_name || item.name || "Item",
-      price: Number(item.unit_price ?? item.price ?? 0),
-      mrp: Number(item.mrp ?? item.unit_price ?? item.price ?? 0),
-      unit: item.unit || "",
-      vendor_id: o.vendor_id,
-      images: item.image_url ? [{ url: item.image_url }] : [],
-    }));
+    const products: any[] = (o.items || []).map((item: any) => {
+      const resolvedImg = resolveOrderItemImage(item);
+      return {
+        product: {
+          id: item.product_id,
+          name: item.product_name || item.name || "Item",
+          price: Number(item.unit_price ?? item.price ?? 0),
+          mrp: Number(item.mrp ?? item.unit_price ?? item.price ?? 0),
+          unit: item.selected_unit || item.unit || "",
+          vendor_id: o.vendor_id,
+          images: resolvedImg ? [{ url: resolvedImg }] : [],
+        },
+        variant: item.selected_unit || item.unit || undefined,
+        selectedImage: resolvedImg
+          ? { id: item.selected_image_id ?? undefined, url: resolvedImg }
+          : undefined,
+      };
+    });
     if (products.length === 0) {
       toast.error("This order has no items to reorder");
       return;
     }
     clearCart();
-    products.forEach((p) => addToCart(p, 1));
+    products.forEach((entry) =>
+      addToCart(entry.product, 1, entry.variant, entry.selectedImage),
+    );
     toast.success("Items added to your cart!");
-    navigate({ to: "/cart" });
+    navigate({ to: cartPath });
   };
 
   if (!authLoading && (!isAuthenticated || isGuest)) {
@@ -88,7 +116,12 @@ function OrderHistoryPage() {
           </p>
           <div className="mt-6 w-full space-y-3">
             <Link
-              to="/login"
+              to={loginPath}
+              search={
+                storefront
+                  ? ({ redirect: storefront.storePath("/orders/history") } as never)
+                  : undefined
+              }
               className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-sm h-12 shadow-md hover:bg-primary/90"
             >
               Log In to Continue <ArrowRight className="h-4 w-4" />
@@ -123,7 +156,7 @@ function OrderHistoryPage() {
                 Delivered and cancelled orders will appear here.
               </p>
               <Link
-                to="/orders"
+                to={ordersPath}
                 className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
               >
                 ← View active orders
@@ -183,8 +216,12 @@ function OrderHistoryPage() {
                       </div>
 
                       <Link
-                        to="/orders/$orderId/track"
-                        params={{ orderId: o.id }}
+                        to={storefront ? "/store/$vendorSlug/orders/$orderId/track" : "/orders/$orderId/track"}
+                        params={
+                          storefront
+                            ? ({ vendorSlug: storefront.vendorSlug, orderId: o.id } as never)
+                            : ({ orderId: o.id } as never)
+                        }
                         className="flex items-center gap-1 text-xs font-bold text-primary hover:underline bg-muted/60 px-3 py-1.5 rounded-2xl border shrink-0"
                       >
                         <Eye className="h-4 w-4" />
@@ -195,12 +232,13 @@ function OrderHistoryPage() {
                   {Array.isArray(o.items) && o.items.length > 0 && (
                     <div className="flex items-center gap-2 overflow-x-auto py-1">
                       {o.items.map((it: any, iIdx: number) => {
-                        const itImg = it.image_url || it.product?.images?.[0]?.url;
+                        const itImg = resolveOrderItemImage(it);
+                        const fallbackImg = getDefaultProductImage(it.product)?.url ?? null;
                         const isRej = it.status === "rejected";
                         return (
                           <div
                             key={iIdx}
-                            className={`h-9 w-9 rounded-lg border overflow-hidden shrink-0 grid place-items-center bg-muted relative ${
+                            className={`h-9 w-9 rounded-lg border overflow-hidden shrink-0 bg-muted relative ${
                               isRej ? "opacity-40 border-rose-300" : "border-border"
                             }`}
                             title={`${it.quantity}x ${it.product_name || it.name}${
@@ -209,18 +247,12 @@ function OrderHistoryPage() {
                                 : ""
                             }${isRej ? " (Rejected)" : ""}`}
                           >
-                            {itImg ? (
-                              <img
-                                src={itImg}
-                                alt=""
-                                className="h-full w-full object-cover"
-                                onError={(e) => {
-                                  (e.currentTarget as HTMLElement).style.display = "none";
-                                }}
-                              />
-                            ) : (
-                              <ShoppingBag className="h-4 w-4 text-muted-foreground/50" />
-                            )}
+                            <OrderItemThumbnail
+                              src={itImg}
+                              fallbackSrc={fallbackImg}
+                              alt={it.product_name || it.name || ""}
+                              className="h-full w-full rounded-none border-0"
+                            />
                           </div>
                         );
                       })}

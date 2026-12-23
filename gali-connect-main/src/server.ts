@@ -18,6 +18,205 @@ async function getServerEntry(): Promise<ServerEntry> {
   return serverEntryPromise;
 }
 
+function resolveApiBaseUrl(reqUrl: URL, env: unknown): string {
+  const envObj = (env as Record<string, unknown> | undefined) ?? {};
+  const procEnv =
+    typeof process !== "undefined" ? (process.env as Record<string, string | undefined>) : {};
+  const configured =
+    (typeof envObj.VITE_API_BASE_URL === "string" ? envObj.VITE_API_BASE_URL : undefined) ||
+    procEnv.VITE_API_BASE_URL;
+
+  if (reqUrl.hostname === "vegamart.in" || reqUrl.hostname.endsWith(".vegamart.in")) {
+    return "https://api.vegamart.in/api/v1";
+  }
+  if (configured && !configured.includes("localhost") && !configured.includes("127.0.0.1")) {
+    return configured.replace(/\/+$/, "");
+  }
+  if (reqUrl.hostname === "localhost" || reqUrl.hostname === "127.0.0.1") {
+    return (configured || "http://127.0.0.1:8081/api/v1").replace(/\/+$/, "");
+  }
+  return (configured || `${reqUrl.origin}/api/v1`).replace(/\/+$/, "");
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+async function fetchStorefrontVendor(
+  apiBase: string,
+  vendorSlug: string,
+): Promise<{
+  id: string;
+  slug: string;
+  business_name: string;
+  logo_url?: string | null;
+  status?: string;
+  personal_store_enabled?: boolean;
+  personal_store_eligible?: boolean;
+} | null> {
+  try {
+    const res = await fetch(`${apiBase}/vendors/by-slug/${encodeURIComponent(vendorSlug)}`, {
+      headers: { Accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      success?: boolean;
+      data?: {
+        id: string;
+        slug: string;
+        business_name: string;
+        logo_url?: string | null;
+        status?: string;
+        personal_store_enabled?: boolean;
+        personal_store_eligible?: boolean;
+      };
+    };
+    return json?.success && json.data ? json.data : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleVendorManifestRequest(
+  apiBase: string,
+  vendorSlug: string,
+): Promise<Response> {
+  try {
+    const res = await fetch(
+      `${apiBase}/vendors/by-slug/${encodeURIComponent(vendorSlug)}/manifest.webmanifest`,
+      {
+        headers: { Accept: "application/manifest+json, application/json" },
+        cache: "no-store",
+      },
+    );
+    if (!res.ok) {
+      return new Response(JSON.stringify({ error: "Storefront manifest not available" }), {
+        status: 404,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store, max-age=0",
+        },
+      });
+    }
+    const body = await res.text();
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/manifest+json; charset=utf-8",
+        "Cache-Control": "no-store, max-age=0",
+      },
+    });
+  } catch {
+    return new Response(JSON.stringify({ error: "Manifest unavailable" }), {
+      status: 503,
+      headers: {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store, max-age=0",
+      },
+    });
+  }
+}
+
+async function handleVendorLogoRequest(
+  reqUrl: URL,
+  apiBase: string,
+  vendorSlug: string,
+): Promise<Response> {
+  const size = reqUrl.searchParams.get("size") === "192" ? "192" : "512";
+  const fallbackIconUrl = `${reqUrl.origin}/icons/icon-${size}.png`;
+
+  const vendor = await fetchStorefrontVendor(apiBase, vendorSlug);
+  const eligible = Boolean(
+    vendor &&
+      String(vendor.status || "approved").toLowerCase() === "approved" &&
+      (vendor.personal_store_eligible ?? vendor.personal_store_enabled),
+  );
+
+  if (eligible && vendor?.logo_url && /^https?:\/\//i.test(vendor.logo_url)) {
+    try {
+      const upstream = await fetch(vendor.logo_url, { redirect: "follow" });
+      const contentType = upstream.headers.get("content-type") || "";
+      if (upstream.ok && contentType.startsWith("image/")) {
+        return new Response(upstream.body, {
+          status: 200,
+          headers: {
+            "Content-Type": contentType,
+            "Cache-Control": "public, max-age=300",
+            "Vary": "Origin",
+          },
+        });
+      }
+    } catch {
+      // Fall back to default icon asset cleanly
+    }
+  }
+
+  try {
+    const fallbackRes = await fetch(fallbackIconUrl);
+    if (fallbackRes.ok) {
+      return new Response(fallbackRes.body, {
+        status: 200,
+        headers: {
+          "Content-Type": fallbackRes.headers.get("content-type") || "image/png",
+          "Cache-Control": "public, max-age=300",
+        },
+      });
+    }
+  } catch {
+    // Ignore
+  }
+
+  return Response.redirect(fallbackIconUrl, 302);
+}
+
+async function rewriteStorefrontPwaHead(
+  response: Response,
+  apiBase: string,
+  vendorSlug: string,
+): Promise<Response> {
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/html")) return response;
+
+  const vendor = await fetchStorefrontVendor(apiBase, vendorSlug);
+  const eligible = Boolean(
+    vendor &&
+      String(vendor.status || "approved").toLowerCase() === "approved" &&
+      (vendor.personal_store_eligible ?? vendor.personal_store_enabled),
+  );
+  if (!vendor || !eligible) {
+    return response;
+  }
+
+  const encodedSlug = encodeURIComponent(vendor.slug || vendorSlug);
+  const escapedTitle = escapeHtmlAttr(vendor.business_name);
+  let html = await response.text();
+  html = html.replace(
+    /href="\/manifest\.webmanifest"/gi,
+    `href="/store/${encodedSlug}/manifest.webmanifest"`,
+  );
+  html = html.replace(
+    /<meta name="apple-mobile-web-app-title" content="Vegamart"\s*\/?>/gi,
+    `<meta name="apple-mobile-web-app-title" content="${escapedTitle}" />`,
+  );
+  html = html.replace(
+    /href="\/icons\/apple-touch-icon\.png"/gi,
+    `href="/store/${encodedSlug}/logo?size=192"`,
+  );
+
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  return new Response(html, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 // h3 swallows in-handler throws into a normal 500 Response with body
 // {"unhandled":true,"message":"HTTPError"} — try/catch alone never fires for those.
 async function normalizeCatastrophicSsrResponse(response: Response): Promise<Response> {
@@ -47,9 +246,56 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      const reqUrl = new URL(request.url);
+      const apiBase = resolveApiBaseUrl(reqUrl, env);
+
+      const manifestMatch = reqUrl.pathname.match(/^\/store\/([^/]+)\/manifest\.webmanifest$/);
+      if (manifestMatch?.[1] && request.method === "GET") {
+        return await handleVendorManifestRequest(apiBase, decodeURIComponent(manifestMatch[1]));
+      }
+
+      const logoMatch = reqUrl.pathname.match(/^\/store\/([^/]+)\/logo$/);
+      if (logoMatch?.[1] && request.method === "GET") {
+        return await handleVendorLogoRequest(
+          reqUrl,
+          apiBase,
+          decodeURIComponent(logoMatch[1]),
+        );
+      }
+
+      // Normalize bare `/store/:slug` -> `/store/:slug/` when storefront is active so
+      // browser URL matches manifest scope `/store/:slug/` cleanly.
+      const bareStoreMatch = reqUrl.pathname.match(/^\/store\/([^/]+)$/);
+      if (bareStoreMatch?.[1] && request.method === "GET") {
+        const slug = decodeURIComponent(bareStoreMatch[1]);
+        const vendor = await fetchStorefrontVendor(apiBase, slug);
+        const eligible = Boolean(
+          vendor &&
+            String(vendor.status || "approved").toLowerCase() === "approved" &&
+            (vendor.personal_store_eligible ?? vendor.personal_store_enabled),
+        );
+        if (eligible) {
+          return Response.redirect(
+            `${reqUrl.origin}/store/${encodeURIComponent(slug)}/${reqUrl.search}`,
+            302,
+          );
+        }
+      }
+
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+
+      const storePageMatch = reqUrl.pathname.match(/^\/store\/([^/]+)/);
+      if (storePageMatch?.[1] && request.method === "GET" && normalized.status < 400) {
+        return await rewriteStorefrontPwaHead(
+          normalized,
+          apiBase,
+          decodeURIComponent(storePageMatch[1]),
+        );
+      }
+
+      return normalized;
     } catch (error) {
       console.error(error);
       return new Response(renderErrorPage(), {

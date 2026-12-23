@@ -22,6 +22,7 @@ import { ROLES } from "../../constants/roles";
 import {
   createProductSchema,
   createReviewSchema,
+  getProductQuerySchema,
   listProductsQuerySchema,
   productIdParamsSchema,
   productImageIdParamsSchema,
@@ -37,7 +38,11 @@ router.get("/products/gallery", authenticate, getGalleryImages);
 router.get("/products/homepage", validate({ query: listProductsQuerySchema }), listProductsForHomepage);
 router.get("/products", validate({ query: listProductsQuerySchema }), listProducts);
 router.get("/products/me", authenticate, validate({ query: vendorProductsQuerySchema }), listMyProducts);
-router.get("/products/:product_id", validate({ params: productIdParamsSchema }), getProduct);
+router.get(
+  "/products/:product_id",
+  validate({ params: productIdParamsSchema, query: getProductQuerySchema }),
+  getProduct
+);
 
 router.post(
   "/products", 

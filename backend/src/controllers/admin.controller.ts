@@ -506,7 +506,18 @@ export const updateVendorCommission = asyncHandler(async (req: Request, res: Res
 export const updateVendorMembership = asyncHandler(async (req: Request, res: Response) => {
   const data = await adminVendorService.updateMembership(
     req.params.vendor_id as string,
-    req.body as { membership_plan_id?: string | null; commission_rate?: number | null; membership_tier?: string | null; membership_expires_at?: string | null },
+    req.body as { membership_plan_id?: string | null; commission_rate?: number | null; membership_tier?: string | null; membership_expires_at?: string | null; category_id?: string | null; category?: string | null },
+    req.user!.id,
+    req
+  );
+  return sendSuccess(res, data);
+});
+
+export const updateVendorPersonalStore = asyncHandler(async (req: Request, res: Response) => {
+  const { personal_store_enabled } = req.body as { personal_store_enabled: boolean };
+  const data = await adminVendorService.updatePersonalStore(
+    req.params.vendor_id as string,
+    personal_store_enabled,
     req.user!.id,
     req
   );

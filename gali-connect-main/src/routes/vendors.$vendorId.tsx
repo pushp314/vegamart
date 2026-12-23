@@ -1,4 +1,4 @@
-import { createFileRoute, Link, notFound, useSearch } from "@tanstack/react-router";
+import { createFileRoute, Link, notFound, useNavigate, useSearch } from "@tanstack/react-router";
 import {
   Star,
   Clock,
@@ -19,6 +19,9 @@ import {
   ChevronDown,
   Search,
   X,
+  MessageSquare,
+  Shapes,
+  Download,
 } from "lucide-react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo, useEffect, useCallback } from "react";
@@ -35,7 +38,15 @@ import { calculateDistance, formatDistance } from "@/lib/utils/distance";
 import { toast } from "sonner";
 import { lazy, Suspense } from "react";
 import { ClientOnly } from "@/components/system/client-only";
-import useEmblaCarousel from "embla-carousel-react";
+import { VendorBannerCarousel } from "@/components/marketplace/vendor-banner-carousel";
+import { InstallShopModal } from "@/components/marketplace/InstallShopModal";
+import { usePwaInstall } from "@/hooks/use-pwa-install";
+import { normalizeVendorBanners } from "@/lib/product-display";
+import {
+  buildShareVendorUrl,
+  buildStorefrontPath,
+  useOptionalStorefront,
+} from "@/context/storefront-context";
 
 const VendorMap =
   typeof window !== "undefined" ? lazy(() => import("@/components/vendor/vendor-map")) : () => null;
@@ -73,7 +84,37 @@ export const Route = createFileRoute("/vendors/$vendorId")({
 function VendorDetail() {
   const { vendor: initialVendor } = Route.useLoaderData();
   const { vendorId } = Route.useParams();
+  let pinnedProductId: string | undefined;
+  try {
+    pinnedProductId = useSearch({ from: "/vendors/$vendorId" }).product;
+  } catch {
+    pinnedProductId = undefined;
+  }
+  return (
+    <VendorStorefrontContent
+      initialVendor={initialVendor}
+      vendorId={vendorId}
+      pinnedProductId={pinnedProductId}
+    />
+  );
+}
+
+export function VendorStorefrontContent({
+  initialVendor,
+  vendorId,
+  pinnedProductId,
+  autoOpenInstall = false,
+}: {
+  initialVendor: Vendor;
+  vendorId: string;
+  pinnedProductId?: string;
+  autoOpenInstall?: boolean;
+}) {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const storefront = useOptionalStorefront();
+  const { canInstall, browserKind, isInstallSupported, isStandalone, install } = usePwaInstall();
+  const [installModalOpen, setInstallModalOpen] = useState(false);
 
   const { data: liveVendorRes } = useQuery({
     queryKey: ["vendor", vendorId],
@@ -117,7 +158,6 @@ function VendorDetail() {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [isSubscribing, setIsSubscribing] = useState(false);
-  const { product: pinnedProductId } = useSearch({ from: "/vendors/$vendorId" });
 
   const toggleSubscriptionMutation = useMutation({
     mutationFn: async () => {
@@ -152,7 +192,14 @@ function VendorDetail() {
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [selectedCustomCategoryId, setSelectedCustomCategoryId] = useState<string>("all");
   const PAGE_SIZE = 100;
+
+  useEffect(() => {
+    setSelectedCustomCategoryId("all");
+    setPage(1);
+    setAllProducts([]);
+  }, [vendor.id]);
 
   // Debounce search input (300ms)
   useEffect(() => {
@@ -163,12 +210,45 @@ function VendorDetail() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  type VendorPublicCustomCategory = {
+    id: string;
+    vendor_id: string;
+    name: string;
+    image_url: string | null;
+    product_count?: number;
+  };
+
+  const { data: customCategoriesRes } = useQuery({
+    queryKey: ["vendorPublicCustomCategories", vendor.id],
+    queryFn: () =>
+      api.get<VendorPublicCustomCategory[]>(`/vendors/${vendor.id}/custom-categories`),
+  });
+
+  const customCategories: VendorPublicCustomCategory[] = useMemo(() => {
+    return Array.isArray(customCategoriesRes?.data) ? customCategoriesRes.data : [];
+  }, [customCategoriesRes?.data]);
+
+  const handleSelectCustomCategory = (categoryId: string) => {
+    if (categoryId === selectedCustomCategoryId) return;
+    setSelectedCustomCategoryId(categoryId);
+    setPage(1);
+    setAllProducts([]);
+  };
+
   const {
     data: productsRes,
     isLoading,
     isFetching: isFetchingMore,
   } = useQuery({
-    queryKey: ["products", { vendor_id: vendor.id, q: debouncedSearch }, page],
+    queryKey: [
+      "products",
+      {
+        vendor_id: vendor.id,
+        q: debouncedSearch,
+        vendor_custom_category_id: selectedCustomCategoryId,
+      },
+      page,
+    ],
     queryFn: () => {
       const params = new URLSearchParams();
       params.set("vendor_id", vendor.id);
@@ -176,6 +256,9 @@ function VendorDetail() {
       params.set("page", String(page));
       if (debouncedSearch) {
         params.set("q", debouncedSearch);
+      }
+      if (selectedCustomCategoryId && selectedCustomCategoryId !== "all") {
+        params.set("vendor_custom_category_id", selectedCustomCategoryId);
       }
       return api.get<Product[]>(`/products?${params.toString()}`);
     },
@@ -235,8 +318,12 @@ function VendorDetail() {
     "https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&h=600&fit=crop";
   const logoUrl = profile.logo_url || null;
 
-  const lat = typeof profile.latitude === "number" ? profile.latitude : null;
-  const lng = typeof profile.longitude === "number" ? profile.longitude : null;
+  const rawLat = profile.latitude ?? (vendor as any).latitude;
+  const rawLng = profile.longitude ?? (vendor as any).longitude;
+  const parsedLat = rawLat !== null && rawLat !== undefined && rawLat !== "" ? Number(rawLat) : NaN;
+  const parsedLng = rawLng !== null && rawLng !== undefined && rawLng !== "" ? Number(rawLng) : NaN;
+  const lat = Number.isFinite(parsedLat) ? parsedLat : null;
+  const lng = Number.isFinite(parsedLng) ? parsedLng : null;
 
   const { activeAddress } = useLocation();
   const distanceKm =
@@ -257,6 +344,41 @@ function VendorDetail() {
   const phone = profile.phone || (vendor as any).phone || null;
   const isRoaming =
     profile.vendor_type === "roaming" || profile.roaming === true || profile.roaming === "true";
+  const isApprovedVendor = String(vendor.status || "approved").toLowerCase() === "approved";
+  const isPersonalStoreEnabled = Boolean(
+    vendor.personal_store_enabled ?? profile.personal_store_enabled,
+  );
+  const isPersonalStoreEligible =
+    isApprovedVendor &&
+    Boolean(vendor.personal_store_eligible ?? isPersonalStoreEnabled);
+  const showInstallShopButton = Boolean(
+    isPersonalStoreEligible && !isStandalone && isInstallSupported && vendor.slug,
+  );
+
+  useEffect(() => {
+    if (!autoOpenInstall || !showInstallShopButton || !storefront) return;
+    setInstallModalOpen(true);
+  }, [autoOpenInstall, showInstallShopButton, storefront]);
+
+  const handleInstallShopClick = async () => {
+    if (!showInstallShopButton) return;
+    if (!storefront && vendor.slug) {
+      navigate({
+        to: buildStorefrontPath(vendor.slug) as never,
+        search: { install: "1" } as never,
+      });
+      return;
+    }
+    if (canInstall) {
+      const outcome = await install();
+      if (outcome === "accepted") {
+        toast.success(`Installing ${vendor.business_name}...`);
+        setInstallModalOpen(false);
+        return;
+      }
+    }
+    setInstallModalOpen(true);
+  };
   const availability = (vendor as any)?.store_availability || (profile as any)?.store_availability;
   const isOpen = availability ? availability.isOpen : (profile.is_open ?? (vendor as any)?.is_open ?? true);
   const closedMessage = availability?.displayMessage || (
@@ -275,65 +397,89 @@ function VendorDetail() {
     enabled: isRoaming,
   });
 
+  const {
+    data: reviewsRes,
+    isLoading: loadingReviews,
+    isError: reviewsQueryError,
+    refetch: refetchReviews,
+  } = useQuery({
+    queryKey: ["vendorReviews", vendor.id],
+    queryFn: async () => {
+      const res = await api.get<{
+        reviews: Array<{
+          id: string;
+          rating: number;
+          title?: string | null;
+          comment?: string | null;
+          is_verified?: boolean;
+          created_at: string;
+          user?: { id: string; name: string; avatar_url?: string | null } | null;
+        }>;
+        summary?: {
+          average_rating: number;
+          total_reviews: number;
+          distribution?: Array<{ stars: number; count: number }>;
+        };
+      }>(`/vendors/${vendor.id}/reviews?page=1&per_page=20`);
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to load reviews.");
+      }
+      return res;
+    },
+  });
+
+  const shopReviews = reviewsRes?.data?.reviews ?? [];
+  const reviewSummary = reviewsRes?.data?.summary;
+  const displayRating =
+    reviewSummary && reviewSummary.total_reviews > 0
+      ? reviewSummary.average_rating
+      : typeof profile.rating === "number"
+        ? profile.rating
+        : Number(profile.rating || 0);
+  const displayReviewCount =
+    reviewSummary?.total_reviews ?? (typeof profile.review_count === "number" ? profile.review_count : 0);
+
   const dailyLocation: DailyLocationData | null = dailyLocRes?.data?.location ?? null;
 
   const handleShare = () => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(window.location.href);
+    const shareUrl =
+      typeof window !== "undefined"
+        ? buildShareVendorUrl(window.location.origin, vendor)
+        : "";
+    if (navigator.clipboard && shareUrl) {
+      navigator.clipboard.writeText(shareUrl);
       toast.success("Store link copied to clipboard!");
-    } else {
-      toast.info("Share URL: " + window.location.href);
+    } else if (shareUrl) {
+      toast.info("Share URL: " + shareUrl);
     }
   };
 
-  const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true });
-  const [selectedIndex, setSelectedIndex] = useState(0);
-
-  const banners = profile.banner_urls?.length ? profile.banner_urls : [coverUrl];
-
-  // Embla Select Event
-  useEffect(() => {
-    if (!emblaApi) return;
-    const onSelect = () => setSelectedIndex(emblaApi.selectedScrollSnap());
-    emblaApi.on("select", onSelect);
-    emblaApi.on("reInit", onSelect);
-    return () => {
-      emblaApi.off("select", onSelect);
-      emblaApi.off("reInit", onSelect);
-    };
-  }, [emblaApi]);
+  const banners = useMemo(
+    () => normalizeVendorBanners(profile),
+    [profile?.banner_urls, profile?.banner_url],
+  );
 
   return (
     <div className="min-h-screen bg-background text-foreground pb-28 md:pb-16">
-      {/* Hero Cover Banner Carousel */}
-      <div className="relative h-60 sm:h-72 lg:h-80 overflow-hidden group" ref={emblaRef}>
-        <div className="flex h-full w-full touch-pan-y">
-          {banners.map((url: string, index: number) => (
-            <div key={index} className="flex-[0_0_100%] min-w-0 h-full relative">
-              <img
-                src={url}
-                alt={`${vendor.business_name} banner ${index + 1}`}
-                className="h-full w-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src =
-                    "https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200";
-                }}
-              />
-            </div>
-          ))}
-        </div>
-        {/* Dark Overlay for High Contrast Text */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent pointer-events-none" />
-
+      {/* Hero Cover Banner Carousel (3s auto-slide + swipe + manual nav) */}
+      <VendorBannerCarousel
+        banners={banners}
+        businessName={vendor.business_name}
+        autoSlideMs={3000}
+      >
         {/* Top Controls */}
         <div className="absolute top-4 left-4 right-4 z-10 flex items-center justify-between">
-          <Link
-            to="/vendors"
-            aria-label="Back"
-            className="grid h-10 w-10 place-items-center rounded-full bg-background/80 backdrop-blur-md shadow-md text-foreground hover:bg-background transition-all"
-          >
-            <ArrowLeft className="h-5 w-5" />
-          </Link>
+          {!storefront ? (
+            <Link
+              to="/vendors"
+              aria-label="Back"
+              className="grid h-10 w-10 place-items-center rounded-full bg-background/80 backdrop-blur-md shadow-md text-foreground hover:bg-background transition-all"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </Link>
+          ) : (
+            <span />
+          )}
           <div className="flex gap-2">
             <button
               onClick={handleShare}
@@ -364,48 +510,14 @@ function VendorDetail() {
                 : `🔴 STORE CLOSED${availability?.nextOpenTime ? ` • Opens at ${availability.nextOpenTime}` : ""}`}
           </span>
         </div>
-
-        {/* Dot Indicators */}
-        {banners.length > 1 && (
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 bg-black/40 backdrop-blur-md px-3 py-1.5 rounded-full">
-            {banners.map((_: any, i: number) => (
-              <button
-                key={i}
-                onClick={() => emblaApi?.scrollTo(i)}
-                className={`h-2 rounded-full transition-all ${
-                  i === selectedIndex ? "bg-white w-5" : "bg-white/50 w-2 hover:bg-white/80"
-                }`}
-                aria-label={`Go to slide ${i + 1}`}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* Prev / Next Slide Navigation Controls (Desktop hover) */}
-        {banners.length > 1 && (
-          <>
-            <button
-              type="button"
-              onClick={() => emblaApi?.scrollPrev()}
-              aria-label="Previous banner"
-              className="absolute left-3 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-black/40 hover:bg-black/70 backdrop-blur-md text-white grid place-items-center opacity-0 group-hover:opacity-100 transition-all shadow-md"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => emblaApi?.scrollNext()}
-              aria-label="Next banner"
-              className="absolute right-3 top-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-black/40 hover:bg-black/70 backdrop-blur-md text-white grid place-items-center opacity-0 group-hover:opacity-100 transition-all shadow-md"
-            >
-              <ArrowRight className="h-5 w-5" />
-            </button>
-          </>
-        )}
-      </div>
+      </VendorBannerCarousel>
 
       {/* Main Vendor Header Card */}
-      <main className="mx-auto max-w-6xl px-4 md:px-6 lg:px-8 relative -mt-16 z-20 space-y-6">
+      <main
+        data-personal-store-enabled={isPersonalStoreEnabled ? "true" : "false"}
+        data-personal-store-eligible={isPersonalStoreEligible ? "true" : "false"}
+        className="mx-auto max-w-6xl px-4 md:px-6 lg:px-8 relative -mt-16 z-20 space-y-6"
+      >
         <section className="rounded-3xl bg-card border p-6 md:p-8 shadow-xl space-y-5">
           <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
             <div className="flex items-start gap-4">
@@ -441,11 +553,9 @@ function VendorDetail() {
                     className="inline-flex items-center gap-1 font-bold text-amber-500 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-0.5 rounded-full border border-amber-200 dark:border-amber-800 hover:bg-amber-100 transition-colors cursor-pointer"
                   >
                     <Star className="h-3.5 w-3.5 fill-amber-400" />
-                    {typeof profile.rating === "number"
-                      ? profile.rating.toFixed(1)
-                      : profile.rating || "0.0"}
+                    {Number(displayRating || 0).toFixed(1)}
                     <span className="text-muted-foreground font-normal ml-0.5">
-                      ({profile.review_count ?? 0})
+                      ({displayReviewCount})
                     </span>
                   </button>
 
@@ -480,7 +590,7 @@ function VendorDetail() {
             </div>
 
             {/* Direct Action CTAs */}
-            <div className="flex items-center gap-2.5 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-border">
+            <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-border">
               {phone ? (
                 <a
                   href={`tel:${phone}`}
@@ -520,6 +630,15 @@ function VendorDetail() {
               >
                 <Share2 className="h-4 w-4" /> Share Store
               </button>
+              {showInstallShopButton && (
+                <button
+                  type="button"
+                  onClick={handleInstallShopClick}
+                  className="flex-1 md:flex-initial inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-600 text-white font-bold text-xs h-11 px-5 shadow-md hover:bg-emerald-500 transition-colors"
+                >
+                  <Download className="h-4 w-4" /> Install Shop
+                </button>
+              )}
             </div>
           </div>
 
@@ -542,8 +661,8 @@ function VendorDetail() {
             </div>
           )}
 
-          {/* Multi-Store Live Network Status Badge */}
-          <MultiStoreLiveBadge />
+          {/* Multi-Store Live Network Status Badge (hidden in personal storefront mode) */}
+          {!storefront && <MultiStoreLiveBadge />}
 
           {/* Address & Operational Info */}
           {profile.address && (
@@ -652,6 +771,94 @@ function VendorDetail() {
             )}
           </div>
 
+          {/* Vendor Custom Shop by Category Section */}
+          {customCategories.length > 0 && (
+            <section aria-label="Shop by category" className="space-y-3 pt-1">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm sm:text-base font-black text-foreground">
+                  Shop by Category
+                </h3>
+                {selectedCustomCategoryId !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCustomCategory("all")}
+                    className="text-xs font-bold text-emerald-600 hover:underline"
+                  >
+                    Show All
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-start gap-3.5 sm:gap-5 overflow-x-auto no-scrollbar pb-1 pt-1 px-0.5 snap-x">
+                <button
+                  type="button"
+                  onClick={() => handleSelectCustomCategory("all")}
+                  aria-pressed={selectedCustomCategoryId === "all"}
+                  className="group shrink-0 snap-start flex flex-col items-center gap-1.5 w-[72px] sm:w-[80px] focus:outline-none"
+                >
+                  <div
+                    className={`h-16 w-16 sm:h-[72px] sm:w-[72px] rounded-full flex items-center justify-center border-2 transition-all ${
+                      selectedCustomCategoryId === "all"
+                        ? "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-2 ring-emerald-500/30 ring-offset-2 ring-offset-background shadow-sm"
+                        : "border-border bg-card text-muted-foreground group-hover:border-emerald-400 group-hover:text-foreground"
+                    }`}
+                  >
+                    <Shapes className="h-6 w-6 sm:h-7 sm:w-7" />
+                  </div>
+                  <span
+                    className={`text-[11px] sm:text-xs text-center leading-tight line-clamp-2 ${
+                      selectedCustomCategoryId === "all"
+                        ? "font-extrabold text-emerald-700 dark:text-emerald-300"
+                        : "font-semibold text-foreground/80 group-hover:text-foreground"
+                    }`}
+                  >
+                    All
+                  </span>
+                </button>
+
+                {customCategories.map((cat) => {
+                  const isSelected = selectedCustomCategoryId === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => handleSelectCustomCategory(cat.id)}
+                      aria-pressed={isSelected}
+                      className="group shrink-0 snap-start flex flex-col items-center gap-1.5 w-[72px] sm:w-[80px] focus:outline-none"
+                    >
+                      <div
+                        className={`h-16 w-16 sm:h-[72px] sm:w-[72px] rounded-full overflow-hidden flex items-center justify-center border-2 bg-muted/40 transition-all ${
+                          isSelected
+                            ? "border-emerald-500 ring-2 ring-emerald-500/30 ring-offset-2 ring-offset-background shadow-sm"
+                            : "border-border group-hover:border-emerald-400"
+                        }`}
+                      >
+                        {cat.image_url ? (
+                          <img
+                            src={cat.image_url}
+                            alt={cat.name}
+                            className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <Shapes className="h-6 w-6 text-muted-foreground" />
+                        )}
+                      </div>
+                      <span
+                        className={`text-[11px] sm:text-xs text-center leading-tight line-clamp-2 ${
+                          isSelected
+                            ? "font-extrabold text-emerald-700 dark:text-emerald-300"
+                            : "font-semibold text-foreground/80 group-hover:text-foreground"
+                        }`}
+                      >
+                        {cat.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {pinnedProductId && showcase[0]?.id === pinnedProductId && (
             <div className="flex items-center gap-2 rounded-2xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 text-xs font-semibold text-amber-800 dark:text-amber-300">
               <Sparkles className="h-4 w-4 shrink-0 text-amber-500" />
@@ -664,20 +871,37 @@ function VendorDetail() {
             <div className="rounded-3xl border bg-card p-12 text-center text-sm font-semibold text-muted-foreground">
               Loading store items...
             </div>
-          ) : debouncedSearch && showcase.length === 0 ? (
+          ) : (debouncedSearch || selectedCustomCategoryId !== "all") && showcase.length === 0 ? (
             <div className="rounded-3xl border bg-card p-10 text-center space-y-3">
               <Search className="h-10 w-10 text-muted-foreground mx-auto opacity-40" />
-              <h3 className="font-bold text-base text-foreground">No products found matching your search</h3>
+              <h3 className="font-bold text-base text-foreground">
+                No products found matching your filter
+              </h3>
               <p className="text-xs text-muted-foreground max-w-sm mx-auto">
-                No products found matching &ldquo;{searchQuery}&rdquo; in this store. Try checking for typos or searching by a different term.
+                {debouncedSearch
+                  ? `No products found matching “${searchQuery}” in this selection. Try checking for typos or resetting filters.`
+                  : "No active products are currently listed under this category."}
               </p>
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-muted text-foreground text-xs font-bold hover:bg-muted/80 transition-colors"
-              >
-                <X className="h-3.5 w-3.5" /> Clear Search
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {debouncedSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery("")}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-muted text-foreground text-xs font-bold hover:bg-muted/80 transition-colors"
+                  >
+                    <X className="h-3.5 w-3.5" /> Clear Search
+                  </button>
+                )}
+                {selectedCustomCategoryId !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCustomCategory("all")}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-500/25 transition-colors"
+                  >
+                    Show All Categories
+                  </button>
+                )}
+              </div>
             </div>
           ) : showcase.length === 0 ? (
             <div className="rounded-3xl border bg-card p-12 text-center space-y-3">
@@ -699,6 +923,12 @@ function VendorDetail() {
                     )}
                     <ProductCard
                       key={p.id}
+                      linkTo={storefront ? "/store/$vendorSlug/products/$productId" : undefined}
+                      linkParams={
+                        storefront
+                          ? { vendorSlug: storefront.vendorSlug, productId: p.id }
+                          : undefined
+                      }
                       product={{
                         ...p,
                         vendor: {
@@ -736,6 +966,109 @@ function VendorDetail() {
             </>
           )}
         </div>
+
+        {/* Customer Reviews Section */}
+        <section
+          aria-labelledby="vendor-reviews-heading"
+          className="rounded-3xl bg-card border p-5 md:p-6 shadow-sm space-y-4"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2
+                id="vendor-reviews-heading"
+                className="font-display text-xl font-black text-foreground flex items-center gap-2"
+              >
+                <MessageSquare className="h-5 w-5 text-amber-500" />
+                Customer Reviews
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {displayReviewCount > 0
+                  ? `${Number(displayRating || 0).toFixed(1)} average rating from ${displayReviewCount} ${displayReviewCount === 1 ? "review" : "reviews"}`
+                  : "Verified customer feedback for this store"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReviewOpen(true)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-primary text-primary-foreground font-bold text-xs px-4 py-2.5 shadow-sm hover:bg-primary/90 transition-colors shrink-0"
+            >
+              <Star className="h-3.5 w-3.5 fill-current" /> Write a Review
+            </button>
+          </div>
+
+          {loadingReviews ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs font-semibold text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" /> Loading reviews...
+            </div>
+          ) : reviewsQueryError ? (
+            <div className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-6 text-center space-y-2">
+              <p className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                Could not load shop reviews right now.
+              </p>
+              <button
+                type="button"
+                onClick={() => refetchReviews()}
+                className="rounded-xl bg-primary text-primary-foreground px-3.5 py-1.5 text-xs font-bold"
+              >
+                Retry
+              </button>
+            </div>
+          ) : shopReviews.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border p-8 text-center space-y-2">
+              <Star className="h-8 w-8 text-amber-400/70 mx-auto" />
+              <p className="text-sm font-bold text-foreground">No reviews yet</p>
+              <p className="text-xs text-muted-foreground">
+                Be the first customer to share your experience with {vendor.business_name}.
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-border rounded-2xl border bg-background/40 overflow-hidden">
+              {shopReviews.map((rev) => (
+                <article key={rev.id} className="p-4 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-foreground">
+                        {rev.user?.name || "Customer"}
+                      </span>
+                      {rev.is_verified && (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-2 py-0.5 text-[10px] font-bold">
+                          <ShieldCheck className="h-3 w-3" /> Verified
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-muted-foreground">
+                      {new Date(rev.created_at).toLocaleDateString("en-IN", {
+                        day: "numeric",
+                        month: "short",
+                        year: "numeric",
+                      })}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-0.5" aria-label={`Rated ${rev.rating} out of 5`}>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <Star
+                        key={star}
+                        className={`h-3.5 w-3.5 ${
+                          star <= rev.rating
+                            ? "fill-amber-400 text-amber-400"
+                            : "text-muted-foreground/30"
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  {rev.title && (
+                    <h3 className="text-xs font-bold text-foreground pt-0.5">{rev.title}</h3>
+                  )}
+                  {rev.comment && (
+                    <p className="text-xs sm:text-sm text-muted-foreground whitespace-pre-wrap break-words leading-relaxed">
+                      {rev.comment}
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
       </main>
 
       <ReviewModal
@@ -744,7 +1077,28 @@ function VendorDetail() {
         targetId={vendor.id}
         targetName={vendor.business_name}
         targetType="vendor"
-        onSuccess={() => setReviewOpen(false)}
+        onSuccess={() => {
+          setReviewOpen(false);
+          queryClient.invalidateQueries({ queryKey: ["vendorReviews", vendor.id] });
+          queryClient.invalidateQueries({ queryKey: ["vendor", vendor.id] });
+          queryClient.invalidateQueries({ queryKey: ["vendors"] });
+        }}
+      />
+
+      <InstallShopModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        vendorName={vendor.business_name}
+        logoUrl={logoUrl}
+        canNativeInstall={canInstall}
+        browserKind={browserKind}
+        onNativeInstall={async () => {
+          const outcome = await install();
+          if (outcome === "accepted") {
+            toast.success(`Installing ${vendor.business_name}...`);
+            setInstallModalOpen(false);
+          }
+        }}
       />
     </div>
   );

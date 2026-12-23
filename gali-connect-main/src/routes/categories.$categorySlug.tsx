@@ -8,12 +8,18 @@ import { api, getNearbyDailyLocations, type DailyLocationData } from "@/lib/api"
 import type { Vendor, Category, VendorProfile, Product } from "@/types";
 import { useLocation } from "@/hooks/use-location";
 import { useCart } from "@/context/cart-context";
+import { checkProductDeliverability, checkVendorDeliverability } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
 
 export const Route = createFileRoute("/categories/$categorySlug")({
   head: ({ params }) => ({
     meta: [
-      { title: `${params.categorySlug.replace(/-/g, " ")} — Vegamart` },
+      {
+        title:
+          params.categorySlug === "all"
+            ? "All Categories — Vegamart"
+            : `${params.categorySlug.replace(/-/g, " ")} — Vegamart`,
+      },
       { name: "description", content: "Browse local vendors selling this category near you." },
     ],
   }),
@@ -44,14 +50,21 @@ function CategoryPage() {
     queryKey: ["categories"],
     queryFn: () => api.get<Category[]>("/categories"),
   });
-  const categories = useMemo(() => catsRes?.data || [], [catsRes?.data]);
-
-  const activeCategory = useMemo(
-    () => categories.find((c) => c.slug === categorySlug || c.id === categorySlug) || null,
-    [categories, categorySlug],
+  const categories = useMemo(
+    () => (catsRes?.data || []).filter((c) => c.is_active !== false),
+    [catsRes?.data],
   );
+  const isAllCategory = categorySlug.toLowerCase() === "all";
+
+  const activeCategory = useMemo(() => {
+    if (isAllCategory) return null;
+    return categories.find((c) => c.slug === categorySlug || c.id === categorySlug) || null;
+  }, [categories, categorySlug, isAllCategory]);
 
   const sidebarItems = useMemo(() => {
+    if (isAllCategory) {
+      return categories.filter((c) => !c.parent_id);
+    }
     if (!activeCategory) return [];
     const children = categories.filter((c) => c.parent_id === activeCategory.id);
     if (children.length > 0) return children;
@@ -60,20 +73,23 @@ function CategoryPage() {
     }
     // Fallback to all top-level categories if no children exist
     return categories.filter((c) => !c.parent_id);
-  }, [categories, activeCategory]);
+  }, [categories, activeCategory, isAllCategory]);
 
   const isShowingSubcategories = useMemo(() => {
-    if (!activeCategory || sidebarItems.length === 0) return false;
+    if (isAllCategory || !activeCategory || sidebarItems.length === 0) return false;
     // If the first item in sidebar has a parent_id, then we are showing subcategories
     return !!sidebarItems[0].parent_id;
-  }, [sidebarItems, activeCategory]);
+  }, [sidebarItems, activeCategory, isAllCategory]);
 
   const handleSidebarClick = (category: Category | null) => {
     if (category === null) {
       setActiveSubcategory(null);
+      if (!isShowingSubcategories && !isAllCategory) {
+        navigate({ to: "/categories/$categorySlug", params: { categorySlug: "all" } });
+      }
       return;
     }
-    
+
     if (isShowingSubcategories) {
       setActiveSubcategory(category.id);
     } else {
@@ -83,35 +99,58 @@ function CategoryPage() {
     }
   };
 
-  const { data: vendorsRes, isLoading: loadingVendors } = useQuery({
-    queryKey: ["vendors", activeCategory?.id, activeSubcategory, selectedCity],
+  const {
+    data: vendorsRes,
+    isLoading: loadingVendors,
+    isError: vendorsError,
+    refetch: refetchVendors,
+  } = useQuery({
+    queryKey: [
+      "categoryVendors",
+      isAllCategory ? "all" : activeCategory?.id,
+      activeSubcategory,
+      selectedCity,
+    ],
     queryFn: () => {
       const params = new URLSearchParams({ per_page: "100" });
       if (selectedCity) params.set("city", selectedCity);
-      if (activeSubcategory) {
-        params.set("subcategory_id", activeSubcategory);
-      } else if (activeCategory) {
-        params.set("category_id", activeCategory.id);
+      if (!isAllCategory) {
+        if (activeSubcategory) {
+          params.set("subcategory_id", activeSubcategory);
+        } else if (activeCategory) {
+          params.set("category_id", activeCategory.id);
+        }
       }
       return api.get<Vendor[]>(`/vendors?${params.toString()}`);
     },
-    enabled: !!activeCategory && viewMode === "vendors",
+    enabled: (isAllCategory || !!activeCategory) && viewMode === "vendors",
     staleTime: 5 * 60 * 1000,
   });
 
-  const { data: productsRes, isLoading: loadingProducts } = useQuery({
-    queryKey: ["products", activeCategory?.id, activeSubcategory, selectedCity],
+  const {
+    data: productsRes,
+    isLoading: loadingProducts,
+    isError: productsError,
+    refetch: refetchProducts,
+  } = useQuery({
+    queryKey: [
+      "categoryProducts",
+      isAllCategory ? "all" : activeCategory?.id,
+      activeSubcategory,
+      selectedCity,
+    ],
     queryFn: () => {
       const params = new URLSearchParams({ per_page: "100" });
       if (selectedCity) params.set("city", selectedCity);
-      if (activeSubcategory) {
-        params.set("subcategory_id", activeSubcategory);
-      } else if (activeCategory) {
-        params.set("category_id", activeCategory.id);
+      if (!isAllCategory) {
+        const targetCatId = activeSubcategory || activeCategory?.id;
+        if (targetCatId) {
+          params.set("vendor_category_id", targetCatId);
+        }
       }
       return api.get<Product[]>(`/products?${params.toString()}`);
     },
-    enabled: !!activeCategory && viewMode === "products",
+    enabled: (isAllCategory || !!activeCategory) && viewMode === "products",
     staleTime: 5 * 60 * 1000,
   });
 
@@ -124,8 +163,28 @@ function CategoryPage() {
   const dailyLocations: DailyLocationWithDistance[] =
     (dailyLocationsRes?.data as DailyLocationWithDistance[]) || [];
 
-  const vendors = vendorsRes?.data || [];
-  const products = productsRes?.data || [];
+  const vendors = useMemo(() => {
+    const raw = Array.isArray(vendorsRes?.data) ? vendorsRes.data : [];
+    const seen = new Set<string>();
+    return raw.filter((v) => {
+      if (!v?.id || seen.has(v.id)) return false;
+      seen.add(v.id);
+      if (v.status === "rejected" || v.status === "suspended") return false;
+      const d = checkVendorDeliverability(v, activeAddress);
+      return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
+    });
+  }, [vendorsRes?.data, activeAddress]);
+
+  const products = useMemo(() => {
+    const raw = Array.isArray(productsRes?.data) ? productsRes.data : [];
+    const seen = new Set<string>();
+    return raw.filter((p) => {
+      if (!p?.id || seen.has(p.id)) return false;
+      seen.add(p.id);
+      const d = checkProductDeliverability(p, activeAddress);
+      return d.reason !== "DIFFERENT_CITY" && d.reason !== "OUT_OF_RADIUS";
+    });
+  }, [productsRes?.data, activeAddress]);
 
   if (loadingCats) {
     return (
@@ -140,7 +199,7 @@ function CategoryPage() {
     );
   }
 
-  if (!activeCategory) {
+  if (!isAllCategory && !activeCategory) {
     return (
       <div className="min-h-screen bg-background">
         <AppHeader title="Category not found" />
@@ -153,27 +212,39 @@ function CategoryPage() {
     );
   }
 
+  const isAllHighlighted = isAllCategory || (isShowingSubcategories && activeSubcategory === null);
+
   return (
     <div className="h-[100dvh] flex flex-col bg-background overflow-hidden">
       <AppHeader
-        title={activeCategory.name}
+        title={isAllCategory ? "All Categories" : activeCategory!.name}
         subtitle={
-          viewMode === "vendors" 
+          viewMode === "vendors"
             ? `${vendors.length} shops near ${displayLocation}`
             : `${products.length} products near ${displayLocation}`
         }
         back={false}
       />
 
-      
+
       <div className="flex-1 flex overflow-hidden">
         {/* Left Sidebar */}
         <aside className="w-[85px] lg:w-[100px] shrink-0 bg-white border-r overflow-y-auto no-scrollbar shadow-sm z-10">
           <div className="flex flex-col py-2">
+            {isShowingSubcategories && (
+              <Link
+                to="/categories/$categorySlug"
+                params={{ categorySlug: "all" }}
+                onClick={() => setActiveSubcategory(null)}
+                className="mx-2 mb-1 rounded-xl border border-border bg-muted/40 px-2 py-1.5 text-center text-[10px] font-bold text-primary hover:bg-muted transition-colors"
+              >
+                ← All Categories
+              </Link>
+            )}
             <button
               onClick={() => handleSidebarClick(null)}
               className={`relative flex flex-col items-center gap-1.5 p-3 text-center transition-colors ${
-                activeSubcategory === null
+                isAllHighlighted
                   ? "text-foreground font-bold"
                   : "text-muted-foreground font-medium hover:bg-muted/30"
               }`}
@@ -182,13 +253,15 @@ function CategoryPage() {
                  <img src="https://images.unsplash.com/photo-1542838132-92c53300491e?w=100&h=100&fit=crop" alt="All" className="h-full w-full object-cover rounded-xl" />
               </div>
               <span className="text-[11px] leading-tight break-words hyphens-auto w-full">All</span>
-              {activeSubcategory === null && (
+              {isAllHighlighted && (
                 <div className="absolute right-0 top-1/4 bottom-1/4 w-1.5 bg-emerald-700 rounded-l-full" />
               )}
             </button>
 
             {sidebarItems.map((c) => {
-              const isActive = isShowingSubcategories ? activeSubcategory === c.id : c.id === activeCategory.id;
+              const isActive =
+                !isAllCategory &&
+                (isShowingSubcategories ? activeSubcategory === c.id : c.id === activeCategory?.id);
               
               return (
                 <button
@@ -251,6 +324,17 @@ function CategoryPage() {
             {viewMode === "vendors" ? (
               loadingVendors ? (
                 <div className="mt-10 text-center text-sm text-muted-foreground">Loading vendors...</div>
+              ) : vendorsError ? (
+                <div className="mt-10 text-center space-y-3">
+                  <p className="text-sm text-destructive font-medium">Failed to load vendors.</p>
+                  <button
+                    type="button"
+                    onClick={() => refetchVendors()}
+                    className="rounded-full bg-primary px-4 py-2 text-xs font-bold text-primary-foreground"
+                  >
+                    Try again
+                  </button>
+                </div>
               ) : vendors.length === 0 ? (
                 <div className="mt-10 text-center">
                   <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-muted text-muted-foreground">
@@ -278,7 +362,9 @@ function CategoryPage() {
                           </div>
                           <div className="min-w-0 flex-1">
                             <h3 className="font-semibold text-sm truncate">{v.business_name}</h3>
-                            <p className="text-[11px] text-muted-foreground truncate">{activeCategory.name}</p>
+                            <p className="text-[11px] text-muted-foreground truncate">
+                              {v.vendor_category?.name || profile?.category || v.category || "Local vendor"}
+                            </p>
                             <div className="mt-2 flex items-center gap-3 text-[10px]">
                               <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100/80 px-1.5 py-0.5 font-black text-amber-700">
                                 <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
@@ -295,6 +381,17 @@ function CategoryPage() {
             ) : (
               loadingProducts ? (
                 <div className="mt-10 text-center text-sm text-muted-foreground">Loading products...</div>
+              ) : productsError ? (
+                <div className="mt-10 text-center space-y-3">
+                  <p className="text-sm text-destructive font-medium">Failed to load products.</p>
+                  <button
+                    type="button"
+                    onClick={() => refetchProducts()}
+                    className="rounded-full bg-primary px-4 py-2 text-xs font-bold text-primary-foreground"
+                  >
+                    Try again
+                  </button>
+                </div>
               ) : products.length === 0 ? (
                 <div className="mt-10 text-center">
                   <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-muted text-muted-foreground">
@@ -327,13 +424,13 @@ function CategoryPage() {
                               {discountPercent}% OFF
                             </div>
                           )}
-                          <div className="relative h-[110px] sm:h-[130px] w-full bg-muted/40 p-4 flex items-center justify-center">
+                          <div className="relative aspect-square w-full overflow-hidden bg-muted">
                             <img
                               src={imageUrl}
                               alt={p.name}
                               loading="lazy"
-                              className={`max-h-full max-w-full object-contain mix-blend-multiply drop-shadow-sm ${
-                                outOfStock ? "grayscale contrast-75 brightness-90" : ""
+                              className={`h-full w-full object-cover transition-transform duration-300 ${
+                                outOfStock ? "grayscale contrast-75 brightness-90" : "hover:scale-105"
                               }`}
                             />
                             {outOfStock && (

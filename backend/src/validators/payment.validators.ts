@@ -16,6 +16,7 @@ export const refundPaymentSchema = z.object({
 }).strict();
 
 export const initiateCheckoutPaymentSchema = z.object({
+  vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
   address_id: z.string().uuid("address_id must be a valid UUID."),
   coupon_code: z.string().trim().min(1).max(50).optional(),
   payment_method: z.string().optional(),
@@ -28,6 +29,8 @@ export const initiateCheckoutPaymentSchema = z.object({
         product_id: z.string().uuid(),
         quantity: z.number().int().min(1).max(50),
         selected_unit: z.string().trim().min(1).max(50).optional(),
+        selected_image_id: z.string().uuid("selected_image_id must be a valid UUID.").optional().nullable(),
+        selected_image_url: z.string().trim().url("selected_image_url must be a valid URL.").max(500).optional().nullable(),
       })
     )
     .min(1, "Cart is empty."),

@@ -57,12 +57,22 @@ run_migrations() {
 
     if su - vegamart -c "cd $release_dir/backend && npx prisma migrate deploy"; then
         log_success "Database migrations completed successfully."
-        log_info "Running database seed..."
-        if su - vegamart -c "cd $release_dir/backend && npm run prisma:seed"; then
-            log_success "Database seed completed successfully."
+        local db_url="${DATABASE_URL%%\?*}"
+        local user_count="0"
+        if [[ -n "$db_url" ]] && command -v psql >/dev/null 2>&1; then
+            user_count=$(sudo -u postgres psql -d "$db_url" -tAc "SELECT count(*) FROM users;" 2>/dev/null || echo "0")
+        fi
+
+        if [[ "${SEED_ON_DEPLOY:-false}" == "true" || "$user_count" == "0" ]]; then
+            log_info "Initial empty database detected (or SEED_ON_DEPLOY=true). Running database seed..."
+            if su - vegamart -c "cd $release_dir/backend && npm run prisma:seed"; then
+                log_success "Database seed completed successfully."
+            else
+                log_error "Database seed failed."
+                exit 1
+            fi
         else
-            log_error "Database seed failed."
-            exit 1
+            log_info "Existing database has $user_count users; skipping prisma:seed to preserve production categories, vendors, and plans."
         fi
     else
         log_error "Database migration failed."

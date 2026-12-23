@@ -34,6 +34,8 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { OrderInvoiceModal } from "@/components/orders/OrderInvoiceModal";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 import { AppHeader } from "@/components/layout/app-header";
 import {
   Dialog,
@@ -47,6 +49,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, WS_BASE_URL, ACCESS_TOKEN_KEY } from "@/lib/api";
 import { toast } from "sonner";
 import { useAuth } from "@/context/auth-context";
+import { useOptionalStorefront } from "@/context/storefront-context";
 
 // SSR-Safe Lazy Loading for Leaflet Map
 const OrderLiveTrackingMap = React.lazy(() =>
@@ -80,7 +83,14 @@ export const Route = createFileRoute("/orders/$orderId/track")({
 
 function OrderIdTrackingPage() {
   const { orderId } = Route.useParams();
+  return <OrderTrackContent orderId={orderId} />;
+}
+
+export function OrderTrackContent({ orderId }: { orderId: string }) {
   const navigate = useNavigate();
+  const storefront = useOptionalStorefront();
+  const loginPath = storefront ? storefront.storePath("/login") : "/login";
+  const ordersPath = storefront ? storefront.storePath("/orders") : "/orders";
 
   const queryClient = useQueryClient();
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
@@ -113,9 +123,13 @@ function OrderIdTrackingPage() {
     error: queryError,
     refetch,
   } = useQuery({
-    queryKey: ["orderDetail", orderId],
+    queryKey: ["orderDetail", orderId, storefront?.vendor?.id ?? "marketplace"],
     queryFn: async () => {
-      const res = await api.get<{ data: any }>(`/orders/${orderId}`);
+      const res = await api.get<{ data: any }>(
+        storefront?.vendor?.id
+          ? `/orders/${orderId}?vendor_id=${storefront.vendor.id}`
+          : `/orders/${orderId}`,
+      );
       if (!res.success) {
         throw new Error(res.error?.message || "Failed to load order");
       }
@@ -807,7 +821,12 @@ function OrderIdTrackingPage() {
           </p>
           <div className="mt-6 w-full space-y-3">
             <Link
-              to="/login"
+              to={loginPath}
+              search={
+                storefront
+                  ? ({ redirect: storefront.storePath(`/orders/${orderId}/track`) } as never)
+                  : undefined
+              }
               className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-sm h-12 shadow-md hover:bg-primary/90"
             >
               Log In to Continue <ArrowRight className="h-4 w-4" />
@@ -844,13 +863,13 @@ function OrderIdTrackingPage() {
             </div>
             <div className="flex items-center justify-center gap-2">
               <button
-                onClick={() => navigate({ to: "/login" })}
+                onClick={() => navigate({ to: loginPath })}
                 className="inline-flex items-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-xs px-5 py-3 shadow-xs hover:bg-primary/90 transition-colors"
               >
                 Sign In
               </button>
               <button
-                onClick={() => navigate({ to: "/orders" })}
+                onClick={() => navigate({ to: ordersPath })}
                 className="inline-flex items-center gap-2 rounded-2xl border bg-card font-bold text-xs px-5 py-3 hover:bg-muted transition-colors"
               >
                 My Orders
@@ -882,7 +901,7 @@ function OrderIdTrackingPage() {
                 <RefreshCw className="h-4 w-4" /> Try Again
               </button>
               <button
-                onClick={() => navigate({ to: "/orders" })}
+                onClick={() => navigate({ to: ordersPath })}
                 className="inline-flex items-center gap-2 rounded-2xl border bg-card font-bold text-xs px-5 py-3 hover:bg-muted transition-colors"
               >
                 My Orders
@@ -1884,7 +1903,8 @@ function OrderIdTrackingPage() {
                           <div className="divide-y">
                             {subItems.map((item: any, idx: number) => {
                               const isRejected = item.status === "rejected" || isSubCancelled;
-                              const itemImg = item.image_url || item.product?.images?.[0]?.url;
+                              const itemImg = resolveOrderItemImage(item);
+                              const fallbackImg = getDefaultProductImage(item.product)?.url ?? null;
                               return (
                                 <div
                                   key={idx}
@@ -1893,20 +1913,13 @@ function OrderIdTrackingPage() {
                                   }`}
                                 >
                                   <div className="flex items-center gap-3 min-w-0">
-                                    <div className="h-11 w-11 rounded-xl bg-muted border border-border overflow-hidden shrink-0 grid place-items-center">
-                                      {itemImg ? (
-                                        <img
-                                          src={itemImg}
-                                          alt={item.product_name || item.name}
-                                          className="h-full w-full object-cover"
-                                          onError={(e) => {
-                                            (e.currentTarget as HTMLElement).style.display = "none";
-                                          }}
-                                        />
-                                      ) : (
-                                        <ShoppingBag className="h-5 w-5 text-muted-foreground/50" />
-                                      )}
-                                    </div>
+                                    <OrderItemThumbnail
+                                      src={itemImg}
+                                      fallbackSrc={fallbackImg}
+                                      alt={item.product_name || item.name || "Item"}
+                                      className="h-11 w-11 rounded-xl bg-muted border border-border shrink-0"
+                                      iconClassName="h-5 w-5 text-muted-foreground/50"
+                                    />
 
                                     <div className="min-w-0 flex flex-col">
                                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -1981,7 +1994,8 @@ function OrderIdTrackingPage() {
                     {items.length > 0 ? (
                       items.map((item: any, idx: number) => {
                         const isRejected = item.status === "rejected";
-                        const itemImg = item.image_url || item.product?.images?.[0]?.url;
+                        const itemImg = resolveOrderItemImage(item);
+                        const fallbackImg = getDefaultProductImage(item.product)?.url ?? null;
                         return (
                           <div
                             key={idx}
@@ -1990,20 +2004,13 @@ function OrderIdTrackingPage() {
                             }`}
                           >
                             <div className="flex items-center gap-3 min-w-0">
-                              <div className="h-11 w-11 rounded-xl bg-muted border border-border overflow-hidden shrink-0 grid place-items-center">
-                                {itemImg ? (
-                                  <img
-                                    src={itemImg}
-                                    alt={item.product_name || item.name}
-                                    className="h-full w-full object-cover"
-                                    onError={(e) => {
-                                      (e.currentTarget as HTMLElement).style.display = "none";
-                                    }}
-                                  />
-                                ) : (
-                                  <ShoppingBag className="h-5 w-5 text-muted-foreground/50" />
-                                )}
-                              </div>
+                              <OrderItemThumbnail
+                                src={itemImg}
+                                fallbackSrc={fallbackImg}
+                                alt={item.product_name || item.name || "Item"}
+                                className="h-11 w-11 rounded-xl bg-muted border border-border shrink-0"
+                                iconClassName="h-5 w-5 text-muted-foreground/50"
+                              />
 
                               <div className="min-w-0 flex flex-col">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -2269,7 +2276,7 @@ function OrderIdTrackingPage() {
 
         <div className="flex justify-center mt-6">
           <Link
-            to="/orders"
+            to={ordersPath}
             className="inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
           >
             ← Back to My Orders

@@ -30,6 +30,7 @@ import {
 } from "../utils/geocoding";
 import { HttpStatus } from "../utils/httpStatus";
 import { uniqueSlug } from "../utils/slug";
+import { buildVendorManifest, type VendorWebAppManifest } from "../utils/vendor-manifest";
 import { deleteObject, extractKeyFromUrl } from "../storage/r2.client";
 import prisma from "../database/prisma";
 import { upsertSetting } from "../repositories/settings.repository";
@@ -47,13 +48,25 @@ import { membershipPlanService } from "./membership-plan.service";
 import { payoutService } from "./payout.service";
 import { subscriptionPaymentService } from "./subscription-payment.service";
 import { calculateStoreAvailability, normalizeStoreSchedule } from "../utils/store-schedule";
+import {
+  dedupeById,
+  normalizeCategoryToken,
+  resolveCategoryInfo,
+  resolveVendorCategoryAssignment,
+} from "../utils/category-filter";
 
 export function enrichVendor(vendor: vendorRepo.VendorRow): vendorRepo.VendorRow {
   const availability = calculateStoreAvailability(vendor);
+  const resolvedCategory = vendor.vendor_category?.name ?? vendor.category;
+  const personalStoreEnabled = Boolean(vendor.personal_store_enabled);
+  const personalStoreEligible = vendor.status === VendorStatus.APPROVED && personalStoreEnabled;
   return {
     ...vendor,
+    category: resolvedCategory,
     is_open: availability.isOpen,
     store_availability: availability,
+    personal_store_enabled: personalStoreEnabled,
+    personal_store_eligible: personalStoreEligible,
   };
 }
 
@@ -206,13 +219,18 @@ export const vendorService = {
 
     const existingSlugs = await vendorRepo.listSlugs();
     const slug = uniqueSlug(input.business_name, existingSlugs);
+    const categoryAssignment = await resolveVendorCategoryAssignment({
+      category_id: input.category_id,
+      category: input.category,
+    });
 
     const vendor = await vendorRepo.createVendor({
       user_id: userId,
       business_name: input.business_name.trim(),
       slug,
       description: input.description ?? null,
-      category: input.category ?? null,
+      category_id: categoryAssignment.category_id,
+      category: categoryAssignment.category,
       tags: input.tags ?? null,
       logo_url: input.logo_url ?? null,
       banner_url: input.banner_url ?? null,
@@ -245,7 +263,8 @@ export const vendorService = {
     );
 
     await cacheService.invalidateNamespace("vendor");
-    return vendor;
+    await cacheService.invalidateNamespace("category");
+    return enrichVendor(vendor);
   },
 
   async update(userId: string, input: UpdateVendorBody, req: Request): Promise<vendorRepo.VendorRow> {
@@ -264,7 +283,14 @@ export const vendorService = {
     const data: Record<string, unknown> = {};
     if (input.business_name !== undefined) data.business_name = input.business_name.trim();
     if (input.description !== undefined) data.description = input.description || null;
-    if (input.category !== undefined) data.category = input.category || null;
+    if (input.category_id !== undefined || input.category !== undefined) {
+      const assignment = await resolveVendorCategoryAssignment({
+        category_id: input.category_id,
+        category: input.category,
+      });
+      data.category_id = assignment.category_id;
+      data.category = assignment.category;
+    }
     if (input.tags !== undefined) data.tags = input.tags || null;
     if (input.logo_url !== undefined) {
       if (input.logo_url !== vendor.logo_url && vendor.logo_url) {
@@ -369,6 +395,7 @@ export const vendorService = {
     const updated = await vendorRepo.findById(vendor.id);
     await cacheService.invalidateNamespace("vendor");
     await cacheService.invalidateNamespace("product");
+    await cacheService.invalidateNamespace("category");
     await auditService.record(
       { userId, action: AUDIT_ACTIONS.VENDOR_UPDATED, entityType: "vendor", entityId: vendor.id, newValues: data },
       req
@@ -597,12 +624,13 @@ export const vendorService = {
     city?: string;
     category?: string;
     category_id?: string;
+    subcategory_id?: string;
     is_open?: string;
   }) {
     const page = Math.max(1, query.page ?? 1);
     const perPage = Math.min(100, Math.max(1, query.per_page ?? 20));
     const cacheable = !query.q && page <= 5;
-    const key = `list:${page}:${perPage}:${query.city ?? ""}:${query.category ?? ""}:${query.category_id ?? ""}:${query.is_open ?? ""}`;
+    const key = `list:${page}:${perPage}:${query.city ?? ""}:${query.category ?? ""}:${query.category_id ?? ""}:${query.subcategory_id ?? ""}:${query.is_open ?? ""}`;
     const load = () =>
       vendorRepo.listVendors(
         {
@@ -610,6 +638,7 @@ export const vendorService = {
           city: query.city,
           category: query.category,
           category_id: query.category_id,
+          ...(query.subcategory_id !== undefined ? { subcategory_id: query.subcategory_id } : {}),
           isOpen: query.is_open === "true" ? true : query.is_open === "false" ? false : undefined,
         },
         (page - 1) * perPage,
@@ -618,33 +647,57 @@ export const vendorService = {
 
     if (!cacheable) {
       const { rows, total } = await load();
-      return { rows: rows.map(enrichVendor), total, page, perPage };
+      return { rows: dedupeById(rows).map(enrichVendor), total, page, perPage };
     }
 
     const cached = await cacheService.remember<{ rows: vendorRepo.VendorRow[]; total: number }>("vendor", key, load);
-    return { rows: (cached?.rows ?? []).map(enrichVendor), total: cached?.total ?? 0, page, perPage };
+    return { rows: dedupeById(cached?.rows ?? []).map(enrichVendor), total: cached?.total ?? 0, page, perPage };
   },
 
   async nearby(
     lat: number,
     lng: number,
     radiusKm: number,
-    options: { city?: string; category?: string; isOpen?: boolean; page?: number; perPage?: number } = {}
+    options: { city?: string; category?: string; category_id?: string; isOpen?: boolean; page?: number; perPage?: number } = {}
   ): Promise<{ vendors: NearbyVendor[]; total: number; page: number; perPage: number }> {
     const radius = radiusKm || 10;
     const page = Math.max(1, options.page ?? 1);
     const perPage = Math.min(100, Math.max(1, options.perPage ?? 20));
     const bounds = boundingBox(lat, lng, radius);
-    const key = `nearby:${lat.toFixed(3)}:${lng.toFixed(3)}:${radius}:${normalizeCityName(options.city)}:${options.category ?? ""}:${options.isOpen ? "open" : "any"}:${page}:${perPage}`;
+    const key = `nearby:${lat.toFixed(3)}:${lng.toFixed(3)}:${radius}:${normalizeCityName(options.city)}:${options.category ?? ""}:${options.category_id ?? ""}:${options.isOpen ? "open" : "any"}:${page}:${perPage}`;
     const compute = async (): Promise<{ vendors: NearbyVendor[]; total: number }> => {
+      const categoryInfo = options.category_id
+        ? await resolveCategoryInfo(options.category_id)
+        : null;
+      if (categoryInfo?.empty) {
+        return { vendors: [], total: 0 };
+      }
+      const categoryIdSet = categoryInfo ? new Set(categoryInfo.categoryIds) : null;
+      const categoryTokenSet = categoryInfo
+        ? new Set(categoryInfo.tokens.map((t) => normalizeCategoryToken(t)))
+        : null;
+      const requestedCategory = normalizeCategoryToken(options.category);
+
       const vendors = await vendorRepo.listWithinBoundingBox(bounds, options.isOpen === true);
 
+      const seenVendorIds = new Set<string>();
       const results: NearbyVendor[] = [];
       for (const vendor of vendors) {
+        if (seenVendorIds.has(vendor.id)) {
+          continue;
+        }
         if (options.city && !citiesMatch(vendor.city, options.city)) {
           continue;
         }
-        if (options.category && !vendor.category?.toLowerCase().includes(options.category.toLowerCase())) {
+        const vendorCatNorm = normalizeCategoryToken(vendor.vendor_category?.name ?? vendor.category);
+        if (categoryIdSet && categoryTokenSet) {
+          const matchesFk = Boolean(vendor.category_id && categoryIdSet.has(vendor.category_id));
+          const matchesLegacyText = !vendor.category_id && vendorCatNorm !== "" && categoryTokenSet.has(vendorCatNorm);
+          if (!matchesFk && !matchesLegacyText) {
+            continue;
+          }
+        }
+        if (requestedCategory && requestedCategory !== "all" && vendorCatNorm !== requestedCategory) {
           continue;
         }
         if (vendor.latitude === null || vendor.longitude === null) {
@@ -659,6 +712,7 @@ export const vendorService = {
         if (options.isOpen && !enriched.is_open) {
           continue;
         }
+        seenVendorIds.add(vendor.id);
         results.push({ vendor: enriched, distance_km: distance, latitude, longitude });
       }
 
@@ -692,6 +746,20 @@ export const vendorService = {
       return found;
     });
     return enrichVendor(vendor as vendorRepo.VendorRow);
+  },
+
+  async getManifestBySlug(slug: string): Promise<VendorWebAppManifest> {
+    const found = await vendorRepo.findBySlug(slug);
+    if (!found) {
+      throw new ApiError(HttpStatus.NOT_FOUND, "Vendor not found.", { code: "NOT_FOUND" });
+    }
+    const manifest = buildVendorManifest(found);
+    if (!manifest) {
+      throw new ApiError(HttpStatus.NOT_FOUND, "Personal storefront manifest is not enabled for this vendor.", {
+        code: "PERSONAL_STORE_DISABLED",
+      });
+    }
+    return manifest;
   },
 
   async getMyMembership(userId: string) {
@@ -1702,30 +1770,64 @@ export const vendorService = {
 
   async getMyReviews(userId: string) {
     const vendor = await this.getMyVendor(userId);
-    const rows = await prisma.review.findMany({
-      where: { product: { vendor_id: vendor.id }, deleted_at: null },
-      orderBy: { created_at: "desc" },
-      take: 200,
-      select: {
-        id: true,
-        rating: true,
-        title: true,
-        comment: true,
-        is_verified: true,
-        created_at: true,
-        product: {
-          select: {
-            id: true,
-            name: true,
-            slug: true,
-            images: { orderBy: { sort_order: "asc" }, take: 1, select: { url: true } },
-          },
+    const [shopRows, productRows] = await Promise.all([
+      prisma.vendorReview.findMany({
+        where: { vendor_id: vendor.id, deleted_at: null },
+        orderBy: { created_at: "desc" },
+        take: 200,
+        select: {
+          id: true,
+          rating: true,
+          title: true,
+          comment: true,
+          is_verified: true,
+          created_at: true,
+          user: { select: { id: true, name: true, avatar_url: true } },
         },
-        user: { select: { id: true, name: true, avatar_url: true } },
-      },
-    });
-    return rows.map((r) => ({
+      }),
+      prisma.review.findMany({
+        where: { product: { vendor_id: vendor.id }, deleted_at: null },
+        orderBy: { created_at: "desc" },
+        take: 200,
+        select: {
+          id: true,
+          rating: true,
+          title: true,
+          comment: true,
+          is_verified: true,
+          created_at: true,
+          product: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              images: { orderBy: { sort_order: "asc" }, take: 1, select: { url: true } },
+            },
+          },
+          user: { select: { id: true, name: true, avatar_url: true } },
+        },
+      }),
+    ]);
+
+    const mappedShop = shopRows.map((r) => ({
       id: r.id,
+      target_type: "vendor" as const,
+      rating: r.rating,
+      title: r.title,
+      comment: r.comment,
+      is_verified: r.is_verified,
+      created_at: r.created_at,
+      product: null,
+      user: {
+        id: r.user.id,
+        name: r.user.name,
+        avatar_url: r.user.avatar_url,
+      },
+    }));
+
+    const mappedProduct = productRows.map((r) => ({
+      id: r.id,
+      target_type: "product" as const,
       rating: r.rating,
       title: r.title,
       comment: r.comment,
@@ -1743,6 +1845,10 @@ export const vendorService = {
         avatar_url: r.user.avatar_url,
       },
     }));
+
+    return [...mappedShop, ...mappedProduct]
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      .slice(0, 200);
   },
 
   async getNearbyWithDailyLocation(
@@ -1913,10 +2019,108 @@ export const vendorService = {
     return { delivered: true };
   },
 
+  async listReviews(
+    vendorId: string,
+    options: { page?: number; per_page?: number } = {},
+  ) {
+    const vendor = await vendorRepo.findById(vendorId);
+    if (!vendor || vendor.status !== VendorStatus.APPROVED) {
+      throw new NotFoundError("Vendor not found.");
+    }
+
+    const page = Math.max(1, options.page ?? 1);
+    const perPage = Math.min(100, Math.max(1, options.per_page ?? 20));
+    const skip = (page - 1) * perPage;
+
+    const compute = async () => {
+      const [rows, total, agg, grouped] = await Promise.all([
+        prisma.vendorReview.findMany({
+          where: { vendor_id: vendorId, deleted_at: null },
+          orderBy: { created_at: "desc" },
+          skip,
+          take: perPage,
+          select: {
+            id: true,
+            vendor_id: true,
+            rating: true,
+            title: true,
+            comment: true,
+            is_verified: true,
+            images: true,
+            created_at: true,
+            user: {
+              select: {
+                id: true,
+                name: true,
+                avatar_url: true,
+              },
+            },
+          },
+        }),
+        prisma.vendorReview.count({
+          where: { vendor_id: vendorId, deleted_at: null },
+        }),
+        prisma.vendorReview.aggregate({
+          where: { vendor_id: vendorId, deleted_at: null },
+          _avg: { rating: true },
+          _count: { rating: true },
+        }),
+        prisma.vendorReview.groupBy({
+          by: ["rating"],
+          where: { vendor_id: vendorId, deleted_at: null },
+          _count: { rating: true },
+        }),
+      ]);
+
+      const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+      for (const g of grouped) {
+        if (g.rating >= 1 && g.rating <= 5) {
+          counts[g.rating] = g._count.rating;
+        }
+      }
+
+      return {
+        reviews: rows.map((r) => ({
+          id: r.id,
+          vendor_id: r.vendor_id,
+          rating: r.rating,
+          title: r.title,
+          comment: r.comment,
+          is_verified: r.is_verified,
+          images: r.images ?? [],
+          created_at: r.created_at,
+          user: r.user,
+        })),
+        total,
+        page,
+        per_page: perPage,
+        summary: {
+          average_rating: Math.round((agg._avg.rating ?? 0) * 10) / 10,
+          total_reviews: agg._count.rating,
+          distribution: [5, 4, 3, 2, 1].map((stars) => ({
+            stars,
+            count: counts[stars] || 0,
+          })),
+        },
+      };
+    };
+
+    const cached = await cacheService.remember<Awaited<ReturnType<typeof compute>>>(
+      "vendor",
+      `reviews:${vendorId}:${page}:${perPage}`,
+      compute,
+    );
+
+    return cached ?? compute();
+  },
+
   async createReview(userId: string, vendorId: string, input: CreateReviewBody, req: Request) {
     const vendor = await vendorRepo.findById(vendorId);
-    if (!vendor) {
+    if (!vendor || vendor.status !== VendorStatus.APPROVED) {
       throw new NotFoundError("Vendor not found.");
+    }
+    if (vendor.user_id === userId) {
+      throw new ForbiddenError("Vendors cannot review their own shop.");
     }
 
     const existing = await prisma.vendorReview.findFirst({
@@ -1924,6 +2128,18 @@ export const vendorService = {
     });
     if (existing) {
       throw new ConflictError("You have already reviewed this vendor.");
+    }
+
+    let isVerifiedPurchase = false;
+    if (input.order_id) {
+      const order = await prisma.order.findFirst({
+        where: { id: input.order_id, user_id: userId, vendor_id: vendorId },
+        select: { id: true },
+      });
+      if (!order) {
+        throw new ForbiddenError("You can only link an order belonging to your account and this vendor.");
+      }
+      isVerifiedPurchase = true;
     }
 
     const review = await prisma.$transaction(async (tx) => {
@@ -1935,6 +2151,24 @@ export const vendorService = {
           rating: input.rating,
           title: input.title?.trim() || null,
           comment: input.comment?.trim() || null,
+          is_verified: isVerifiedPurchase,
+        },
+        select: {
+          id: true,
+          vendor_id: true,
+          rating: true,
+          title: true,
+          comment: true,
+          is_verified: true,
+          images: true,
+          created_at: true,
+          user: {
+            select: {
+              id: true,
+              name: true,
+              avatar_url: true,
+            },
+          },
         },
       });
 

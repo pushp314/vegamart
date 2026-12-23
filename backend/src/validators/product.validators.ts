@@ -6,6 +6,10 @@ export const productIdParamsSchema = z.object({
   product_id: z.string().uuid("product_id must be a valid UUID."),
 }).strict();
 
+export const getProductQuerySchema = z.object({
+  vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
+}).strict();
+
 export const productImageIdParamsSchema = z.object({
   product_id: z.string().uuid("product_id must be a valid UUID."),
   image_id: z.string().uuid("image_id must be a valid UUID."),
@@ -23,6 +27,11 @@ export const createProductSchema = z.object({
   name: z.string().trim().min(2, "Name must be at least 2 characters.").max(160),
   category_id: z.string().uuid("category_id must be a valid UUID."),
   subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional().nullable(),
+  vendor_custom_category_id: z
+    .string()
+    .uuid("vendor_custom_category_id must be a valid UUID.")
+    .optional()
+    .nullable(),
   description: z.string().max(5000).optional().nullable(),
   price: z.coerce.number().min(0),
   mrp: z.coerce.number().min(0).optional().nullable(),
@@ -60,6 +69,12 @@ export const listProductsQuerySchema = z.object({
   vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
   category_id: z.string().uuid("category_id must be a valid UUID.").optional(),
   subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional(),
+  vendor_custom_category_id: z
+    .string()
+    .uuid("vendor_custom_category_id must be a valid UUID.")
+    .optional(),
+  vendor_category_id: z.string().uuid("vendor_category_id must be a valid UUID.").optional(),
+  vendor_category: z.string().trim().max(120).optional(),
   min_price: z.coerce.number().min(0).optional(),
   max_price: z.coerce.number().min(0).optional(),
   is_vegetarian: z.enum(["true", "false"]).optional(),
@@ -78,6 +93,10 @@ export const vendorProductsQuerySchema = z.object({
   per_page: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
   q: z.string().trim().max(160).optional(),
   include_inactive: z.enum(["true", "false"]).optional(),
+  vendor_custom_category_id: z
+    .string()
+    .uuid("vendor_custom_category_id must be a valid UUID.")
+    .optional(),
 }).strict();
 
 export const createReviewSchema = z.object({

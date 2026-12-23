@@ -34,6 +34,7 @@ import {
   updateOrderStatus,
   updateVendorCommission,
   updateVendorMembership,
+  updateVendorPersonalStore,
   updateVendorPromotion,
   listSupportTickets,
   updateSupportTicketStatus,
@@ -150,6 +151,7 @@ import {
   vendorIdParamsSchema,
   updateVendorCommissionSchema,
   updateVendorMembershipSchema,
+  updateVendorPersonalStoreSchema,
   updateVendorPromotionSchema,
   ticketIdParamsSchema,
   updateTicketStatusSchema,
@@ -202,6 +204,7 @@ router.post("/vendors/:vendor_id/suspend", validate({ params: vendorIdParamsSche
 router.post("/vendors/:vendor_id/restore", validate({ params: vendorIdParamsSchema }), restoreVendorAdmin);
 router.patch("/vendors/:vendor_id/commission", validate({ params: vendorIdParamsSchema, body: updateVendorCommissionSchema }), updateVendorCommission);
 router.patch("/vendors/:vendor_id/membership", validate({ params: vendorIdParamsSchema, body: updateVendorMembershipSchema }), updateVendorMembership);
+router.patch("/vendors/:vendor_id/personal-store", validate({ params: vendorIdParamsSchema, body: updateVendorPersonalStoreSchema }), updateVendorPersonalStore);
 router.patch("/vendors/:vendor_id/promote", validate({ params: vendorIdParamsSchema, body: updateVendorPromotionSchema }), updateVendorPromotion);
 router.delete("/vendors/:vendor_id", validate({ params: vendorIdParamsSchema }), deleteVendorAdmin);
 

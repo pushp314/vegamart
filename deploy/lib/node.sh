@@ -13,12 +13,12 @@ install_node() {
         apt-get install -yqq nodejs
         log_success "Node.js installed: $(node --version)"
     else
-        local node_version
+        local node_version node_major
         node_version=$(node --version)
+        node_major=$(node -p "parseInt(process.versions.node, 10)" 2>/dev/null || echo "0")
         log_info "Node.js is already installed: $node_version"
-        # We could strictly check for v20 here, but typically if it's installed, we assume it's acceptable.
-        if [[ ! "$node_version" =~ ^v20\. ]]; then
-            log_warn "Node.js version is not v20.x. This might cause compatibility issues."
+        if [[ "$node_major" -lt 20 ]]; then
+            log_warn "Node.js version is below v20.x (>=20 required)."
         fi
     fi
 

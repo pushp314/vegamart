@@ -112,14 +112,17 @@ export function VendorProducts({
                   Out of Stock
                 </div>
               )}
-              <img
-                src={
-                  p.images?.[0]?.url ||
-                  "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=300"
-                }
-                alt={p.name}
-                className="h-24 sm:h-28 w-full rounded-xl object-cover"
-              />
+              <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-muted">
+                <img
+                  src={
+                    p.images?.[0]?.url ||
+                    "https://images.unsplash.com/photo-1540420773420-3366772f4999?w=300"
+                  }
+                  alt={p.name}
+                  loading="lazy"
+                  className="h-full w-full object-cover"
+                />
+              </div>
               <div className="space-y-0.5">
                 <div className="font-bold text-xs sm:text-sm truncate text-foreground">{p.name}</div>
                 <div className="text-[10px] sm:text-xs text-muted-foreground truncate">

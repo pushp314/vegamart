@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AdminVendors } from "@/components/admin/AdminVendors";
-import { api } from "@/lib/api";
+import { api, formatErrorMessage } from "@/lib/api";
 import type { PaginationMeta } from "@/components/admin/AdminPaginationBar";
 
 export const Route = createFileRoute("/admin/vendors")({
@@ -126,6 +126,33 @@ function AdminVendorsPage() {
     onError: () => toast.error("Failed to demote vendor"),
   });
 
+  const togglePersonalStoreMutation = useMutation({
+    mutationFn: async ({ id, enabled }: { id: string; enabled: boolean }) => {
+      const res = await api.patch(`/admin/vendors/${id}/personal-store`, {
+        personal_store_enabled: enabled,
+      });
+      if (!res.success) {
+        throw new Error(formatErrorMessage(res.error, "Failed to update personal storefront status"));
+      }
+      return { id, enabled, data: res.data };
+    },
+    onSuccess: (_result, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
+      queryClient.invalidateQueries({ queryKey: ["vendor", variables.id] });
+      queryClient.invalidateQueries({ queryKey: ["vendors"] });
+      toast.success(
+        variables.enabled
+          ? "Personal storefront enabled for vendor"
+          : "Personal storefront disabled for vendor",
+      );
+    },
+    onError: (err: unknown) => {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to update personal storefront status",
+      );
+    },
+  });
+
   return (
     <AdminVendors
       vendors={vendorList}
@@ -143,6 +170,10 @@ function AdminVendorsPage() {
         promoteVendorMutation.mutate({ id, sponsored_until, sponsored_priority })
       }
       onUnpromote={(id) => unpromoteVendorMutation.mutate(id)}
+      onTogglePersonalStore={(id, enabled) => togglePersonalStoreMutation.mutate({ id, enabled })}
+      togglingPersonalStoreId={
+        togglePersonalStoreMutation.isPending ? (togglePersonalStoreMutation.variables?.id ?? null) : null
+      }
       isApproving={approveVendorMutation.isPending}
       isRejecting={rejectVendorMutation.isPending}
     />

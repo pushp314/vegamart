@@ -1,9 +1,34 @@
-import { Store, CheckCircle2, Ban, Radio, Sparkles, Search, Crown, Trash2, Phone, Percent, Edit2 } from "lucide-react";
+import {
+  Store,
+  CheckCircle2,
+  Ban,
+  Radio,
+  Sparkles,
+  Search,
+  Crown,
+  Trash2,
+  Phone,
+  Percent,
+  Edit2,
+  Globe,
+  Loader2,
+} from "lucide-react";
 import { useState } from "react";
 import { KYCReviewModal } from "./KYCReviewModal";
 import { VendorMembershipModal } from "./VendorMembershipModal";
 import { VendorEarningsModal } from "./VendorEarningsModal";
 import { AdminPaginationBar, type PaginationMeta } from "./AdminPaginationBar";
+import { Switch } from "@/components/ui/switch";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Link } from "@tanstack/react-router";
@@ -23,6 +48,8 @@ interface AdminVendorsProps {
   onDelete: (id: string) => void;
   onPromote: (id: string, sponsoredUntil?: string | null, sponsoredPriority?: number) => void;
   onUnpromote: (id: string) => void;
+  onTogglePersonalStore: (id: string, enabled: boolean) => void;
+  togglingPersonalStoreId?: string | null;
   isApproving: boolean;
   isRejecting: boolean;
 }
@@ -41,6 +68,8 @@ export function AdminVendors({
   onDelete,
   onPromote,
   onUnpromote,
+  onTogglePersonalStore,
+  togglingPersonalStoreId = null,
   isApproving,
   isRejecting,
 }: AdminVendorsProps) {
@@ -49,6 +78,7 @@ export function AdminVendors({
   const [quickCommissionVendor, setQuickCommissionVendor] = useState<any>(null);
   const [earningsVendor, setEarningsVendor] = useState<any>(null);
   const [promoteTargetVendor, setPromoteTargetVendor] = useState<any>(null);
+  const [confirmDisableVendor, setConfirmDisableVendor] = useState<any>(null);
 
   const queryClient = useQueryClient();
 
@@ -213,7 +243,12 @@ export function AdminVendors({
                           <p className="text-xs text-muted-foreground mt-0.5">
                             {v.user?.email || v.city || "—"}
                           </p>
-                          <div className="flex items-center gap-1.5 mt-1">
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                            {(v.vendor_category?.name || v.category) && (
+                              <span className="inline-flex items-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider">
+                                {v.vendor_category?.name || v.category}
+                              </span>
+                            )}
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-muted px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-muted-foreground">
                               <Crown className="h-2.5 w-2.5" />
                               {v.membership_plan?.name || v.membership_tier || "Basic"}
@@ -225,6 +260,22 @@ export function AdminVendors({
                                   : "Active"}
                               </span>
                             )}
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${
+                                v.personal_store_enabled
+                                  ? status === "suspended"
+                                    ? "bg-amber-500/10 text-amber-700 border-amber-500/30 dark:text-amber-300"
+                                    : "bg-indigo-500/10 text-indigo-700 border-indigo-500/30 dark:text-indigo-300"
+                                  : "bg-muted text-muted-foreground border-border"
+                              }`}
+                            >
+                              <Globe className="h-2.5 w-2.5" />
+                              {v.personal_store_enabled
+                                ? status === "suspended"
+                                  ? "Personal Store: Enabled (Paused — Suspended)"
+                                  : "Personal Store: Enabled"
+                                : "Personal Store: Disabled"}
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -344,6 +395,36 @@ export function AdminVendors({
                                 <Sparkles className="h-3 w-3" /> Promote
                               </button>
                             )}
+                            <div className="inline-flex items-center gap-2 rounded-xl border border-border bg-muted/40 px-3 py-1.5">
+                              <div className="flex flex-col text-left">
+                                <span className="text-[11px] font-bold text-foreground leading-tight flex items-center gap-1">
+                                  <Globe className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                                  Enable Personal Store
+                                </span>
+                                <span className="text-[10px] font-semibold text-muted-foreground leading-tight">
+                                  {togglingPersonalStoreId === v.id
+                                    ? "Updating..."
+                                    : v.personal_store_enabled
+                                      ? "Active"
+                                      : "Disabled"}
+                                </span>
+                              </div>
+                              {togglingPersonalStoreId === v.id && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                              )}
+                              <Switch
+                                checked={Boolean(v.personal_store_enabled)}
+                                disabled={togglingPersonalStoreId === v.id}
+                                aria-label={`Enable Personal Store for ${v.business_name || "Unnamed Vendor"}`}
+                                onCheckedChange={(nextChecked) => {
+                                  if (nextChecked) {
+                                    onTogglePersonalStore(v.id, true);
+                                  } else {
+                                    setConfirmDisableVendor(v);
+                                  }
+                                }}
+                              />
+                            </div>
                             <button
                               onClick={() => {
                                 if (confirm("Suspend this vendor?")) onSuspend(v.id);
@@ -370,6 +451,36 @@ export function AdminVendors({
                         )}
                         {status === "suspended" && (
                           <>
+                            <div className="inline-flex items-center gap-2 rounded-xl border border-border bg-muted/40 px-3 py-1.5">
+                              <div className="flex flex-col text-left">
+                                <span className="text-[11px] font-bold text-foreground leading-tight flex items-center gap-1">
+                                  <Globe className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                                  Enable Personal Store
+                                </span>
+                                <span className="text-[10px] font-semibold text-muted-foreground leading-tight">
+                                  {togglingPersonalStoreId === v.id
+                                    ? "Updating..."
+                                    : v.personal_store_enabled
+                                      ? "Enabled (Blocked while suspended)"
+                                      : "Disabled"}
+                                </span>
+                              </div>
+                              {togglingPersonalStoreId === v.id && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                              )}
+                              <Switch
+                                checked={Boolean(v.personal_store_enabled)}
+                                disabled={togglingPersonalStoreId === v.id}
+                                aria-label={`Enable Personal Store for ${v.business_name || "Unnamed Vendor"}`}
+                                onCheckedChange={(nextChecked) => {
+                                  if (nextChecked) {
+                                    onTogglePersonalStore(v.id, true);
+                                  } else {
+                                    setConfirmDisableVendor(v);
+                                  }
+                                }}
+                              />
+                            </div>
                             <button
                               onClick={() => {
                                 if (confirm("Unsuspend this vendor?")) onRestore(v.id);
@@ -473,6 +584,39 @@ export function AdminVendors({
           }}
         />
       )}
+
+      <AlertDialog
+        open={Boolean(confirmDisableVendor)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDisableVendor(null);
+        }}
+      >
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disable Personal Storefront?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Disabling personal storefront for{" "}
+              <strong>{confirmDisableVendor?.business_name || "this vendor"}</strong> will
+              restore their standard VegaMart marketplace experience and revoke eligibility for
+              private storefront and branded installation until re-enabled.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-rose-600 text-white hover:bg-rose-700"
+              onClick={() => {
+                if (confirmDisableVendor) {
+                  onTogglePersonalStore(confirmDisableVendor.id, false);
+                  setConfirmDisableVendor(null);
+                }
+              }}
+            >
+              Disable Personal Store
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

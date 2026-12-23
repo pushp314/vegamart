@@ -25,8 +25,12 @@ export function getSafeRedirect(): string | null {
   try {
     const raw = new URLSearchParams(window.location.search).get("redirect");
     if (!raw) return null;
-    if (!raw.startsWith("/") || raw.startsWith("//")) return null;
-    return raw;
+    if (!raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || /[\r\n]/.test(raw)) {
+      return null;
+    }
+    const parsed = new URL(raw, "https://local.vegamart");
+    if (parsed.origin !== "https://local.vegamart") return null;
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
     return null;
   }

@@ -5,6 +5,14 @@ import { useNavigate } from "@tanstack/react-router";
 import { api, WS_BASE_URL } from "@/lib/api";
 import { useLocation } from "@/hooks/use-location";
 import { checkVendorDeliverability, citiesMatch } from "@/lib/deliverability";
+import { MapLayerToggle } from "@/components/maps/MapLayerToggle";
+import {
+  CLOSE_UP_SHOP_ZOOM,
+  DEFAULT_MAP_LAYER,
+  MAP_LAYERS,
+  PASSIVE_EMBED_MAP_OPTIONS,
+  type MapLayerType,
+} from "@/components/maps/map-layers";
 
 export interface RoamingVendor {
   id: string;
@@ -95,12 +103,14 @@ export function StreetVendorMap() {
   const userCircleRef = useRef<any>(null);
   const hasFittedRef = useRef(false);
   const leafletRef = useRef<LeafletModule | null>(null);
+  const tileLayerRef = useRef<any>(null);
   const userIconRef = useRef<any>(null);
   const fetchedVendorIdsRef = useRef<Set<string>>(new Set());
 
   const { selectedCity, activeAddress } = useLocation();
   const [vendors, setVendors] = useState<RoamingVendor[]>([]);
   const [userLoc, setUserLoc] = useState<{ lat: number; lng: number } | null>(null);
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>(DEFAULT_MAP_LAYER);
   const [ready, setReady] = useState(false);
 
   // Global redirection hook for popup action button
@@ -201,8 +211,10 @@ export function StreetVendorMap() {
   useEffect(() => {
     const container = mapContainerRef.current;
     if (!container || !userLoc || mapInstanceRef.current) return;
+    let cancelled = false;
 
     import("leaflet").then((leafletModule) => {
+      if (cancelled || mapInstanceRef.current) return;
       const L = leafletModule.default || leafletModule;
       leafletRef.current = L;
 
@@ -223,15 +235,23 @@ export function StreetVendorMap() {
 
       const map = L.map(container, {
         center: [userLoc.lat, userLoc.lng],
-        zoom: 16,
+        zoom: CLOSE_UP_SHOP_ZOOM,
         zoomControl: false,
+        dragging: PASSIVE_EMBED_MAP_OPTIONS.dragging,
+        scrollWheelZoom: PASSIVE_EMBED_MAP_OPTIONS.scrollWheelZoom,
+        touchZoom: PASSIVE_EMBED_MAP_OPTIONS.touchZoom,
+        doubleClickZoom: PASSIVE_EMBED_MAP_OPTIONS.doubleClickZoom,
+        boxZoom: PASSIVE_EMBED_MAP_OPTIONS.boxZoom,
+        keyboard: PASSIVE_EMBED_MAP_OPTIONS.keyboard,
       });
 
       L.control.zoom({ position: "bottomright" }).addTo(map);
 
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 19,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>',
+      const layerCfg = MAP_LAYERS[currentLayer];
+      tileLayerRef.current = L.tileLayer(layerCfg.url, {
+        maxZoom: layerCfg.maxZoom,
+        subdomains: layerCfg.subdomains ?? [],
+        attribution: layerCfg.attribution,
       }).addTo(map);
 
       userMarkerRef.current = L.marker([userLoc.lat, userLoc.lng], { icon: userIcon })
@@ -248,17 +268,40 @@ export function StreetVendorMap() {
 
       mapInstanceRef.current = map;
       setReady(true);
+    });
 
-      return () => {
-        map.remove();
+    return () => {
+      cancelled = true;
+      if (mapInstanceRef.current) {
+        mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
+        tileLayerRef.current = null;
         vendorMarkersRef.current = {};
         userMarkerRef.current = null;
         userCircleRef.current = null;
         setReady(false);
-      };
-    });
+      }
+    };
   }, [userLoc !== null]);
+
+  // Update map base layer cleanly when toggled
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const L = leafletRef.current;
+    if (!map || !ready || !L) return;
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+      tileLayerRef.current = null;
+    }
+
+    const layerCfg = MAP_LAYERS[currentLayer];
+    tileLayerRef.current = L.tileLayer(layerCfg.url, {
+      maxZoom: layerCfg.maxZoom,
+      subdomains: layerCfg.subdomains ?? [],
+      attribution: layerCfg.attribution,
+    }).addTo(map);
+  }, [currentLayer, ready]);
 
   // ── 4. Update user marker when geolocation changes ────────────────
   useEffect(() => {
@@ -600,7 +643,7 @@ export function StreetVendorMap() {
     if (vendors.length > 0 && !hasFittedRef.current) {
       const bounds = L.latLngBounds(vendors.map((v) => [v.lat, v.lng] as LatLngTuple));
       if (userLoc) bounds.extend([userLoc.lat, userLoc.lng]);
-      map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+      map.fitBounds(bounds, { padding: [40, 40], maxZoom: CLOSE_UP_SHOP_ZOOM });
       hasFittedRef.current = true;
     }
   }, [vendors, ready, buildVendorPinIcon, buildPopupCardHtml]);
@@ -608,12 +651,12 @@ export function StreetVendorMap() {
   // ── 9. "Center on me" button ──────────────────────────────────────
   const centerOnUser = useCallback(() => {
     if (!mapInstanceRef.current || !userLoc) return;
-    mapInstanceRef.current.flyTo([userLoc.lat, userLoc.lng], 16, { duration: 0.8 });
+    mapInstanceRef.current.flyTo([userLoc.lat, userLoc.lng], CLOSE_UP_SHOP_ZOOM, { duration: 0.8 });
   }, [userLoc]);
 
   // ── Render ────────────────────────────────────────────────────────
   return (
-    <div className="relative h-full w-full bg-[#e5e3df] overflow-hidden">
+    <div className="vegamart-passive-map relative h-full w-full bg-[#e5e3df] overflow-hidden">
       {!ready && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-slate-900/90 text-white gap-3">
           <Loader2 className="h-8 w-8 animate-spin text-emerald-400" />
@@ -630,12 +673,19 @@ export function StreetVendorMap() {
       </div>
 
       <button
+        type="button"
         onClick={centerOnUser}
         className="absolute bottom-4 left-4 z-30 bg-white shadow-lg rounded-full p-2.5 hover:bg-emerald-50 transition-colors border border-slate-200 cursor-pointer"
         title="Center on my location"
       >
         <LocateFixed className="h-5 w-5 text-emerald-600" />
       </button>
+
+      <MapLayerToggle
+        currentLayer={currentLayer}
+        onToggle={setCurrentLayer}
+        className="bottom-4 left-16 z-30 shadow-lg"
+      />
 
       {vendors.length > 0 && (
         <div className="absolute top-4 right-4 z-30 bg-emerald-600 text-white px-3.5 py-1.5 rounded-full text-xs font-bold shadow-lg">

@@ -36,24 +36,32 @@ chown -R vegamart:vegamart "$release_dir"
 
 distribute_env "$release_dir"
 
-# Backend Build
+# Backend Build (install lockfile devDependencies for prisma/tsc, then prune after migrations)
 log_info "Installing backend dependencies and building..."
-su - vegamart -c "cd $release_dir/backend && npm install --no-audit --no-fund"
+su - vegamart -c "cd $release_dir/backend && npm ci --no-audit --no-fund"
 su - vegamart -c "cd $release_dir/backend && npm run prisma:generate"
 su - vegamart -c "cd $release_dir/backend && npm run build"
 
-# Frontend Build
+# Frontend Build (Node SSR preset for PM2 runtime)
 log_info "Installing frontend dependencies and building..."
-su - vegamart -c "cd $release_dir/gali-connect-main && npm install --no-audit --no-fund"
+su - vegamart -c "cd $release_dir/gali-connect-main && npm ci --no-audit --no-fund"
 su - vegamart -c "cd $release_dir/gali-connect-main && NITRO_PRESET=node-server npm run build"
 
-# Database Backup (if existing db)
+# Mandatory Database Backup before migrating existing database
 if [[ -L "$current_link" ]]; then
-    create_backup || log_warn "Backup failed, continuing anyway..."
+    if ! create_backup; then
+        log_error "Aborting deployment: mandatory pre-migration database backup failed."
+        release_lock
+        exit 1
+    fi
 fi
 
-# Migrations
+# Migrations (non-destructive; skips seed on existing populated databases)
 run_migrations "$release_dir"
+
+# Prune backend devDependencies after build and Prisma migrations complete
+log_info "Pruning backend development dependencies for production runtime..."
+su - vegamart -c "cd $release_dir/backend && npm prune --omit=dev"
 
 # Copy ecosystem template
 cp deploy/templates/ecosystem.config.js "$release_dir/ecosystem.config.js"
@@ -69,6 +77,14 @@ configure_nginx "${VEGAMART_DOMAIN}"
 
 # Restart services
 restart_pm2 "$current_link"
+
+# Selectively invalidate catalog/vendor/category Redis caches (never FLUSHALL)
+if command -v redis-cli >/dev/null 2>&1 && [[ -n "${REDIS_URL:-}" ]]; then
+    log_info "Invalidating catalog Redis cache namespaces..."
+    for pattern in "vendors:*" "vendor:*" "products:*" "product:*" "categories:*" "category:*"; do
+        redis-cli -u "$REDIS_URL" --scan --pattern "$pattern" | xargs -r redis-cli -u "$REDIS_URL" del >/dev/null 2>&1 || true
+    done
+fi
 
 # Verify health
 log_info "Running post-deployment health checks..."

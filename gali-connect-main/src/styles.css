@@ -237,6 +237,16 @@
   animation: gali-pop 0.35s ease-out both;
 }
 
+/* Passive embedded maps: allow normal vertical scrolling without accidental pan/zoom */
+.vegamart-passive-map .leaflet-container {
+  touch-action: pan-y !important;
+  cursor: default !important;
+}
+.vegamart-passive-map .leaflet-interactive,
+.vegamart-passive-map .leaflet-control-zoom a {
+  cursor: pointer !important;
+}
+
 @media (max-width: 767px) {
   body {
     padding-bottom: calc(72px + env(safe-area-inset-bottom));

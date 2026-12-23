@@ -7,18 +7,26 @@ import { format } from "date-fns";
 
 interface Review {
   id: string;
+  target_type?: "vendor" | "product";
   rating: number;
+  title?: string | null;
   comment: string | null;
   created_at: string;
   user: { id: string; name: string } | null;
   product: { id: string; name: string } | null;
-  order: { id: string; order_number: string } | null;
+  order?: { id: string; order_number: string } | null;
 }
 
 export function VendorReviews() {
-  const { data: reviewsRes, isLoading } = useQuery({
+  const { data: reviewsRes, isLoading, isError, refetch } = useQuery({
     queryKey: ["vendorReviews"],
-    queryFn: () => api.get<any>("/vendors/me/reviews"),
+    queryFn: async () => {
+      const res = await api.get<any>("/vendors/me/reviews");
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to load reviews");
+      }
+      return res;
+    },
   });
 
   const reviews: Review[] = Array.isArray(reviewsRes?.data)
@@ -43,6 +51,23 @@ export function VendorReviews() {
     return (
       <div className="flex items-center justify-center p-12">
         <Loader2 className="h-6 w-6 animate-spin" />
+      </div>
+    );
+  }
+
+  if (isError) {
+    return (
+      <div className="rounded-2xl border border-rose-500/30 bg-rose-500/5 p-8 text-center space-y-2">
+        <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+          Failed to load reviews.
+        </p>
+        <button
+          type="button"
+          onClick={() => refetch()}
+          className="rounded-xl bg-primary text-primary-foreground px-4 py-2 text-xs font-bold"
+        >
+          Try again
+        </button>
       </div>
     );
   }
@@ -126,12 +151,19 @@ export function VendorReviews() {
                       {format(new Date(review.created_at), "MMM d, yyyy")}
                     </span>
                   </div>
-                  {review.product && (
+                  {review.product ? (
                     <p className="text-xs text-muted-foreground">
                       for <span className="font-medium">{review.product.name}</span>
                     </p>
+                  ) : (
+                    <Badge variant="secondary" className="text-[10px]">
+                      Shop Review
+                    </Badge>
                   )}
-                  {review.comment && <p className="text-sm">{review.comment}</p>}
+                  {review.title && <p className="text-xs font-semibold">{review.title}</p>}
+                  {review.comment && (
+                    <p className="text-sm whitespace-pre-wrap break-words">{review.comment}</p>
+                  )}
                 </div>
               ))}
             </div>

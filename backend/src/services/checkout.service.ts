@@ -25,6 +25,7 @@ import { razorpayGateway } from "../payments/razorpay.gateway";
 import { ApiError, NotFoundError } from "../utils/ApiError";
 import { HttpStatus } from "../utils/httpStatus";
 import { haversineDistanceKm } from "../utils/geo";
+import { sha256Hex } from "../utils/crypto";
 import { citiesMatch } from "../utils/geocoding";
 import { generateDeliveryOtp, generateInvoiceNumber, generateOrderNumber } from "../utils/order";
 import { computeCustomerFees } from "../utils/feeCalculator";
@@ -33,6 +34,7 @@ import * as dailyOrderCounterRepo from "../repositories/daily-order-counter.repo
 import { membershipPlanService } from "./membership-plan.service";
 import { analyticsService } from "./analytics.service";
 import { cartFromItems } from "../utils/cart";
+import { getDefaultProductImage } from "../utils/product-image";
 import type { CheckoutPreviewBody, CreateOrderFromCartBody, PlaceOrderBody } from "../validators/checkout.validators";
 
 import { normalizeDeliveryConfigs, type VendorDeliveryConfigs } from "./vendor.service";
@@ -41,6 +43,38 @@ interface VendorGroup {
   vendor_id: string;
   items: cartRepo.CartRow["items"];
   subtotal: number;
+}
+
+async function assertStoreScopedCheckout(
+  storeVendorId: string,
+  vendorIdsInCart: string[],
+): Promise<void> {
+  const storeVendor = await findVendorById(storeVendorId);
+  if (!storeVendor) {
+    throw new NotFoundError("Storefront vendor not found.");
+  }
+  if (storeVendor.status !== "APPROVED") {
+    throw new ApiError(
+      HttpStatus.FORBIDDEN,
+      `${storeVendor.business_name} is currently unavailable.`,
+      { code: "VENDOR_NOT_APPROVED" },
+    );
+  }
+  if (!storeVendor.personal_store_enabled) {
+    throw new ApiError(
+      HttpStatus.FORBIDDEN,
+      `Personal storefront is currently disabled for ${storeVendor.business_name}.`,
+      { code: "PERSONAL_STORE_DISABLED" },
+    );
+  }
+  const hasForeignVendor = vendorIdsInCart.some((vid) => vid !== storeVendorId);
+  if (hasForeignVendor) {
+    throw new ApiError(
+      HttpStatus.BAD_REQUEST,
+      `This personal storefront only supports ordering items from ${storeVendor.business_name}.`,
+      { code: "CROSS_VENDOR_CART_NOT_ALLOWED" },
+    );
+  }
 }
 
 function assertVendorDeliveryZone(
@@ -226,18 +260,31 @@ function startOfToday(): Date {
  * Canonical fingerprint of a checkout request. Any reuse of the same idempotency
  * key with different parameters (address, method, coupon or items) is a conflict.
  */
-function computeRequestHash(userId: string, input: PlaceOrderBody, summary: CheckoutSummary): string {
-  const items = summary.groups
-    .flatMap((g) => g.items.map((i) => `${i.product_id}:${i.quantity}`))
+function computeRequestHashFromGroups(
+  userId: string,
+  input: Pick<PlaceOrderBody, "address_id" | "payment_method" | "coupon_code">,
+  itemsList: Array<{ product_id: string; quantity: number }>,
+): string {
+  const items = itemsList
+    .map((i) => `${i.product_id}:${i.quantity}`)
     .sort()
     .join(",");
-  return [
+  const canonical = [
     userId,
     input.address_id,
     input.payment_method ?? "RAZORPAY",
     input.coupon_code ?? "",
     items,
   ].join("|");
+  return canonical.length <= 120 ? canonical : sha256Hex(canonical);
+}
+
+function computeRequestHash(userId: string, input: PlaceOrderBody, summary: CheckoutSummary): string {
+  return computeRequestHashFromGroups(
+    userId,
+    input,
+    summary.groups.flatMap((g) => g.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity }))),
+  );
 }
 
 function serializeOrder(
@@ -271,6 +318,7 @@ export interface CheckoutSummaryItem {
   name: string;
   unit: string;
   selected_unit?: string | null;
+  selected_image_id?: string | null;
   quantity: number;
   unit_price: number;
   line_total: number;
@@ -334,6 +382,13 @@ export const checkoutService = {
   ): Promise<CheckoutSummary> {
     if (cart.items.length === 0) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "Your cart is empty.", { code: "EMPTY_CART" });
+    }
+
+    if (input.vendor_id) {
+      const cartVendorIds = Array.from(
+        new Set(cart.items.map((item) => item.product.vendor_id).filter(Boolean)),
+      );
+      await assertStoreScopedCheckout(input.vendor_id, cartVendorIds);
     }
 
     const settings = await settingsService.getAllSettings();
@@ -519,27 +574,31 @@ export const checkoutService = {
       summaryGroups.push({
         vendor_id: group.vendor_id,
         vendor_name: vendor.business_name,
-        items: group.items.map((item) => ({
-          product_id: item.product_id,
-          name: item.product.name,
-          unit: item.selected_unit || item.product.unit,
-          selected_unit: item.selected_unit,
-          quantity: item.quantity,
-          unit_price: item.price_snapshot.toNumber(),
-          line_total: item.price_snapshot.toNumber() * item.quantity,
-          image_url:
-            (item.product as any).images?.find((img: any) => img.is_primary)?.url ||
-            (item.product as any).images?.[0]?.url ||
-            (item.product as any).image_url ||
-            null,
-          tax_rate: (() => {
-            const prodTax = (item.product as any).tax_rate != null ? Number((item.product as any).tax_rate) : null;
-            const vendorTax = (vendor as any).tax_rate != null ? Number((vendor as any).tax_rate) : null;
-            if (prodTax != null && prodTax > 0) return prodTax;
-            if (vendorTax != null && vendorTax > 0) return vendorTax;
-            return taxRatePercent;
-          })(),
-        })),
+        items: group.items.map((item) => {
+          const defaultImg = getDefaultProductImage((item.product as any).images);
+          return {
+            product_id: item.product_id,
+            name: item.product.name,
+            unit: item.selected_unit || item.product.unit,
+            selected_unit: item.selected_unit,
+            selected_image_id: (item as any).selected_image_id ?? defaultImg?.id ?? null,
+            quantity: item.quantity,
+            unit_price: item.price_snapshot.toNumber(),
+            line_total: item.price_snapshot.toNumber() * item.quantity,
+            image_url:
+              (item as any).selected_image_url ||
+              defaultImg?.url ||
+              (item.product as any).image_url ||
+              null,
+            tax_rate: (() => {
+              const prodTax = (item.product as any).tax_rate != null ? Number((item.product as any).tax_rate) : null;
+              const vendorTax = (vendor as any).tax_rate != null ? Number((vendor as any).tax_rate) : null;
+              if (prodTax != null && prodTax > 0) return prodTax;
+              if (vendorTax != null && vendorTax > 0) return vendorTax;
+              return taxRatePercent;
+            })(),
+          };
+        }),
         items_subtotal: Math.round(group.subtotal * 100) / 100,
         delivery_fee: Math.round(vendorDeliveryFee * 100) / 100,
         min_order: effectiveMinOrder,
@@ -695,18 +754,55 @@ export const checkoutService = {
   },
 
   async createOrderFromCart(userId: string, input: CreateOrderFromCartBody, req: Request) {
+    if (input.vendor_id) {
+      const previewCart = await cartFromItems(userId, input.items);
+      const itemVendorIds = Array.from(
+        new Set(previewCart.items.map((item) => item.product.vendor_id).filter(Boolean)),
+      );
+      await assertStoreScopedCheckout(input.vendor_id, itemVendorIds);
+    }
+
+    if (input.idempotency_key) {
+      const existing = await checkoutIdempotencyRepo.findByKey(input.idempotency_key, userId);
+      if (existing) {
+        const expectedHash = computeRequestHashFromGroups(
+          userId,
+          input,
+          input.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })),
+        );
+        if (existing.request_hash && existing.request_hash !== expectedHash) {
+          throw new ApiError(HttpStatus.CONFLICT, "Idempotency key was already used for a different request.", {
+            code: "IDEMPOTENCY_REUSE_CONFLICT",
+          });
+        }
+        if (!existing.response) {
+          throw new ApiError(HttpStatus.CONFLICT, "A checkout with this idempotency key is already in progress. Please retry.", {
+            code: "IDEMPOTENCY_IN_PROGRESS",
+          });
+        }
+        return existing.response as unknown as CheckoutResult;
+      }
+    }
+
     const cart = await cartRepo.getOrCreate(userId);
     await cartRepo.clear(cart.id);
     for (const item of input.items) {
       await cartService.addItem(
         userId,
-        { product_id: item.product_id, quantity: item.quantity, selected_unit: item.selected_unit },
+        {
+          product_id: item.product_id,
+          quantity: item.quantity,
+          selected_unit: item.selected_unit,
+          selected_image_id: item.selected_image_id,
+          selected_image_url: item.selected_image_url,
+        },
         req
       );
     }
     return this.placeOrder(
       userId,
       {
+        ...(input.vendor_id ? { vendor_id: input.vendor_id } : {}),
         address_id: input.address_id,
         coupon_code: input.coupon_code,
         delivery_slot: input.delivery_slot,
@@ -720,6 +816,30 @@ export const checkoutService = {
 
   async placeOrder(userId: string, input: PlaceOrderBody, req: Request): Promise<CheckoutResult> {
     const cart = await cartService.getMyCart(userId);
+    const idempotencyKey = input.idempotency_key ?? undefined;
+    if (idempotencyKey) {
+      const existing = await checkoutIdempotencyRepo.findByKey(idempotencyKey, userId);
+      if (existing) {
+        if (cart.items.length > 0) {
+          const preSummaryHash = computeRequestHashFromGroups(
+            userId,
+            input,
+            cart.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })),
+          );
+          if (existing.request_hash && existing.request_hash !== preSummaryHash) {
+            throw new ApiError(HttpStatus.CONFLICT, "Idempotency key was already used for a different request.", {
+              code: "IDEMPOTENCY_REUSE_CONFLICT",
+            });
+          }
+        }
+        if (!existing.response) {
+          throw new ApiError(HttpStatus.CONFLICT, "A checkout with this idempotency key is already in progress. Please retry.", {
+            code: "IDEMPOTENCY_IN_PROGRESS",
+          });
+        }
+        return existing.response as unknown as CheckoutResult;
+      }
+    }
     const groups = groupByVendor(cart);
     const summary = await this.buildSummary(cart, groups, input, userId);
 
@@ -772,7 +892,6 @@ export const checkoutService = {
       }
     }
 
-    const idempotencyKey = input.idempotency_key ?? undefined;
     const paymentMethod = input.payment_method ?? "RAZORPAY";
     const paymentType = input.payment_type ?? "FULL";
     const requestHash = idempotencyKey ? computeRequestHash(userId, input, summary) : null;
@@ -1002,6 +1121,7 @@ export const checkoutService = {
                 product_name: item.name,
                 unit: item.unit,
                 selected_unit: item.selected_unit,
+                selected_image_id: item.selected_image_id ?? null,
                 quantity: item.quantity,
                 unit_price: item.unit_price,
                 total_price: item.line_total,
@@ -1238,6 +1358,7 @@ export const checkoutService = {
   async initiateOnlinePayment(
     userId: string,
     input: {
+      vendor_id?: string;
       address_id: string;
       coupon_code?: string;
       delivery_slot?: string;
@@ -1246,6 +1367,14 @@ export const checkoutService = {
     },
     req: Request
   ) {
+    if (input.vendor_id) {
+      const previewCart = await cartFromItems(userId, input.items);
+      const itemVendorIds = Array.from(
+        new Set(previewCart.items.map((item) => item.product.vendor_id).filter(Boolean)),
+      );
+      await assertStoreScopedCheckout(input.vendor_id, itemVendorIds);
+    }
+
     const cart = await cartRepo.getOrCreate(userId);
     await cartRepo.clear(cart.id);
     for (const item of input.items) {
@@ -1335,11 +1464,18 @@ export const checkoutService = {
   async placeOrderWithVerifiedPayment(
     userId: string,
     input: {
+      vendor_id?: string;
       address_id: string;
       coupon_code?: string;
       delivery_slot?: string;
       payment_type?: "FULL" | "ADVANCE";
-      items: Array<{ product_id: string; quantity: number; selected_unit?: string }>;
+      items: Array<{
+        product_id: string;
+        quantity: number;
+        selected_unit?: string;
+        selected_image_id?: string | null;
+        selected_image_url?: string | null;
+      }>;
     },
     verifiedPayment: {
       razorpay_order_id: string;
@@ -1348,12 +1484,26 @@ export const checkoutService = {
     },
     req: Request
   ): Promise<CheckoutResult> {
+    if (input.vendor_id) {
+      const previewCart = await cartFromItems(userId, input.items);
+      const itemVendorIds = Array.from(
+        new Set(previewCart.items.map((item) => item.product.vendor_id).filter(Boolean)),
+      );
+      await assertStoreScopedCheckout(input.vendor_id, itemVendorIds);
+    }
+
     const cart = await cartRepo.getOrCreate(userId);
     await cartRepo.clear(cart.id);
     for (const item of input.items) {
       await cartService.addItem(
         userId,
-        { product_id: item.product_id, quantity: item.quantity, selected_unit: item.selected_unit },
+        {
+          product_id: item.product_id,
+          quantity: item.quantity,
+          selected_unit: item.selected_unit,
+          selected_image_id: item.selected_image_id,
+          selected_image_url: item.selected_image_url,
+        },
         req
       );
     }
@@ -1451,6 +1601,7 @@ export const checkoutService = {
               product_name: item.name,
               unit: item.unit,
               selected_unit: item.selected_unit,
+              selected_image_id: item.selected_image_id ?? null,
               quantity: item.quantity,
               unit_price: item.unit_price,
               total_price: item.line_total,

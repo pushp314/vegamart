@@ -22,9 +22,11 @@ import { InstallAppBanner } from "../components/system/install-app-banner";
 import { ClientOnly } from "../components/system/client-only";
 import { AuthProvider } from "../context/auth-context";
 import { CartProvider } from "../context/cart-context";
+import { StorefrontScopeProvider, isStorefrontPathname } from "../context/storefront-context";
 import { WishlistProvider } from "../context/wishlist-context";
 import { GlobalNotificationAlertProvider } from "../components/notifications/GlobalNotificationAlertProvider";
 import { CustomerLocationPromptModal } from "../components/marketplace/CustomerLocationPromptModal";
+import { PwaHeadSync } from "../components/system/pwa-head-sync";
 import { Toaster } from "../components/ui/sonner";
 import { checkMaintenanceStatus } from "../lib/api";
 
@@ -224,36 +226,42 @@ function RootComponent() {
     pathname === "/vendor" ||
     pathname.startsWith("/delivery") ||
     pathname.startsWith("/admin");
-  const isFullScreenRoute = isPortalRoute || pathname.startsWith("/search");
+  const isStorefrontRoute = isStorefrontPathname(pathname);
+  const isFullScreenRoute = isPortalRoute || isStorefrontRoute || pathname.startsWith("/search");
 
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <GlobalNotificationAlertProvider>
-          <CartProvider>
-            <WishlistProvider>
-              <ClientOnly>
-                <SplashScreen />
-                <NetworkIndicator />
-                <MaintenanceWatcher />
-              </ClientOnly>
-              {!isFullScreenRoute && <Navbar />}
-              <AnimatedOutlet />
-              <ClientOnly>
-                <InstallAppBanner />
-              </ClientOnly>
-              {!isPortalRoute && (
+        <StorefrontScopeProvider>
+          <GlobalNotificationAlertProvider>
+            <CartProvider>
+              <WishlistProvider>
                 <ClientOnly>
-                  <CustomerLocationPromptModal />
+                  <PwaHeadSync />
+                  <SplashScreen />
+                  <NetworkIndicator />
+                  <MaintenanceWatcher />
                 </ClientOnly>
-              )}
-              {!isPortalRoute && <BottomNav />}
-              <ClientOnly>
-                <Toaster position="top-center" />
-              </ClientOnly>
-            </WishlistProvider>
-          </CartProvider>
-        </GlobalNotificationAlertProvider>
+                {!isFullScreenRoute && <Navbar />}
+                <AnimatedOutlet />
+                {!isStorefrontRoute && (
+                  <ClientOnly>
+                    <InstallAppBanner />
+                  </ClientOnly>
+                )}
+                {!isPortalRoute && !isStorefrontRoute && (
+                  <ClientOnly>
+                    <CustomerLocationPromptModal />
+                  </ClientOnly>
+                )}
+                {!isPortalRoute && !isStorefrontRoute && <BottomNav />}
+                <ClientOnly>
+                  <Toaster position="top-center" />
+                </ClientOnly>
+              </WishlistProvider>
+            </CartProvider>
+          </GlobalNotificationAlertProvider>
+        </StorefrontScopeProvider>
       </AuthProvider>
     </QueryClientProvider>
   );

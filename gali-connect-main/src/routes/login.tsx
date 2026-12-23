@@ -4,7 +4,12 @@ import { ArrowRight, Lock, Mail, Loader2 } from "lucide-react";
 import { Logo } from "@/components/system/logo";
 import { PasswordInput } from "@/components/ui/password-input";
 import { useAuth } from "@/context/auth-context";
+import {
+  setPendingAuthRedirect,
+  useOptionalStorefront,
+} from "@/context/storefront-context";
 import { homePathForRole, getSafeRedirect } from "@/lib/utils";
+import { Store } from "lucide-react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/login")({
@@ -13,22 +18,38 @@ export const Route = createFileRoute("/login")({
 });
 
 function Login() {
+  return <LoginContent />;
+}
+
+export function LoginContent() {
   const navigate = useNavigate();
+  const storefront = useOptionalStorefront();
   const { login, getGoogleAuthUrl, guestLogin } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  const defaultAfterAuth = storefront ? storefront.basePath : null;
+  const signupPath = storefront ? storefront.storePath("/signup") : "/signup";
+  const currentRedirect = getSafeRedirect();
+  const brandName = storefront?.vendor?.business_name || "Vegamart";
+  const vendorLogo =
+    storefront?.vendor?.logo_url ||
+    (storefront?.vendor as unknown as { profile?: { logo_url?: string } })?.profile?.logo_url;
+
   const handleGoogleLogin = async () => {
     try {
+      setPendingAuthRedirect(currentRedirect || defaultAfterAuth);
       const url = await getGoogleAuthUrl();
       if (url) {
         window.location.href = url;
       } else {
+        setPendingAuthRedirect(null);
         toast.error("Failed to generate Google OAuth URL");
       }
     } catch (err) {
+      setPendingAuthRedirect(null);
       toast.error("Google sign in error");
     }
   };
@@ -37,7 +58,7 @@ function Login() {
     try {
       await guestLogin();
       toast.success("Welcome, Guest!");
-      navigate({ to: getSafeRedirect() || "/" });
+      navigate({ to: currentRedirect || defaultAfterAuth || "/" });
     } catch (err) {
       toast.error("Guest login error");
     }
@@ -55,8 +76,14 @@ function Login() {
     setSubmitting(false);
 
     if (res.success) {
-      toast.success("Welcome back to Vegamart!");
-      navigate({ to: getSafeRedirect() || homePathForRole(res.role) });
+      toast.success(`Welcome back to ${brandName}!`);
+      navigate({
+        to:
+          currentRedirect ||
+          (storefront && res.role === "customer"
+            ? storefront.basePath
+            : defaultAfterAuth || homePathForRole(res.role)),
+      });
     } else {
       toast.error(res.message || "Failed to sign in");
     }
@@ -65,19 +92,38 @@ function Login() {
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-5">
       <div className="w-full max-w-md bg-card border rounded-3xl p-6 sm:p-8 shadow-soft">
-        <div className="flex items-center justify-between">
-          <Link to="/" className="inline-flex items-center gap-2 font-display text-lg font-bold">
-            <Logo className="h-9 w-9" />
-            Vegamart
+        <div className="flex items-center justify-between gap-2">
+          <Link
+            to={storefront ? storefront.basePath : "/"}
+            className="inline-flex items-center gap-2 font-display text-lg font-bold min-w-0"
+          >
+            {storefront ? (
+              vendorLogo ? (
+                <img
+                  src={vendorLogo}
+                  alt={brandName}
+                  className="h-9 w-9 rounded-xl object-cover border border-border shrink-0"
+                />
+              ) : (
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-600 text-white shrink-0">
+                  <Store className="h-5 w-5" />
+                </span>
+              )
+            ) : (
+              <Logo className="h-9 w-9 shrink-0" />
+            )}
+            <span className="truncate">{brandName}</span>
           </Link>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground bg-muted px-2.5 py-1 rounded-full">
-            Marketplace
+          <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground bg-muted px-2.5 py-1 rounded-full shrink-0">
+            {storefront ? "Personal Store" : "Marketplace"}
           </span>
         </div>
 
         <h1 className="mt-6 font-display text-2xl font-bold leading-tight">Welcome back</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Sign in to discover vendors and manage orders.
+          {storefront
+            ? `Sign in to shop and manage your orders at ${brandName}.`
+            : "Sign in to discover vendors and manage orders."}
         </p>
 
         {/* Google Sign-in */}
@@ -170,28 +216,34 @@ function Login() {
         </form>
 
         <div className="mt-6 text-center text-xs text-muted-foreground">
-          New to Vegamart?{" "}
-          <Link to="/signup" className="font-semibold text-primary hover:underline">
+          {storefront ? `New to ${brandName}?` : "New to Vegamart?"}{" "}
+          <Link
+            to={signupPath}
+            search={currentRedirect ? ({ redirect: currentRedirect } as never) : undefined}
+            className="font-semibold text-primary hover:underline"
+          >
             Create an account
           </Link>
         </div>
 
-        <div className="mt-4 pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span>Are you a partner or rider?</span>
-          <div className="flex items-center gap-2 font-semibold flex-wrap justify-center">
-            <Link to="/vendor/login" className="text-emerald-700 hover:underline">
-              Vendor Portal
-            </Link>
-            <span>•</span>
-            <Link to="/delivery/login" className="text-indigo-600 font-bold hover:underline">
-              Delivery Portal 🛵
-            </Link>
-            <span>•</span>
-            <Link to="/admin/login" className="text-amber-700 hover:underline">
-              Admin Portal
-            </Link>
+        {!storefront && (
+          <div className="mt-4 pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <span>Are you a partner or rider?</span>
+            <div className="flex items-center gap-2 font-semibold flex-wrap justify-center">
+              <Link to="/vendor/login" className="text-emerald-700 hover:underline">
+                Vendor Portal
+              </Link>
+              <span>•</span>
+              <Link to="/delivery/login" className="text-indigo-600 font-bold hover:underline">
+                Delivery Portal 🛵
+              </Link>
+              <span>•</span>
+              <Link to="/admin/login" className="text-amber-700 hover:underline">
+                Admin Portal
+              </Link>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

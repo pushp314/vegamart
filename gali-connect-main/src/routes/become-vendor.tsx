@@ -32,7 +32,7 @@ function BecomeVendorPage() {
   const [authPassword, setAuthPassword] = useState("");
 
   const [businessName, setBusinessName] = useState("");
-  const [category, setCategory] = useState("vegetables");
+  const [category, setCategory] = useState("");
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [city, setCity] = useState(() => selectedCity || "");
@@ -51,10 +51,10 @@ function BecomeVendorPage() {
     queryKey: ["categories"],
     queryFn: () => api.get<Category[]>("/categories"),
   });
-  const categories = categoriesRes?.data || [];
+  const categories = (categoriesRes?.data || []).filter((c) => c.is_active !== false);
 
   useEffect(() => {
-    if (categories.length > 0 && !categories.some((c) => c.name === category)) {
+    if (categories.length > 0 && !categories.some((c) => c.name.toLowerCase() === category.toLowerCase())) {
       setCategory(categories[0].name);
     }
   }, [categories, category]);
@@ -93,8 +93,10 @@ function BecomeVendorPage() {
       }
 
       // Step 2: Register as a vendor
+      const selectedCatObj = categories.find((c) => c.name === category);
       const res = await api.post("/vendors", {
         business_name: businessName,
+        ...(selectedCatObj ? { category_id: selectedCatObj.id } : {}),
         category,
         roaming: vendorType === "roaming",
         phone,

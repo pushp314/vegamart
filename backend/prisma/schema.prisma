@@ -397,9 +397,10 @@ model Category {
   updated_at  DateTime  @updatedAt
   deleted_at  DateTime?
 
-  parent   Category?  @relation("CategoryHierarchy", fields: [parent_id], references: [id], onDelete: SetNull)
-  children Category[] @relation("CategoryHierarchy")
+  parent   Category?       @relation("CategoryHierarchy", fields: [parent_id], references: [id], onDelete: SetNull)
+  children Category[]      @relation("CategoryHierarchy")
   products Product[]
+  vendors  VendorProfile[]
 
   @@index([parent_id])
   @@index([slug])
@@ -413,6 +414,7 @@ model VendorProfile {
   business_name           String       @db.VarChar(160)
   slug                    String       @unique @db.VarChar(180)
   description             String?      @db.Text
+  category_id             String?      @db.Uuid
   category                String?      @db.VarChar(120)
   tags                    String?      @db.VarChar(300)
   logo_url                String?      @db.VarChar(500)
@@ -442,6 +444,7 @@ model VendorProfile {
   is_open                 Boolean      @default(false)
   is_verified             Boolean      @default(false)
   is_sponsored            Boolean      @default(false)
+  personal_store_enabled  Boolean      @default(false)
   sponsored_until         DateTime?
   sponsored_priority      Int          @default(0)
   status                  VendorStatus @default(PENDING)
@@ -471,7 +474,9 @@ model VendorProfile {
   deleted_at              DateTime?
 
   user               User                    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  vendor_category    Category?               @relation(fields: [category_id], references: [id], onDelete: SetNull)
   membership_plan    VendorMembershipPlan?   @relation(fields: [membership_plan_id], references: [id], onDelete: SetNull)
+  custom_categories  VendorCustomCategory[]
   products           Product[]
   orders             Order[]
   broadcasts         Broadcast[]
@@ -495,6 +500,7 @@ model VendorProfile {
   @@index([status])
   @@index([city, state])
   @@index([is_open])
+  @@index([category_id])
   @@index([membership_plan_id])
   @@map("vendor_profiles")
 }
@@ -679,11 +685,28 @@ model KycRecord {
   @@map("kyc_records")
 }
 
+model VendorCustomCategory {
+  id         String   @id @default(uuid()) @db.Uuid
+  vendor_id  String   @db.Uuid
+  name       String   @db.VarChar(120)
+  image_url  String?  @db.VarChar(500)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  vendor   VendorProfile @relation(fields: [vendor_id], references: [id], onDelete: Cascade)
+  products Product[]
+
+  @@unique([vendor_id, name])
+  @@index([vendor_id])
+  @@map("vendor_custom_categories")
+}
+
 model Product {
-  id             String    @id @default(uuid()) @db.Uuid
-  vendor_id      String    @db.Uuid
-  category_id    String    @db.Uuid
-  subcategory_id String?   @db.Uuid
+  id                        String    @id @default(uuid()) @db.Uuid
+  vendor_id                 String    @db.Uuid
+  category_id               String    @db.Uuid
+  subcategory_id            String?   @db.Uuid
+  vendor_custom_category_id String?   @db.Uuid
   name           String    @db.VarChar(160)
   slug           String    @db.VarChar(200)
   description    String?   @db.Text
@@ -706,9 +729,10 @@ model Product {
   updated_at     DateTime  @updatedAt
   deleted_at     DateTime?
 
-  vendor         VendorProfile      @relation(fields: [vendor_id], references: [id], onDelete: Cascade)
-  category       Category           @relation(fields: [category_id], references: [id], onDelete: Restrict)
-  images         ProductImage[]
+  vendor                 VendorProfile         @relation(fields: [vendor_id], references: [id], onDelete: Cascade)
+  category               Category              @relation(fields: [category_id], references: [id], onDelete: Restrict)
+  vendor_custom_category VendorCustomCategory? @relation(fields: [vendor_custom_category_id], references: [id], onDelete: SetNull)
+  images                 ProductImage[]
   inventory      InventoryItem[]
   cart_items     CartItem[]
   wishlist_items WishlistItem[]
@@ -721,6 +745,7 @@ model Product {
   @@unique([vendor_id, slug])
   @@index([category_id])
   @@index([subcategory_id])
+  @@index([vendor_custom_category_id])
   @@index([is_active])
   @@index([is_featured])
   @@index([name])
@@ -821,12 +846,14 @@ model Cart {
 }
 
 model CartItem {
-  id             String   @id @default(uuid()) @db.Uuid
-  cart_id        String   @db.Uuid
-  product_id     String   @db.Uuid
-  quantity       Int      @default(1)
-  selected_unit  String?  @db.VarChar(50)
-  price_snapshot Decimal  @db.Decimal(10, 2)
+  id                 String   @id @default(uuid()) @db.Uuid
+  cart_id            String   @db.Uuid
+  product_id         String   @db.Uuid
+  quantity           Int      @default(1)
+  selected_unit      String?  @db.VarChar(50)
+  selected_image_id  String?  @db.Uuid
+  selected_image_url String?  @db.VarChar(500)
+  price_snapshot     Decimal  @db.Decimal(10, 2)
   created_at     DateTime @default(now())
   updated_at     DateTime @updatedAt
 
@@ -999,10 +1026,11 @@ model OrderItem {
   unit          String   @db.VarChar(50)
   quantity      Int      @default(1)
   status        String   @default("active") @db.VarChar(50) // active, rejected
-  selected_unit String?  @db.VarChar(50)
-  unit_price    Decimal  @db.Decimal(10, 2)
-  total_price   Decimal  @db.Decimal(10, 2)
-  image_url     String?  @db.VarChar(500)
+  selected_unit     String?  @db.VarChar(50)
+  unit_price        Decimal  @db.Decimal(10, 2)
+  total_price       Decimal  @db.Decimal(10, 2)
+  selected_image_id String?  @db.Uuid
+  image_url         String?  @db.VarChar(500)
   created_at    DateTime @default(now())
 
   order   Order   @relation(fields: [order_id], references: [id], onDelete: Cascade)

@@ -32,7 +32,7 @@ import {
   updateOrderRiderLocation,
   completeRiderOrderWithOtp,
 } from "../../controllers/delivery.controller";
-import { authenticate, optionalAuthenticate } from "../../middlewares/auth.middleware";
+import { authenticate, authenticateOrRiderToken } from "../../middlewares/auth.middleware";
 import { requireRole } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate";
 import { ROLES } from "../../constants/roles";
@@ -187,17 +187,17 @@ router.post(
   confirmCashPayment
 );
 router.post("/delivery/me/kyc", authenticate, requireRole(ROLES.DELIVERY_PARTNER), validate({ body: deliveryKycSchema }), submitDeliveryKyc);
-router.get("/delivery/order/:id/tracking", optionalAuthenticate, validate({ params: orderIdAliasParamsSchema }), getDeliveryTracking);
-router.get("/delivery/orders/:id/tracking", optionalAuthenticate, validate({ params: orderIdAliasParamsSchema }), getDeliveryTracking);
+router.get("/delivery/order/:id/tracking", authenticateOrRiderToken, validate({ params: orderIdAliasParamsSchema }), getDeliveryTracking);
+router.get("/delivery/orders/:id/tracking", authenticateOrRiderToken, validate({ params: orderIdAliasParamsSchema }), getDeliveryTracking);
 router.post(
   "/delivery/order/:id/location",
-  optionalAuthenticate,
+  authenticateOrRiderToken,
   validate({ params: orderIdAliasParamsSchema, body: deliveryLocationSchema }),
   updateOrderRiderLocation
 );
 router.post(
   "/delivery/order/:id/complete-otp",
-  optionalAuthenticate,
+  authenticateOrRiderToken,
   validate({ params: orderIdAliasParamsSchema, body: deliveredOtpSchema }),
   completeRiderOrderWithOtp
 );

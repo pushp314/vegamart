@@ -4,6 +4,7 @@ import { VendorStatus, Prisma } from "@prisma/client";
 import { AUDIT_ACTIONS } from "../constants/auth";
 import { auditService } from "./audit.service";
 import { vendorService } from "./vendor.service";
+import { vendorCustomCategoryService } from "./vendor-custom-category.service";
 import * as productRepo from "../repositories/product.repository";
 import {
   upsertInventory,
@@ -15,6 +16,7 @@ import { cacheService } from "../database/cache";
 import prisma from "../database/prisma";
 import { deleteObject, extractKeyFromUrl } from "../storage/r2.client";
 import { ApiError, ConflictError, ForbiddenError } from "../utils/ApiError";
+import { dedupeById } from "../utils/category-filter";
 import { HttpStatus } from "../utils/httpStatus";
 import { uniqueSlug } from "../utils/slug";
 import type {
@@ -96,6 +98,13 @@ export const productService = {
       }
     }
 
+    if (input.vendor_custom_category_id) {
+      await vendorCustomCategoryService.assertOwnedCategory(
+        input.vendor_custom_category_id,
+        vendor.id,
+      );
+    }
+
     const existingSlugs = await productRepo.listSlugs(vendor.id);
     const slug = uniqueSlug(input.name, existingSlugs);
 
@@ -103,9 +112,15 @@ export const productService = {
       vendor_id: vendor.id,
       category_id: input.category_id,
       subcategory_id: input.subcategory_id ?? null,
+      ...(input.vendor_custom_category_id !== undefined
+        ? { vendor_custom_category_id: input.vendor_custom_category_id }
+        : {}),
       name: input.name.trim(),
       slug,
-      description: input.description ?? null,
+      description:
+        input.description && input.description.trim().length > 0
+          ? input.description.replace(/\r\n?/g, "\n")
+          : null,
       price: input.price,
       mrp: input.mrp ?? input.price,
       tax_rate: input.tax_rate ?? 0,
@@ -127,6 +142,9 @@ export const productService = {
     }).catch(() => {});
 
     await cacheService.invalidateNamespace("product");
+    if (input.vendor_custom_category_id) {
+      await cacheService.invalidateNamespace("vendor");
+    }
 
     realtime.publishShopProductUpdate(product.vendor_id, product.id, {
       stock: product.stock,
@@ -180,8 +198,22 @@ export const productService = {
     if (input.category_id !== undefined) data.category_id = input.category_id;
     if (input.subcategory_id !== undefined)
       data.subcategory_id = input.subcategory_id;
+    if (input.vendor_custom_category_id !== undefined) {
+      if (input.vendor_custom_category_id === null) {
+        data.vendor_custom_category = { disconnect: true };
+      } else {
+        await vendorCustomCategoryService.assertOwnedCategory(
+          input.vendor_custom_category_id,
+          product.vendor_id,
+        );
+        data.vendor_custom_category = { connect: { id: input.vendor_custom_category_id } };
+      }
+    }
     if (input.description !== undefined)
-      data.description = input.description || null;
+      data.description =
+        input.description && input.description.trim().length > 0
+          ? input.description.replace(/\r\n?/g, "\n")
+          : null;
     if (input.price !== undefined) data.price = input.price;
     if (input.mrp !== undefined) data.mrp = input.mrp;
     if (input.tax_rate !== undefined) data.tax_rate = input.tax_rate;
@@ -220,6 +252,9 @@ export const productService = {
 
     const updated = await productRepo.findById(product.id);
     await cacheService.invalidateNamespace("product");
+    if (input.vendor_custom_category_id !== undefined) {
+      await cacheService.invalidateNamespace("vendor");
+    }
 
     if (updated) {
       realtime.publishShopProductUpdate(updated.vendor_id, updated.id, {
@@ -306,6 +341,9 @@ async list(query: {
     vendor_id?: string;
     category_id?: string;
     subcategory_id?: string;
+    vendor_custom_category_id?: string;
+    vendor_category_id?: string;
+    vendor_category?: string;
     min_price?: number;
     max_price?: number;
     is_vegetarian?: string;
@@ -327,6 +365,11 @@ async list(query: {
           vendorId: query.vendor_id,
           categoryId: query.category_id,
           subcategoryId: query.subcategory_id,
+          ...(query.vendor_custom_category_id !== undefined
+            ? { vendorCustomCategoryId: query.vendor_custom_category_id }
+            : {}),
+          ...(query.vendor_category_id !== undefined ? { vendorCategoryId: query.vendor_category_id } : {}),
+          ...(query.vendor_category !== undefined ? { vendorCategory: query.vendor_category } : {}),
           minPrice: query.min_price,
           maxPrice: query.max_price,
           isVegetarian:
@@ -356,7 +399,7 @@ async list(query: {
 
     if (!cacheable) {
       const { rows, total } = await load();
-      return { rows, total, page, perPage };
+      return { rows: dedupeById(rows), total, page, perPage };
     }
 
     return cacheService
@@ -365,11 +408,11 @@ async list(query: {
         key,
         async () => {
           const { rows, total } = await load();
-          return { rows, total };
+          return { rows: dedupeById(rows), total };
         },
       )
       .then((cached) => ({
-        rows: cached?.rows ?? [],
+        rows: dedupeById(cached?.rows ?? []),
         total: cached?.total ?? 0,
         page,
         perPage,
@@ -440,11 +483,27 @@ async list(query: {
 
   async getById(
     productId: string,
-    includeInactive = false,
+    includeInactiveOrOptions:
+      | boolean
+      | { includeInactive?: boolean; vendorId?: string } = false,
   ): Promise<productRepo.ProductRow> {
+    const includeInactive =
+      typeof includeInactiveOrOptions === "boolean"
+        ? includeInactiveOrOptions
+        : Boolean(includeInactiveOrOptions.includeInactive);
+    const vendorId =
+      typeof includeInactiveOrOptions === "object" && includeInactiveOrOptions !== null
+        ? includeInactiveOrOptions.vendorId
+        : undefined;
+
     if (includeInactive) {
-      return this.getByIdUncached(productId, true);
+      return this.getByIdUncached(productId, true, vendorId);
     }
+
+    if (vendorId) {
+      return this.getByIdUncached(productId, false, vendorId);
+    }
+
     const product = await cacheService.remember<productRepo.ProductRow>(
       "product",
       `detail:${productId}`,
@@ -456,6 +515,7 @@ async list(query: {
   async getByIdUncached(
     productId: string,
     includeInactive: boolean,
+    vendorId?: string,
   ): Promise<productRepo.ProductRow> {
     const product = await productRepo.findById(productId);
     if (!product) {
@@ -463,12 +523,18 @@ async list(query: {
         code: "NOT_FOUND",
       });
     }
+    if (vendorId && product.vendor_id !== vendorId) {
+      throw new ApiError(HttpStatus.NOT_FOUND, "Product not found in this store.", {
+        code: "NOT_FOUND",
+      });
+    }
+    const disallowClosedVendor = !vendorId;
     if (
       !includeInactive &&
       (!product.is_active ||
         !product.is_available ||
-        product.vendor?.status !== "APPROVED" ||
-        product.vendor?.is_open === false)
+        product.vendor?.status !== VendorStatus.APPROVED ||
+        (disallowClosedVendor && product.vendor?.is_open === false))
     ) {
       throw new ApiError(HttpStatus.NOT_FOUND, "Product not found.", {
         code: "NOT_FOUND",
@@ -484,6 +550,7 @@ async list(query: {
       per_page?: number;
       q?: string;
       include_inactive?: string;
+      vendor_custom_category_id?: string;
     },
   ) {
     const vendor = await vendorService.getMyVendor(userId);
@@ -496,6 +563,7 @@ async list(query: {
       query.q,
       (page - 1) * perPage,
       perPage,
+      query.vendor_custom_category_id,
     );
     return { rows, total, page, perPage };
   },

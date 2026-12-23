@@ -50,7 +50,7 @@ import type { VendorKycBody, RingBellBody } from "../validators/integration.vali
  *         description: Paginated vendor list.
  */
 export const listVendors = asyncHandler(async (req: Request, res: Response) => {
-  const query = req.query as { page?: string; per_page?: string; q?: string; city?: string; category?: string; category_id?: string; is_open?: string };
+  const query = req.query as { page?: string; per_page?: string; q?: string; city?: string; category?: string; category_id?: string; subcategory_id?: string; is_open?: string };
   const result = await vendorService.list({
     page: query.page ? Number(query.page) : undefined,
     per_page: query.per_page ? Number(query.per_page) : undefined,
@@ -58,6 +58,7 @@ export const listVendors = asyncHandler(async (req: Request, res: Response) => {
     city: query.city,
     category: query.category,
     category_id: query.category_id,
+    subcategory_id: query.subcategory_id,
     is_open: query.is_open,
   });
   return sendSuccess(res, result.rows, {
@@ -95,7 +96,7 @@ export const listVendors = asyncHandler(async (req: Request, res: Response) => {
  *         description: Vendors sorted by distance.
  */
 export const nearbyVendors = asyncHandler(async (req: Request, res: Response) => {
-  const query = req.query as { lat?: string; lng?: string; radius?: string; city?: string; category?: string; is_open?: string; page?: string; per_page?: string };
+  const query = req.query as { lat?: string; lng?: string; radius?: string; city?: string; category?: string; category_id?: string; is_open?: string; page?: string; per_page?: string };
   const lat = Number(query.lat);
   const lng = Number(query.lng);
   const radius = query.radius ? Number(query.radius) : 10;
@@ -104,6 +105,7 @@ export const nearbyVendors = asyncHandler(async (req: Request, res: Response) =>
   const result = await vendorService.nearby(lat, lng, radius, {
     city: query.city,
     category: query.category,
+    category_id: query.category_id,
     isOpen: query.is_open !== undefined ? query.is_open === "true" : undefined,
     page,
     perPage,
@@ -347,6 +349,13 @@ export const getVendorBySlug = asyncHandler(async (req: Request, res: Response) 
   const vendor = await vendorService.getBySlug(req.params.slug as string);
   await analyticsService.trackStoreView(vendor.id);
   return sendSuccess(res, vendor);
+});
+
+export const getVendorManifestBySlug = asyncHandler(async (req: Request, res: Response) => {
+  const manifest = await vendorService.getManifestBySlug(req.params.slug as string);
+  res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  return res.status(200).json(manifest);
 });
 
 /**
@@ -826,6 +835,18 @@ export const createSuspensionAppeal = asyncHandler(async (req: Request, res: Res
 export const ringBell = asyncHandler(async (req: Request, res: Response) => {
   const data = await vendorService.ringBell(req.params.vendor_id as string, req.body as RingBellBody, req);
   return sendSuccess(res, data, { message: "Bell rung! The vendor has been notified." });
+});
+
+export const getVendorReviews = asyncHandler(async (req: Request, res: Response) => {
+  const { vendor_id } = req.params as { vendor_id: string };
+  const query = req.query as { page?: number; per_page?: number };
+  const data = await vendorService.listReviews(vendor_id, {
+    page: query.page ? Number(query.page) : undefined,
+    per_page: query.per_page ? Number(query.per_page) : undefined,
+  });
+  return sendSuccess(res, { reviews: data.reviews, summary: data.summary }, {
+    pagination: buildPaginationMeta({ page: data.page, per_page: data.per_page }, data.total),
+  });
 });
 
 export const createVendorReview = asyncHandler(async (req: Request, res: Response) => {

@@ -1,6 +1,12 @@
 import type { Prisma } from "@prisma/client";
 
 import prisma from "../database/prisma";
+import {
+  dedupeById,
+  normalizeCategoryToken,
+  resolveCategoryInfo,
+  vendorCategoryFilter,
+} from "../utils/category-filter";
 import { calculateStoreAvailability } from "../utils/store-schedule";
 
 const baseSelect = {
@@ -8,6 +14,14 @@ const baseSelect = {
   vendor_id: true,
   category_id: true,
   subcategory_id: true,
+  vendor_custom_category_id: true,
+  vendor_custom_category: {
+    select: {
+      id: true,
+      name: true,
+      image_url: true,
+    },
+  },
   name: true,
   slug: true,
   description: true,
@@ -41,6 +55,18 @@ const baseSelect = {
     select: {
       id: true,
       business_name: true,
+      slug: true,
+      personal_store_enabled: true,
+      category_id: true,
+      category: true,
+      vendor_category: {
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          parent_id: true,
+        },
+      },
       logo_url: true,
       status: true,
       is_sponsored: true,
@@ -65,6 +91,12 @@ export type ProductRow = {
   vendor_id: string;
   category_id: string;
   subcategory_id: string | null;
+  vendor_custom_category_id?: string | null;
+  vendor_custom_category?: {
+    id: string;
+    name: string;
+    image_url: string | null;
+  } | null;
   name: string;
   slug: string;
   description: string | null;
@@ -94,6 +126,14 @@ export type ProductRow = {
   vendor?: {
     id: string;
     business_name: string;
+    category_id?: string | null;
+    category?: string | null;
+    vendor_category?: {
+      id: string;
+      name: string;
+      slug: string;
+      parent_id: string | null;
+    } | null;
     logo_url: string | null;
     status: import("@prisma/client").VendorStatus;
     is_sponsored?: boolean;
@@ -116,6 +156,9 @@ export type ProductRow = {
 function mapRow(row: unknown): ProductRow {
   const p = row as any;
   if (p && p.vendor) {
+    if (p.vendor.vendor_category?.name) {
+      p.vendor.category = p.vendor.vendor_category.name;
+    }
     const availability = calculateStoreAvailability(p.vendor);
     p.vendor.is_open = availability.isOpen;
     p.vendor.store_availability = availability;
@@ -167,6 +210,9 @@ export interface ProductListFilter {
   vendorId?: string;
   categoryId?: string;
   subcategoryId?: string;
+  vendorCustomCategoryId?: string;
+  vendorCategoryId?: string;
+  vendorCategory?: string;
   minPrice?: number;
   maxPrice?: number;
   isVegetarian?: boolean;
@@ -185,6 +231,30 @@ export async function listProducts(
   take: number,
 ): Promise<{ rows: ProductRow[]; total: number }> {
   const where: Prisma.ProductWhereInput = { deleted_at: null };
+  const andConditions: Prisma.ProductWhereInput[] = [];
+  const vendorAndConditions: Prisma.VendorProfileWhereInput[] = [];
+
+  if (filter.vendorCategoryId) {
+    const info = await resolveCategoryInfo(filter.vendorCategoryId);
+    if (info !== null) {
+      if (info.empty) {
+        return { rows: [], total: 0 };
+      }
+      vendorAndConditions.push(vendorCategoryFilter(info.categoryIds, info.tokens));
+    } else {
+      vendorAndConditions.push({ category_id: filter.vendorCategoryId });
+    }
+  }
+  if (filter.vendorCategory && normalizeCategoryToken(filter.vendorCategory) !== "all") {
+    const trimmed = filter.vendorCategory.trim();
+    vendorAndConditions.push({
+      OR: [
+        { vendor_category: { name: { equals: trimmed, mode: "insensitive" } } },
+        { vendor_category: { slug: { equals: trimmed, mode: "insensitive" } } },
+        { category_id: null, category: { equals: trimmed, mode: "insensitive" } },
+      ],
+    });
+  }
 
   if (!filter.includeInactive) {
     where.is_active = true;
@@ -201,11 +271,31 @@ export async function listProducts(
     if (!filter.vendorId && filter.vendorIsOpen !== false) {
       vendorFilter.is_open = true;
     }
+    if (vendorAndConditions.length > 0) {
+      vendorFilter.AND = vendorAndConditions;
+    }
     where.vendor = vendorFilter;
+  } else if (vendorAndConditions.length > 0) {
+    where.vendor = { deleted_at: null, AND: vendorAndConditions };
   }
+
   if (filter.vendorId) where.vendor_id = filter.vendorId;
   if (filter.categoryId) where.category_id = filter.categoryId;
-  if (filter.subcategoryId) where.subcategory_id = filter.subcategoryId;
+  if (filter.vendorCustomCategoryId) {
+    where.vendor_custom_category_id = filter.vendorCustomCategoryId;
+  }
+  if (filter.subcategoryId) {
+    if (filter.vendorCategoryId) {
+      andConditions.push({
+        OR: [
+          { subcategory_id: filter.subcategoryId },
+          { category_id: filter.subcategoryId },
+        ],
+      });
+    } else {
+      where.subcategory_id = filter.subcategoryId;
+    }
+  }
   if (filter.tag) where.tag = filter.tag;
   if (filter.isVegetarian !== undefined)
     where.is_vegetarian = filter.isVegetarian;
@@ -219,15 +309,20 @@ export async function listProducts(
   if (filter.q) {
     const qClean = filter.q.trim();
     if (qClean) {
-      where.OR = [
-        { name: { contains: qClean, mode: "insensitive" } },
-        { slug: { contains: qClean, mode: "insensitive" } },
-        { description: { contains: qClean, mode: "insensitive" } },
-        { tag: { contains: qClean, mode: "insensitive" } },
-        { search_vector: { contains: qClean, mode: "insensitive" } },
-        { category: { name: { contains: qClean, mode: "insensitive" } } },
-      ];
+      andConditions.push({
+        OR: [
+          { name: { contains: qClean, mode: "insensitive" } },
+          { slug: { contains: qClean, mode: "insensitive" } },
+          { description: { contains: qClean, mode: "insensitive" } },
+          { tag: { contains: qClean, mode: "insensitive" } },
+          { search_vector: { contains: qClean, mode: "insensitive" } },
+          { category: { name: { contains: qClean, mode: "insensitive" } } },
+        ],
+      });
     }
+  }
+  if (andConditions.length > 0) {
+    where.AND = andConditions;
   }
 
   const orderBy = buildOrderBy(filter.sort);
@@ -241,7 +336,7 @@ export async function listProducts(
     }),
     prisma.product.count({ where }),
   ]);
-  return { rows: rows.map(mapRow), total };
+  return { rows: dedupeById(rows.map(mapRow)), total };
 }
 
 export async function listProductsAdmin(
@@ -253,6 +348,9 @@ export async function listProductsAdmin(
 
   if (filter.vendorId) where.vendor_id = filter.vendorId;
   if (filter.categoryId) where.category_id = filter.categoryId;
+  if (filter.vendorCustomCategoryId) {
+    where.vendor_custom_category_id = filter.vendorCustomCategoryId;
+  }
   if (filter.isActive !== undefined) where.is_active = filter.isActive;
   if (filter.isFeatured !== undefined) where.is_featured = filter.isFeatured;
   if (filter.isAvailable !== undefined) where.is_available = filter.isAvailable;
@@ -294,6 +392,7 @@ export async function listByVendor(
   q: string | undefined,
   skip: number,
   take: number,
+  vendorCustomCategoryId?: string,
 ): Promise<{ rows: ProductRow[]; total: number }> {
   const where: Prisma.ProductWhereInput = {
     vendor_id: vendorId,
@@ -301,6 +400,9 @@ export async function listByVendor(
   };
   if (!includeInactive) {
     where.is_active = true;
+  }
+  if (vendorCustomCategoryId) {
+    where.vendor_custom_category_id = vendorCustomCategoryId;
   }
   if (q) {
     where.OR = [
@@ -480,6 +582,7 @@ export async function createProduct(data: {
   vendor_id: string;
   category_id: string;
   subcategory_id?: string | null;
+  vendor_custom_category_id?: string | null;
   name: string;
   slug: string;
   description?: string | null;
@@ -502,6 +605,7 @@ export async function createProduct(data: {
       vendor_id: data.vendor_id,
       category_id: data.category_id,
       subcategory_id: data.subcategory_id ?? null,
+      vendor_custom_category_id: data.vendor_custom_category_id ?? null,
       name: data.name,
       slug: data.slug,
       description: data.description ?? null,

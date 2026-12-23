@@ -33,8 +33,8 @@ describe("file-validation", () => {
   });
 
   describe("maxSizeFor", () => {
-    it("caps images at 5 MB and documents at 10 MB", () => {
-      expect(maxSizeFor("image")).toBe(5 * 1024 * 1024);
+    it("caps images at 50 MB and documents at 10 MB", () => {
+      expect(maxSizeFor("image")).toBe(50 * 1024 * 1024);
       expect(maxSizeFor("document")).toBe(10 * 1024 * 1024);
     });
   });

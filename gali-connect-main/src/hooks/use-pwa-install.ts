@@ -8,6 +8,13 @@ type BIPEvent = Event & {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 };
 
+export type PwaBrowserKind =
+  | "chromium"
+  | "ios_safari"
+  | "mac_safari"
+  | "android_other"
+  | "unsupported";
+
 let deferredInstallPrompt: BIPEvent | null = null;
 const listeners = new Set<() => void>();
 
@@ -27,7 +34,7 @@ if (typeof window !== "undefined") {
   });
 }
 
-function isStandalonePwa() {
+export function isStandalonePwa(): boolean {
   if (typeof window === "undefined") return false;
   return (
     window.matchMedia?.("(display-mode: standalone)").matches ||
@@ -35,15 +42,55 @@ function isStandalonePwa() {
   );
 }
 
-function isIOSPwa() {
+function isIOSPwa(): boolean {
   if (typeof navigator === "undefined") return false;
   return /iPhone|iPad|iPod/i.test(navigator.userAgent) && !/CriOS|FxiOS/i.test(navigator.userAgent);
+}
+
+function isSecureInstallContext(): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.isSecureContext ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1"
+  );
+}
+
+function detectBrowserKind(): PwaBrowserKind {
+  if (typeof navigator === "undefined") return "unsupported";
+  if (!isSecureInstallContext()) return "unsupported";
+
+  const ua = navigator.userAgent;
+  if (isIOSPwa()) return "ios_safari";
+
+  // In-app WebViews cannot install PWAs reliably
+  if (/FBAN|FBAV|Instagram|Line\/|MicroMessenger/i.test(ua)) {
+    return "unsupported";
+  }
+
+  // Chromium desktop/Android browsers (Chrome, Edge, Brave, Samsung Internet, Opera)
+  if (/Chrome\/|Chromium\/|Edg\/|EdgA\/|SamsungBrowser\/|OPR\//i.test(ua)) {
+    return "chromium";
+  }
+
+  // macOS Safari (supports File -> Add to Dock on macOS Sonoma+)
+  if (/Macintosh/i.test(ua) && /Safari\//i.test(ua) && !/Chrome|Chromium/i.test(ua)) {
+    return "mac_safari";
+  }
+
+  // Other Android browsers (Firefox Android supports Add to Home screen / Install)
+  if (/Android/i.test(ua) && /Firefox\//i.test(ua)) {
+    return "android_other";
+  }
+
+  return "unsupported";
 }
 
 export function usePwaInstall() {
   const [deferred, setDeferred] = useState<BIPEvent | null>(null);
   const [standalone, setStandalone] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
+  const [browserKind, setBrowserKind] = useState<PwaBrowserKind>("unsupported");
   const [isDismissed, setIsDismissed] = useState(true);
   const [mounted, setMounted] = useState(false);
 
@@ -52,7 +99,8 @@ export function usePwaInstall() {
     setDeferred(deferredInstallPrompt);
     setStandalone(isStandalonePwa());
     setIsIOS(isIOSPwa());
-    
+    setBrowserKind(detectBrowserKind());
+
     const sync = () => setDeferred(deferredInstallPrompt);
     listeners.add(sync);
     const checkDismissed = () => {
@@ -79,6 +127,7 @@ export function usePwaInstall() {
   };
 
   const canInstall = Boolean(deferred);
+  const isInstallSupported = mounted && !standalone && (canInstall || browserKind !== "unsupported");
 
   const dismiss = useCallback(() => {
     localStorage.setItem(DISMISS_KEY, String(Date.now()));
@@ -87,8 +136,11 @@ export function usePwaInstall() {
   }, []);
 
   return {
+    mounted,
     canInstall,
     isIOS,
+    browserKind,
+    isInstallSupported,
     isStandalone: standalone,
     showInstallOption: mounted && !standalone && (canInstall || isIOS),
     isDismissed: mounted ? isDismissed : true,

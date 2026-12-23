@@ -23,12 +23,15 @@ import { toast } from "sonner";
 
 import { useCart } from "@/context/cart-context";
 import { useAuth } from "@/context/auth-context";
+import { useOptionalStorefront } from "@/context/storefront-context";
 import {
   getDeliveryOptionInfo,
   getPaymentMethodInfo,
   getOrderStatusInfo,
 } from "@/lib/order-helpers";
 import { OrderInvoiceModal } from "@/components/orders/OrderInvoiceModal";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 import {
   Dialog,
   DialogContent,
@@ -62,6 +65,8 @@ function Orders() {
   return <OrdersList />;
 }
 
+export { OrdersList as OrdersContent };
+
 const ACTIVE_STATUSES = [
   "pending",
   "booked",
@@ -88,8 +93,13 @@ function OrdersList() {
   const [invoiceOrder, setInvoiceOrder] = useState<any | null>(null);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const storefront = useOptionalStorefront();
   const { user, isAuthenticated, isGuest, role, isLoading: authLoading } = useAuth();
   const { addToCart, clearCart } = useCart();
+
+  const loginPath = storefront ? storefront.storePath("/login") : "/login";
+  const historyPath = storefront ? storefront.storePath("/orders/history") : "/orders/history";
+  const cartPath = storefront ? storefront.storePath("/cart") : "/cart";
 
   const cancelMutation = useMutation({
     mutationFn: (id: string) =>
@@ -134,10 +144,15 @@ function OrdersList() {
     }
   };
 
-  const ordersEndpoint = role === "vendor" ? "/vendors/orders" : "/orders";
+  const ordersEndpoint =
+    role === "vendor"
+      ? "/vendors/orders"
+      : storefront?.vendor?.id
+        ? `/orders?vendor_id=${storefront.vendor.id}`
+        : "/orders";
 
   const { data: res, isLoading } = useQuery({
-    queryKey: ["orders", role],
+    queryKey: ["orders", role, storefront?.vendor?.id ?? "all"],
     queryFn: () => api.get<any[]>(ordersEndpoint),
     enabled: !!user && !isGuest,
   });
@@ -177,7 +192,12 @@ function OrdersList() {
           </p>
           <div className="mt-6 w-full space-y-3">
             <Link
-              to="/login"
+              to={loginPath}
+              search={
+                storefront
+                  ? ({ redirect: storefront.storePath("/orders") } as never)
+                  : undefined
+              }
               className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-sm h-12 shadow-md hover:bg-primary/90"
             >
               Log In to Continue <ArrowRight className="h-4 w-4" />
@@ -200,7 +220,7 @@ function OrdersList() {
         back={false}
         right={
           <Link
-            to="/orders/history"
+            to={historyPath}
             className="inline-flex items-center gap-1 rounded-full bg-card border px-3 py-2 text-xs font-bold text-primary hover:bg-muted transition-colors"
           >
             History
@@ -220,10 +240,12 @@ function OrdersList() {
               </div>
               <h1 className="mt-6 font-display text-2xl font-bold">No active orders</h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                You don't have any orders in progress. Start exploring vendors near you!
+                {storefront
+                  ? `You don't have any active orders with ${storefront.vendor.business_name}.`
+                  : "You don't have any orders in progress. Start exploring vendors near you!"}
               </p>
               <Link
-                to="/orders/history"
+                to={historyPath}
                 className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-primary hover:underline"
               >
                 View order history →
@@ -258,23 +280,34 @@ function OrdersList() {
                 const canCancel = statusLower === "pending" && !isAccepted;
                 const canRefund = statusLower === "delivered";
                 const handleReorder = () => {
-                  const products: any[] = (o.items || []).map((item: any) => ({
-                    id: item.product_id,
-                    name: item.product_name || item.name || "Item",
-                    price: Number(item.unit_price ?? item.price ?? 0),
-                    mrp: Number(item.mrp ?? item.unit_price ?? item.price ?? 0),
-                    unit: item.unit || "",
-                    vendor_id: o.vendor_id,
-                    images: item.image_url ? [{ url: item.image_url }] : [],
-                  }));
+                  const products: any[] = (o.items || []).map((item: any) => {
+                    const resolvedImg = resolveOrderItemImage(item);
+                    return {
+                      product: {
+                        id: item.product_id,
+                        name: item.product_name || item.name || "Item",
+                        price: Number(item.unit_price ?? item.price ?? 0),
+                        mrp: Number(item.mrp ?? item.unit_price ?? item.price ?? 0),
+                        unit: item.selected_unit || item.unit || "",
+                        vendor_id: o.vendor_id,
+                        images: resolvedImg ? [{ url: resolvedImg }] : [],
+                      },
+                      variant: item.selected_unit || item.unit || undefined,
+                      selectedImage: resolvedImg
+                        ? { id: item.selected_image_id ?? undefined, url: resolvedImg }
+                        : undefined,
+                    };
+                  });
                   if (products.length === 0) {
                     toast.error("This order has no items to reorder");
                     return;
                   }
                   clearCart();
-                  products.forEach((p) => addToCart(p, 1));
+                  products.forEach((entry) =>
+                    addToCart(entry.product, 1, entry.variant, entry.selectedImage),
+                  );
                   toast.success("Items added to your cart!");
-                  navigate({ to: "/cart" });
+                  navigate({ to: cartPath });
                 };
                 const dInfo = getDeliveryOptionInfo(o);
                 const pInfo = getPaymentMethodInfo(
@@ -345,8 +378,12 @@ function OrdersList() {
                       </div>
 
                       <Link
-                        to="/orders/$orderId/track"
-                        params={{ orderId: o.id }}
+                        to={storefront ? "/store/$vendorSlug/orders/$orderId/track" : "/orders/$orderId/track"}
+                        params={
+                          storefront
+                            ? ({ vendorSlug: storefront.vendorSlug, orderId: o.id } as never)
+                            : ({ orderId: o.id } as never)
+                        }
                         className="flex items-center gap-1.5 text-xs font-bold text-primary hover:underline bg-emerald-50 px-3 py-1.5 rounded-2xl border border-emerald-200 shrink-0"
                       >
                         <sInfo.icon className="h-4 w-4" />
@@ -357,12 +394,13 @@ function OrdersList() {
                     {Array.isArray(o.items) && o.items.length > 0 && (
                       <div className="flex items-center gap-2 overflow-x-auto py-1">
                         {o.items.map((it: any, iIdx: number) => {
-                          const itImg = it.image_url || it.product?.images?.[0]?.url;
+                          const itImg = resolveOrderItemImage(it);
+                          const fallbackImg = getDefaultProductImage(it.product)?.url ?? null;
                           const isRej = it.status === "rejected";
                           return (
                             <div
                               key={iIdx}
-                              className={`h-9 w-9 rounded-lg border overflow-hidden shrink-0 grid place-items-center bg-muted relative ${
+                              className={`h-9 w-9 rounded-lg border overflow-hidden shrink-0 bg-muted relative ${
                                 isRej ? "opacity-40 border-rose-300" : "border-border"
                               }`}
                               title={`${it.quantity}x ${it.product_name || it.name}${
@@ -371,18 +409,12 @@ function OrdersList() {
                                   : ""
                               }${isRej ? " (Rejected)" : ""}`}
                             >
-                              {itImg ? (
-                                <img
-                                  src={itImg}
-                                  alt=""
-                                  className="h-full w-full object-cover"
-                                  onError={(e) => {
-                                    (e.currentTarget as HTMLElement).style.display = "none";
-                                  }}
-                                />
-                              ) : (
-                                <ShoppingBag className="h-4 w-4 text-muted-foreground/50" />
-                              )}
+                              <OrderItemThumbnail
+                                src={itImg}
+                                fallbackSrc={fallbackImg}
+                                alt={it.product_name || it.name || ""}
+                                className="h-full w-full rounded-none border-0"
+                              />
                             </div>
                           );
                         })}

@@ -85,6 +85,7 @@ export interface OrderDetail extends OrderRow {
     product_name: string;
     unit: string;
     selected_unit: string | null;
+    selected_image_id: string | null;
     quantity: number;
     unit_price: import("@prisma/client").Prisma.Decimal;
     total_price: import("@prisma/client").Prisma.Decimal;
@@ -171,6 +172,7 @@ export const detailSelect = {
       product_name: true,
       unit: true,
       selected_unit: true,
+      selected_image_id: true,
       quantity: true,
       unit_price: true,
       total_price: true,
@@ -181,7 +183,10 @@ export const detailSelect = {
           images: {
             select: { url: true },
             take: 1,
-            orderBy: { sort_order: "asc" as const },
+            orderBy: [
+              { is_primary: "desc" },
+              { sort_order: "asc" },
+            ] as Prisma.ProductImageOrderByWithRelationInput[],
           },
         },
       },
@@ -306,6 +311,7 @@ export interface CreateOrderInput {
     product_name: string;
     unit: string;
     selected_unit?: string | null;
+    selected_image_id?: string | null;
     quantity: number;
     unit_price: number;
     total_price: number;
@@ -344,7 +350,7 @@ export async function createMasterOrder(input: CreateMasterOrderInput, db: DbCli
 
 export async function createOrder(input: CreateOrderInput, db: DbClient = prisma): Promise<OrderRow> {
   const itemsWithoutImage = input.items.filter((item) => !item.image_url);
-  const productImageMap: Record<string, string> = {};
+  const productImageMap: Record<string, { id: string; url: string }> = {};
   if (itemsWithoutImage.length > 0) {
     try {
       const pImages = await db.productImage.findMany({
@@ -353,7 +359,7 @@ export async function createOrder(input: CreateOrderInput, db: DbClient = prisma
       });
       for (const img of pImages) {
         if (!productImageMap[img.product_id]) {
-          productImageMap[img.product_id] = img.url;
+          productImageMap[img.product_id] = { id: img.id, url: img.url };
         }
       }
     } catch (_err) {
@@ -384,10 +390,11 @@ export async function createOrder(input: CreateOrderInput, db: DbClient = prisma
           product_name: item.product_name,
           unit: item.unit,
           selected_unit: item.selected_unit ?? null,
+          selected_image_id: item.selected_image_id ?? productImageMap[item.product_id]?.id ?? null,
           quantity: item.quantity,
           unit_price: item.unit_price,
           total_price: item.total_price,
-          image_url: item.image_url || productImageMap[item.product_id] || null,
+          image_url: item.image_url || productImageMap[item.product_id]?.url || null,
         })),
       },
     },
@@ -414,6 +421,7 @@ function mapOrderDetail(row: any): OrderDetail | null {
       product_name: item.product_name,
       unit: item.unit,
       selected_unit: item.selected_unit ?? null,
+      selected_image_id: item.selected_image_id ?? null,
       quantity: item.quantity,
       unit_price: item.unit_price,
       total_price: item.total_price,

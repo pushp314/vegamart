@@ -1,4 +1,4 @@
-import { createFileRoute, Link, useSearch } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { Search, X, Star, MapPin, Clock, Radio } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
@@ -27,10 +27,22 @@ export const Route = createFileRoute("/vendors/")({
 });
 
 function VendorsPage() {
+  const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
   const [activeCat, setActiveCat] = useState<string>("all");
   const { q: urlQ, category: urlCat } = useSearch({ from: "/vendors/" });
   const [query, setQuery] = useState<string>(urlQ || "");
+
+  const handleSelectCategory = (nextCat: string) => {
+    setActiveCat(nextCat);
+    if (nextCat === "all" && urlCat) {
+      navigate({
+        to: "/vendors",
+        search: (prev) => ({ ...prev, category: undefined }),
+        replace: true,
+      });
+    }
+  };
 
   // Sync the selected category with the URL ?category= param (e.g. coming from the homepage).
   useEffect(() => {
@@ -59,17 +71,22 @@ function VendorsPage() {
 
   const { activeAddress, displayLocation, isCityModalOpen, setIsCityModalOpen } = useLocation();
 
-  const { data: vendorsRes, isLoading: loadingVendors } = useQuery({
+  const {
+    data: vendorsRes,
+    isLoading: loadingVendors,
+    isError: vendorsError,
+    refetch: refetchVendors,
+  } = useQuery({
     queryKey: ["vendors", activeAddress?.latitude, activeAddress?.longitude, activeAddress?.city],
     queryFn: async () => {
       const cityParam = activeAddress?.city ? `&city=${encodeURIComponent(activeAddress.city)}` : "";
       if (activeAddress?.latitude && activeAddress?.longitude) {
-        const url = `/vendors/nearby?lat=${activeAddress.latitude}&lng=${activeAddress.longitude}&radius=50${cityParam}`;
+        const url = `/vendors/nearby?lat=${activeAddress.latitude}&lng=${activeAddress.longitude}&radius=50&per_page=100${cityParam}`;
         const res = await api.get<any[]>(url);
         const items = Array.isArray(res?.data) ? res.data : [];
         if (items.length > 0) return res;
       }
-      return api.get<Vendor[]>(`/vendors?${cityParam.replace("&", "")}`);
+      return api.get<Vendor[]>(`/vendors?per_page=100${cityParam}`);
     },
   });
 
@@ -89,33 +106,69 @@ function VendorsPage() {
     (dailyLocationsRes?.data as any) || [];
 
   const rawVendors = Array.isArray(vendorsRes?.data) ? vendorsRes.data : [];
-  const vendors: any[] = useMemo(
-    () =>
-      rawVendors.map((item: any) =>
-        item.vendor
-          ? {
-              ...item.vendor,
-              distance_km: item.distance_km ?? item.distance,
-              eta_min: item.eta_min ?? item.eta,
-              latitude: item.latitude ?? item.vendor.latitude,
-              longitude: item.longitude ?? item.vendor.longitude,
-            }
-          : item,
-      ),
-    [rawVendors],
+  const vendors: any[] = useMemo(() => {
+    const seen = new Set<string>();
+    const list: any[] = [];
+    for (const item of rawVendors) {
+      const normalized = item.vendor
+        ? {
+            ...item.vendor,
+            distance_km: item.distance_km ?? item.distance,
+            eta_min: item.eta_min ?? item.eta,
+            latitude: item.latitude ?? item.vendor.latitude,
+            longitude: item.longitude ?? item.vendor.longitude,
+          }
+        : item;
+      if (!normalized?.id || seen.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      list.push(normalized);
+    }
+    return list;
+  }, [rawVendors]);
+  const categories = useMemo(
+    () => (catsRes?.data || []).filter((c: any) => c.is_active !== false),
+    [catsRes?.data],
   );
-  const categories = catsRes?.data || [];
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const activeCatName = categories.find(
-      (c: any) => c.id === activeCat || c.slug === activeCat || c.name === activeCat,
-    )?.name;
-    const targetCat = activeCatName || activeCat;
+    const activeNorm = activeCat.trim().toLowerCase();
+    const matchedCategory =
+      activeNorm !== "all"
+        ? categories.find(
+            (c: any) =>
+              c.id === activeCat ||
+              c.slug?.trim().toLowerCase() === activeNorm ||
+              c.name?.trim().toLowerCase() === activeNorm,
+          )
+        : null;
+    const targetName = (matchedCategory?.name || activeCat).trim().toLowerCase();
+    const targetSlug = (matchedCategory?.slug || "").trim().toLowerCase();
+
     return vendors.filter((v) => {
       if (v.status === "rejected" || v.status === "suspended") return false;
       const profile: any = v.profile || v;
-      const catMatch = targetCat === "all" || profile?.category === targetCat;
+      const vendorCatId = v.category_id || profile?.category_id || null;
+      const vendorCat = (
+        v.vendor_category?.name ||
+        profile?.vendor_category?.name ||
+        profile?.category ||
+        v.category ||
+        ""
+      )
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLowerCase();
+      const matchesByFk = Boolean(matchedCategory && vendorCatId && vendorCatId === matchedCategory.id);
+      const matchesByText =
+        !vendorCatId &&
+        vendorCat !== "" &&
+        (vendorCat === targetName || (targetSlug !== "" && vendorCat === targetSlug));
+      const catMatch =
+        activeNorm === "all" ||
+        matchesByFk ||
+        matchesByText ||
+        (Boolean(matchedCategory && vendorCatId) ? false : vendorCat === targetName);
       if (!catMatch) return false;
 
       if (activeAddress?.city) {
@@ -210,11 +263,11 @@ function VendorsPage() {
 
           {/* Category chips */}
           <div className="mt-3 -mx-4 flex gap-2 overflow-x-auto no-scrollbar px-4 pb-1">
-            <Chip active={activeCat === "all"} onClick={() => setActiveCat("all")}>
+            <Chip active={activeCat === "all"} onClick={() => handleSelectCategory("all")}>
               All
             </Chip>
             {categories.map((c: any) => (
-              <Chip key={c.id} active={activeCat === c.name} onClick={() => setActiveCat(c.name)}>
+              <Chip key={c.id} active={activeCat === c.name} onClick={() => handleSelectCategory(c.name)}>
                 {c.name}
               </Chip>
             ))}
@@ -224,6 +277,19 @@ function VendorsPage() {
           {loadingVendors ? (
             <div className="mt-10 text-center text-sm text-muted-foreground">
               Loading vendors...
+            </div>
+          ) : vendorsError ? (
+            <div className="mt-10 text-center space-y-3">
+              <p className="text-sm text-destructive font-medium">
+                Unable to load vendors right now.
+              </p>
+              <button
+                type="button"
+                onClick={() => refetchVendors()}
+                className="rounded-full bg-primary px-4 py-2 text-xs font-bold text-primary-foreground"
+              >
+                Try again
+              </button>
             </div>
           ) : (
             <ul className="mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 md:gap-4">
@@ -285,7 +351,9 @@ function VendorsPage() {
                             </span>
                           )}
                         </div>
-                        <p className="text-[12px] text-muted-foreground truncate">{tags[0]}</p>
+                        <p className="text-[12px] text-muted-foreground truncate">
+                          {v.vendor_category?.name || profile.category || (v as any).category || tags[0]}
+                        </p>
                         {dailyLoc && (
                           <p className="text-[11px] text-emerald-600 font-medium flex items-center gap-1 mt-0.5">
                             <MapPin className="h-3 w-3" />
@@ -358,7 +426,7 @@ function VendorsPage() {
                   <button
                     onClick={() => {
                       setQuery("");
-                      setActiveCat("all");
+                      handleSelectCategory("all");
                     }}
                     className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-bold text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors"
                   >

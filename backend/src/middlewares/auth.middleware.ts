@@ -5,6 +5,7 @@ import { verifyAccessToken } from "../services/token.service";
 import { findActiveById as findActiveSessionById } from "../repositories/session.repository";
 import { findById as findUserById } from "../repositories/user.repository";
 import { UnauthorizedError } from "../utils/ApiError";
+import { verifyRiderToken } from "../utils/rider-token";
 
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
@@ -139,4 +140,23 @@ export async function optionalAuthenticate(req: Request, _res: Response, next: N
   } catch {
     next();
   }
+}
+
+export async function authenticateOrRiderToken(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const bearerToken = extractBearerToken(req);
+  if (bearerToken) {
+    return authenticate(req, res, next);
+  }
+
+  const orderId = typeof req.params.id === "string" ? req.params.id.trim() : "";
+  const queryToken = typeof req.query?.token === "string" ? req.query.token.trim() : "";
+  const headerToken = typeof req.headers["x-rider-token"] === "string" ? req.headers["x-rider-token"].trim() : "";
+  const riderToken = queryToken || headerToken;
+
+  if (orderId && riderToken && verifyRiderToken(orderId, riderToken)) {
+    (req as any).riderOrderId = orderId;
+    return next();
+  }
+
+  return next(new UnauthorizedError());
 }

@@ -34,8 +34,11 @@ import { toast } from "sonner";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
+import { useOptionalStorefront } from "@/context/storefront-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability, citiesMatch } from "@/lib/deliverability";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
 
 export const Route = createFileRoute("/checkout")({
   head: () => ({ meta: [{ title: "Checkout — Vegamart" }] }),
@@ -49,8 +52,15 @@ const PAYMENTS = [
 ];
 
 function Checkout() {
+  return <CheckoutContent />;
+}
+
+export function CheckoutContent() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const storefront = useOptionalStorefront();
+  const orderSuccessPath = storefront ? storefront.storePath("/order-success") : "/order-success";
+  const loginPath = storefront ? storefront.storePath("/login") : "/login";
   const {
     items,
     subtotal,
@@ -603,7 +613,7 @@ function Checkout() {
           key: retryData.key || import.meta.env.VITE_RAZORPAY_KEY_ID || "rzp_test_xxxxxxxxxxxx",
           amount: Math.round((retryData.amount || total) * 100),
           currency: retryData.currency || "INR",
-          name: "Vegamart",
+          name: storefront?.vendor?.business_name || "Vegamart",
           description: `Order ${retryData.order_number}`,
           order_id: retryData.razorpay_order_id,
           handler: async (response: any) => {
@@ -617,7 +627,7 @@ function Checkout() {
               if (res?.success) {
                 clearCart();
                 toast.success("Payment successful!");
-                navigate({ to: "/order-success", search: { orderId } });
+                navigate({ to: orderSuccessPath, search: { orderId } });
                 resolve();
               } else {
                 reject(new Error(res?.error?.message || "Payment verification failed."));
@@ -661,7 +671,7 @@ function Checkout() {
       clearCart();
       toast.success("Order placed successfully via Cash on Delivery!");
       const masterOrderId = res?.master_order_id || res?.masterOrderId || firstOrder?.id || orders[0]?.id || "";
-      navigate({ to: "/order-success", search: { orderId: masterOrderId } });
+      navigate({ to: orderSuccessPath, search: { orderId: masterOrderId } });
     },
     onError: (err: unknown) => {
       toast.error(err instanceof Error ? err.message : "Failed to place order");
@@ -726,6 +736,7 @@ function Checkout() {
     }
 
     const payload = {
+      ...(storefront?.vendor?.id ? { vendor_id: storefront.vendor.id } : {}),
       address_id: selectedAddress.id,
       payment_method: payment,
       payment_type: paymentType,
@@ -736,6 +747,8 @@ function Checkout() {
         product_id: item.product.id,
         quantity: item.quantity,
         selected_unit: item.selectedVariant || item.product.unit,
+        ...(item.selectedImageId ? { selected_image_id: item.selectedImageId } : {}),
+        ...(item.selectedImageUrl ? { selected_image_url: item.selectedImageUrl } : {}),
       })),
     };
 
@@ -771,7 +784,7 @@ function Checkout() {
             sessionData.key_id || import.meta.env.VITE_RAZORPAY_KEY_ID || "rzp_test_xxxxxxxxxxxx",
           amount: Math.round(sessionData.amount),
           currency: sessionData.currency || "INR",
-          name: "Vegamart",
+          name: storefront?.vendor?.business_name || "Vegamart",
           description: `Checkout (${items.length} items)`,
           order_id: sessionData.razorpay_order_id,
           handler: async (response: any) => {
@@ -795,7 +808,7 @@ function Checkout() {
                   firstOrder?.id ||
                   "";
                 navigate({
-                  to: "/order-success",
+                  to: orderSuccessPath,
                   search: { orderId: masterId },
                 });
                 resolve();
@@ -856,7 +869,10 @@ function Checkout() {
           </p>
           <div className="mt-6 w-full space-y-3">
             <Link
-              to="/login"
+              to={loginPath}
+              search={{
+                redirect: storefront ? storefront.storePath("/checkout") : "/checkout",
+              } as never}
               className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-bold text-sm h-12 shadow-md hover:bg-primary/90"
             >
               Log In to Continue <ArrowRight className="h-4 w-4" />
@@ -1744,6 +1760,52 @@ function Checkout() {
             <section className="rounded-3xl bg-card border p-5 shadow-soft md:sticky md:top-24 space-y-3">
               <h2 className="font-display text-base font-bold">Bill Summary</h2>
 
+              {items.length > 0 && (
+                <div className="rounded-2xl border border-border/70 bg-muted/20 p-2.5 space-y-2 max-h-44 overflow-y-auto">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-0.5">
+                    Items ({items.length})
+                  </div>
+                  {items.map((item) => {
+                    const fallbackUrl = getDefaultProductImage(item.product)?.url ?? null;
+                    const summaryItem = summary?.groups
+                      ?.flatMap((g: any) => g.items || [])
+                      .find(
+                        (si: any) =>
+                          si.product_id === item.product.id &&
+                          (!si.selected_unit ||
+                            !item.selectedVariant ||
+                            si.selected_unit === item.selectedVariant),
+                      );
+                    const thumbSrc = resolveOrderItemImage({
+                      selectedImageUrl: item.selectedImageUrl,
+                      image_url: summaryItem?.image_url,
+                      product: item.product,
+                    });
+                    return (
+                      <div key={item.id} className="flex items-center gap-2.5 text-xs">
+                        <OrderItemThumbnail
+                          src={thumbSrc}
+                          fallbackSrc={fallbackUrl}
+                          alt={item.product.name}
+                          className="h-10 w-10 rounded-xl bg-muted border border-border shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-foreground truncate">
+                            {item.quantity}x {item.product.name}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground truncate">
+                            {item.selectedVariant || item.product.unit}
+                          </div>
+                        </div>
+                        <span className="font-bold tabular-nums text-foreground shrink-0">
+                          ₹{formatAmount(Number(item.product.price) * item.quantity, 2)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="flex items-center justify-between text-xs bg-emerald-500/10 border border-emerald-500/20 p-2.5 rounded-2xl">
                 <span className="flex items-center gap-1.5 font-bold text-emerald-900 dark:text-emerald-200">
                   <Clock className="h-3.5 w-3.5 text-emerald-600" /> Estimated Time:
@@ -2043,6 +2105,8 @@ function Checkout() {
               product_id: i.product.id,
               quantity: i.quantity,
               selected_unit: i.selectedVariant || i.product.unit || "unit",
+              ...(i.selectedImageId ? { selected_image_id: i.selectedImageId } : {}),
+              ...(i.selectedImageUrl ? { selected_image_url: i.selectedImageUrl } : {}),
             })),
           };
           createOrderMutation.mutate(payload);

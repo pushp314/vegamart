@@ -96,19 +96,40 @@ export async function listPaged(
 export type CategoryWithVendorCount = CategoryRow & { vendor_count: number };
 
 export async function vendorCountsByCategory(): Promise<Map<string, number>> {
-  const grouped = await prisma.product.groupBy({
-    by: ["category_id", "vendor_id"],
-    where: {
-      is_active: true,
-      is_available: true,
-      deleted_at: null,
-      vendor: { status: "APPROVED", deleted_at: null },
-    },
-  });
+  const [categories, vendors] = await Promise.all([
+    prisma.category.findMany({
+      where: { deleted_at: null },
+      select: { id: true, name: true, slug: true },
+    }),
+    prisma.vendorProfile.findMany({
+      where: {
+        status: "APPROVED",
+        deleted_at: null,
+        OR: [{ category_id: { not: null } }, { category: { not: null } }],
+      },
+      select: { id: true, category_id: true, category: true },
+    }),
+  ]);
+
   const counts = new Map<string, number>();
-  for (const row of grouped) {
-    if (row.category_id) {
-      counts.set(row.category_id, (counts.get(row.category_id) ?? 0) + 1);
+  for (const cat of categories) {
+    const catName = cat.name.trim().replace(/\s+/g, " ").toLowerCase();
+    const catSlug = cat.slug.trim().replace(/\s+/g, " ").toLowerCase();
+    let total = 0;
+    for (const v of vendors) {
+      if (v.category_id) {
+        if (v.category_id === cat.id) {
+          total += 1;
+        }
+        continue;
+      }
+      const vCat = (v.category ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+      if (vCat && (vCat === catName || vCat === catSlug)) {
+        total += 1;
+      }
+    }
+    if (total > 0) {
+      counts.set(cat.id, total);
     }
   }
   return counts;

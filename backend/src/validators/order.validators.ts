@@ -4,10 +4,15 @@ export const orderIdParamsSchema = z.object({
   order_id: z.string().trim().min(1, "order_id is required"),
 }).strict();
 
+export const getOrderQuerySchema = z.object({
+  vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
+}).strict();
+
 export const listOrdersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   per_page: z.coerce.number().int().min(1).max(100).optional(),
   status: z.string().trim().max(40).optional(),
+  vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
 }).strict();
 
 export const cancelOrderSchema = z.object({

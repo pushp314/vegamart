@@ -295,6 +295,8 @@ export const updateVendorMembershipSchema = z.object({
   commission_rate: z.number().min(0).max(100).optional().nullable(),
   membership_tier: z.string().trim().max(50).optional().nullable(),
   membership_expires_at: z.string().datetime().optional().nullable(),
+  category_id: z.string().uuid("category_id must be a valid UUID.").optional().nullable(),
+  category: z.string().trim().max(120).optional().nullable(),
 }).strict();
 export type UpdateVendorMembershipBody = z.infer<typeof updateVendorMembershipSchema>;
 
@@ -304,6 +306,11 @@ export const updateVendorPromotionSchema = z.object({
   sponsored_priority: z.number().int().min(0).optional().nullable(),
 }).strict();
 export type UpdateVendorPromotionBody = z.infer<typeof updateVendorPromotionSchema>;
+
+export const updateVendorPersonalStoreSchema = z.object({
+  personal_store_enabled: z.boolean(),
+}).strict();
+export type UpdateVendorPersonalStoreBody = z.infer<typeof updateVendorPersonalStoreSchema>;
 
 const billingPeriodSchema = z.enum(["monthly", "quarterly", "yearly", "lifetime"]);
 

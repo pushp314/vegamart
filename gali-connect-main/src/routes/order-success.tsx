@@ -4,6 +4,10 @@ import { OrderTracker } from "@/components/marketplace/order-tracker";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { getDeliveryOptionInfo, getPaymentMethodInfo } from "@/lib/order-helpers";
+import { OrderItemThumbnail } from "@/components/marketplace/order-item-thumbnail";
+import { getDefaultProductImage, resolveOrderItemImage } from "@/lib/product-display";
+import { formatAmount } from "@/lib/format";
+import { useOptionalStorefront } from "@/context/storefront-context";
 import { toast } from "sonner";
 import { useState } from "react";
 
@@ -17,11 +21,21 @@ export const Route = createFileRoute("/order-success")({
 
 function OrderSuccess() {
   const { orderId } = useSearch({ from: "/order-success" });
+  return <OrderSuccessContent orderId={orderId} />;
+}
+
+export function OrderSuccessContent({ orderId }: { orderId?: string }) {
+  const storefront = useOptionalStorefront();
   const [copiedOtp, setCopiedOtp] = useState(false);
 
   const { data: orderRes } = useQuery({
-    queryKey: ["order", orderId],
-    queryFn: () => api.get<{ data: any }>(`/orders/${orderId}`),
+    queryKey: ["order", orderId, storefront?.vendor?.id ?? "marketplace"],
+    queryFn: () =>
+      api.get<{ data: any }>(
+        storefront?.vendor?.id
+          ? `/orders/${orderId}?vendor_id=${storefront.vendor.id}`
+          : `/orders/${orderId}`,
+      ),
     enabled: !!orderId,
   });
 
@@ -166,6 +180,44 @@ function OrderSuccess() {
             )}
           </div>
 
+          {/* Ordered Items Snapshot */}
+          {Array.isArray(order?.items) && order.items.length > 0 && (
+            <div className="p-3.5 space-y-2.5 bg-background/60">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                Ordered Items ({order.items.length})
+              </div>
+              <div className="space-y-2">
+                {order.items.map((item: any, idx: number) => {
+                  const thumbSrc = resolveOrderItemImage(item);
+                  const fallbackSrc = getDefaultProductImage(item.product)?.url ?? null;
+                  return (
+                    <div key={item.id || idx} className="flex items-center gap-3">
+                      <OrderItemThumbnail
+                        src={thumbSrc}
+                        fallbackSrc={fallbackSrc}
+                        alt={item.product_name || item.name || "Item"}
+                        className="h-11 w-11 rounded-xl bg-muted border border-border shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold text-foreground truncate">
+                          {item.quantity}x {item.product_name || item.name || "Item"}
+                        </div>
+                        {(item.selected_unit || item.unit || item.product?.unit) && (
+                          <div className="text-[10.5px] text-muted-foreground truncate">
+                            {item.selected_unit || item.unit || item.product?.unit}
+                          </div>
+                        )}
+                      </div>
+                      <span className="font-bold tabular-nums text-foreground shrink-0">
+                        ₹{formatAmount(Number(item.total_price ?? Number(item.unit_price || 0) * Number(item.quantity || 1)), 2)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Pay Online Option for COD Orders */}
           {order?.payment_method === "COD" && order?.payment_status !== "PAID" && (
             <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-500/10 via-teal-500/10 to-emerald-500/5 border border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-3 text-left">
@@ -178,8 +230,12 @@ function OrderSuccess() {
                 </p>
               </div>
               <Link
-                to="/orders/$orderId/track"
-                params={{ orderId: orderId || "" }}
+                to={storefront ? "/store/$vendorSlug/orders/$orderId/track" : "/orders/$orderId/track"}
+                params={
+                  storefront
+                    ? ({ vendorSlug: storefront.vendorSlug, orderId: orderId || "" } as never)
+                    : ({ orderId: orderId || "" } as never)
+                }
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 font-bold text-xs bg-emerald-500 hover:bg-emerald-400 text-black px-4 py-2 rounded-xl shadow-xs transition-colors shrink-0"
               >
                 Pay Online / UPI QR →
@@ -190,14 +246,18 @@ function OrderSuccess() {
 
         <div className="flex flex-col gap-2.5 sm:flex-row pt-2">
           <Link
-            to="/orders/$orderId/track"
-            params={{ orderId: orderId || "" }}
+            to={storefront ? "/store/$vendorSlug/orders/$orderId/track" : "/orders/$orderId/track"}
+            params={
+              storefront
+                ? ({ vendorSlug: storefront.vendorSlug, orderId: orderId || "" } as never)
+                : ({ orderId: orderId || "" } as never)
+            }
             className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 text-white font-extrabold text-xs h-12 shadow-md hover:bg-emerald-700 transition-colors"
           >
             <Bike className="h-4 w-4" /> Track Order Live 🛵
           </Link>
           <Link
-            to="/orders"
+            to={storefront ? storefront.storePath("/orders") : "/orders"}
             className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-primary text-primary-foreground font-semibold text-xs h-12 shadow-xs hover:bg-primary/90"
           >
             <Package className="h-4 w-4" /> View All Orders

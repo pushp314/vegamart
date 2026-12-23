@@ -4,11 +4,20 @@ jest.mock("../../src/database/prisma", () => ({
   __esModule: true,
   default: {
     $transaction: jest.fn(),
-    order: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
-    masterOrder: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
+    order: { findMany: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), update: jest.fn(), aggregate: jest.fn() },
+    masterOrder: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      update: jest.fn(),
+      aggregate: jest.fn(),
+    },
+    payment: { updateMany: jest.fn() },
+    deliveryCashSettlement: { aggregate: jest.fn() },
+    user: { findUnique: jest.fn() },
     deliveryTracking: { upsert: jest.fn(), findUnique: jest.fn() },
     deliveryProfile: { findUnique: jest.fn() },
-    deliveryEarning: { aggregate: jest.fn(), findMany: jest.fn(), count: jest.fn() },
+    deliveryEarning: { create: jest.fn(), aggregate: jest.fn(), findMany: jest.fn(), count: jest.fn() },
     kycRecord: { upsert: jest.fn() },
   },
 }));
@@ -49,11 +58,23 @@ jest.mock("../../src/services/notification.service", () => ({
 }));
 
 jest.mock("../../src/realtime/realtime", () => ({
-  realtime: { publishOrderStatus: jest.fn(), publishOrderLocation: jest.fn() },
+  realtime: {
+    publishOrderStatus: jest.fn(),
+    publishOrderLocation: jest.fn(),
+    publishDeliveryAssigned: jest.fn(),
+  },
 }));
 
 jest.mock("../../src/services/audit.service", () => ({
   auditService: { record: jest.fn().mockResolvedValue(undefined) },
+}));
+
+jest.mock("../../src/services/tracking-credit.service", () => ({
+  trackingCreditService: { deductCreditForOrder: jest.fn().mockResolvedValue(undefined) },
+}));
+
+jest.mock("../../src/config/env", () => ({
+  loadEnv: jest.fn(() => ({ LIVE_TRACKING_ENABLED: false })),
 }));
 
 import prisma from "../../src/database/prisma";
@@ -79,7 +100,8 @@ const verifyDeliveryOtpMock = verifyDeliveryOtp as jest.MockedFunction<typeof ve
 const completeDeliveryMock = completeDelivery as jest.MockedFunction<typeof completeDelivery>;
 
 const mockTx = {
-  order: { updateMany: jest.fn(), findUnique: jest.fn() },
+  masterOrder: { updateMany: jest.fn(), update: jest.fn() },
+  order: { update: jest.fn(), updateMany: jest.fn(), findUnique: jest.fn() },
   orderEvent: { create: jest.fn() },
 };
 
@@ -112,12 +134,26 @@ describe("delivery service - delivery completion", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     db.$transaction.mockImplementation((cb: (tx: typeof mockTx) => unknown) => cb(mockTx));
+    db.masterOrder.findUnique.mockResolvedValue(null);
+    db.masterOrder.findFirst.mockResolvedValue(null);
+    db.masterOrder.findMany.mockResolvedValue([]);
+    db.masterOrder.aggregate.mockResolvedValue({ _sum: { total_amount: 0 }, _count: { id: 0 } });
+    db.order.findMany.mockResolvedValue([]);
+    db.order.findUnique.mockResolvedValue(null);
+    db.order.findFirst.mockResolvedValue(null);
+    db.order.aggregate.mockResolvedValue({ _sum: { total: 0 }, _count: { id: 0 } });
+    db.deliveryCashSettlement.aggregate.mockResolvedValue({ _sum: { amount: 0 } });
+    db.payment.updateMany.mockResolvedValue({ count: 1 });
+    db.user.findUnique.mockResolvedValue({ name: "Customer", phone: null });
     db.deliveryTracking.upsert.mockResolvedValue({ id: "t1" });
     db.deliveryTracking.findUnique.mockResolvedValue(null);
-    db.deliveryProfile.findUnique.mockResolvedValue(null);
+    db.deliveryProfile.findUnique.mockResolvedValue({ id: "p1", max_cash_in_hand: 5000, user: { name: "Rider", phone: "9999999999" } });
+    mockTx.masterOrder.updateMany.mockResolvedValue({ count: 1 });
+    mockTx.order.update.mockResolvedValue({ id: "order-1" });
     mockTx.order.updateMany.mockResolvedValue({ count: 1 });
     mockTx.order.findUnique.mockResolvedValue({ id: "order-1", order_number: "VM-1", status: "CONFIRMED", user_id: "u-customer" });
     mockTx.orderEvent.create.mockResolvedValue({ id: "ev1" });
+    orderRepoMock.updateOrderStatus.mockResolvedValue(makeOrder({ status: "CONFIRMED" }));
   });
 
   describe("updateDeliveryStatus", () => {
@@ -184,7 +220,7 @@ describe("delivery service - delivery completion", () => {
       const updated = await deliveryService.markDelivered("u1", "order-1", { otp: "123456" } as any);
 
       expect(verifyDeliveryOtpMock).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "order-1", delivery_partner_id: "p1", status: "PICKED_UP" }),
+        expect.objectContaining({ id: "order-1", otp_code: "123456", status: "PICKED_UP" }),
         "123456",
         DELIVERY_PARTNER_DELIVERY_STATES
       );
@@ -202,7 +238,7 @@ describe("delivery service - delivery completion", () => {
       expect(notificationService.orderStatus).toHaveBeenCalledWith(
         "u-customer",
         "VM-1",
-        "Order delivered",
+        expect.stringContaining("Order delivered"),
         expect.stringContaining("delivered"),
         expect.objectContaining({ order_id: "order-1" })
       );
@@ -223,37 +259,33 @@ describe("delivery service - delivery completion", () => {
 
       const result = await deliveryService.acceptDelivery("u1", "order-1", 30, {} as any);
 
-      expect(mockTx.order.updateMany).toHaveBeenCalledWith({
+      expect(mockTx.masterOrder.updateMany).toHaveBeenCalledWith({
         where: expect.objectContaining({
           id: "order-1",
           delivery_partner_id: null,
-          status: { in: ["CONFIRMED", "PREPARING", "PACKED", "READY_FOR_PICKUP"] },
         }),
-        data: { delivery_partner_id: "p1", eta_minutes: 30 },
+        data: { delivery_partner_id: "p1" },
       });
       expect(mockTx.orderEvent.create).toHaveBeenCalled();
       expect(db.deliveryTracking.upsert).toHaveBeenCalled();
       expect(notificationService.orderStatus).toHaveBeenCalledWith(
         "u-customer",
         "VM-1",
-        "Delivery partner assigned",
+        "Delivery partner assigned 🚴",
         expect.any(String),
         expect.objectContaining({ order_id: "order-1" })
       );
       expect(result).toEqual(expect.objectContaining({ id: "order-1", status: "CONFIRMED" }));
     });
 
-    it("rejects acceptance of an order that is still PENDING (not accepted by vendor)", async () => {
+    it("allows approved delivery partners to accept PENDING delivery partner orders (per real-time radar workflow)", async () => {
       deliveryRepoMock.findByUserId.mockResolvedValue(makePartner() as any);
       orderRepoMock.findById.mockResolvedValue(
         makeOrder({ delivery_partner_id: null, status: "PENDING", payment_method: "COD", payment_status: "PAID" })
       );
 
-      await expect(deliveryService.acceptDelivery("u1", "order-1", 30, {} as any)).rejects.toMatchObject({
-        statusCode: 400,
-        code: "ORDER_NOT_ACCEPTED_BY_VENDOR",
-      });
-      expect(mockTx.order.updateMany).not.toHaveBeenCalled();
+      await expect(deliveryService.acceptDelivery("u1", "order-1", 30, {} as any)).resolves.toBeDefined();
+      expect(mockTx.masterOrder.updateMany).toHaveBeenCalled();
     });
 
     it("rejects acceptance of a Self Pickup or Shop Delivery order", async () => {
@@ -266,7 +298,7 @@ describe("delivery service - delivery completion", () => {
         statusCode: 400,
         code: "INVALID_DELIVERY_OPTION",
       });
-      expect(mockTx.order.updateMany).not.toHaveBeenCalled();
+      expect(mockTx.masterOrder.updateMany).not.toHaveBeenCalled();
     });
 
     it("accepts only a COD payment in an upfront-unpaid state", async () => {
@@ -277,7 +309,7 @@ describe("delivery service - delivery completion", () => {
       );
 
       await expect(deliveryService.acceptDelivery("u1", "order-1", 30, {} as any)).resolves.toBeDefined();
-      expect(mockTx.order.updateMany).toHaveBeenCalledWith(
+      expect(mockTx.masterOrder.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.not.objectContaining({ payment_status: "PAID" }),
         })
@@ -292,7 +324,7 @@ describe("delivery service - delivery completion", () => {
 
       await deliveryService.acceptDelivery("u1", "order-1", 30, {} as any);
 
-      expect(mockTx.order.updateMany).toHaveBeenCalledWith(
+      expect(mockTx.masterOrder.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({ payment_status: "PAID" }),
         })
@@ -302,7 +334,7 @@ describe("delivery service - delivery completion", () => {
     it("only lets one of two concurrent accepts win the claim", async () => {
       deliveryRepoMock.findByUserId.mockResolvedValue(makePartner() as any);
       stubAcceptOrder("CONFIRMED");
-      mockTx.order.updateMany
+      mockTx.masterOrder.updateMany
         .mockResolvedValueOnce({ count: 1 })
         .mockResolvedValueOnce({ count: 0 });
 
@@ -506,7 +538,7 @@ describe("delivery service - delivery completion", () => {
       expect(rows[0]!.vendor).toBeNull();
       expect(rows[0]!.user).toBeNull();
       expect(rows[0]!.address).toEqual(
-        expect.objectContaining({ street_address: "12 MG Road", city: "Bengaluru" }),
+        expect.objectContaining({ full_address: "12 MG Road", city: "Bengaluru" }),
       );
     });
 

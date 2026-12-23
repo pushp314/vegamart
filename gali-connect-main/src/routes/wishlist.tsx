@@ -59,7 +59,7 @@ function WishlistPage() {
                   }`}
                 >
                   <Link to="/products/$productId" params={{ productId: p.id }} className="block">
-                    <div className="relative aspect-square bg-muted">
+                    <div className="relative aspect-square w-full overflow-hidden bg-muted">
                       <img
                         src={
                           p.images?.[0]?.url ||

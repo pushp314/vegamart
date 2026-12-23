@@ -13,6 +13,8 @@ const baseSelect = {
       product_id: true,
       quantity: true,
       selected_unit: true,
+      selected_image_id: true,
+      selected_image_url: true,
       price_snapshot: true,
       created_at: true,
       updated_at: true,
@@ -51,6 +53,8 @@ export type CartRow = {
     product_id: string;
     quantity: number;
     selected_unit: string | null;
+    selected_image_id?: string | null;
+    selected_image_url?: string | null;
     price_snapshot: import("@prisma/client").Prisma.Decimal;
     created_at: Date;
     updated_at: Date;
@@ -108,9 +112,17 @@ export async function addItem(
   productId: string,
   quantity: number,
   priceSnapshot: Prisma.Decimal,
-  selectedUnit?: string
+  selectedUnit?: string,
+  selectedImage?: { selected_image_id?: string | null; image_url?: string | null }
 ): Promise<CartRow> {
   const unit = selectedUnit ?? null;
+  const imageFields =
+    selectedImage !== undefined
+      ? {
+          selected_image_id: selectedImage.selected_image_id ?? null,
+          selected_image_url: selectedImage.image_url ?? null,
+        }
+      : {};
   await prisma.cartItem.upsert({
     where: {
       cart_id_product_id_selected_unit: {
@@ -125,8 +137,13 @@ export async function addItem(
       quantity,
       selected_unit: unit,
       price_snapshot: priceSnapshot,
+      ...imageFields,
     },
-    update: { quantity: { increment: quantity }, price_snapshot: priceSnapshot },
+    update: {
+      quantity: { increment: quantity },
+      price_snapshot: priceSnapshot,
+      ...imageFields,
+    },
   });
   const row = await prisma.cart.findUnique({
     where: { id: cartId },

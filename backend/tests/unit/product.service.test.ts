@@ -156,4 +156,71 @@ describe("product service — vendor approval guard", () => {
       }, mockReq)
     ).rejects.toMatchObject({ code: "INVALID_CATEGORY" });
   });
+
+  it("preserves multiline descriptions, blank lines, and normalizes CRLF on create and update", async () => {
+    (vendorService.getMyVendor as jest.Mock).mockResolvedValue(makeVendor({ status: "APPROVED" }));
+    catRepo.existsById.mockResolvedValue(true);
+    repo.listSlugs.mockResolvedValue(new Set());
+    repo.countForVendor.mockResolvedValue(0);
+
+    const multilineInput = "Fresh Farm Tomatoes\r\n\r\n• Crisp & juicy\r\n• Zero pesticides";
+    const expectedNormalized = "Fresh Farm Tomatoes\n\n• Crisp & juicy\n• Zero pesticides";
+    repo.createProduct.mockResolvedValue(makeProductRow({ description: expectedNormalized }));
+
+    const created = await productService.create(
+      "u1",
+      {
+        name: "Fresh Tomatoes",
+        category_id: VALID_UUID,
+        price: 40,
+        mrp: 50,
+        unit: "1 kg",
+        description: multilineInput,
+      },
+      mockReq,
+    );
+
+    expect(created.description).toBe(expectedNormalized);
+    expect(repo.createProduct).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: expectedNormalized,
+      }),
+    );
+
+    repo.findById.mockResolvedValueOnce(makeProductRow({ description: expectedNormalized }));
+    const updatedMultiline = "Line A\r\n\r\n\r\nLine B";
+    const expectedUpdated = "Line A\n\n\nLine B";
+    repo.findById.mockResolvedValueOnce(makeProductRow({ description: expectedUpdated }));
+    repo.updateProduct.mockResolvedValue(makeProductRow({ description: expectedUpdated }));
+
+    const updated = await productService.update(
+      "u1",
+      "product-1",
+      { description: updatedMultiline },
+      mockReq,
+    );
+
+    expect(updated.description).toBe(expectedUpdated);
+    expect(repo.updateProduct).toHaveBeenCalledWith(
+      "product-1",
+      expect.objectContaining({
+        description: expectedUpdated,
+      }),
+    );
+  });
+
+  it("clears description when empty or whitespace-only string is saved", async () => {
+    (vendorService.getMyVendor as jest.Mock).mockResolvedValue(makeVendor({ status: "APPROVED" }));
+    repo.findById.mockResolvedValue(makeProductRow({ description: "Existing description" }));
+    repo.updateProduct.mockResolvedValue(makeProductRow({ description: null }));
+
+    await productService.update("u1", "product-1", { description: "   \n  " }, mockReq);
+
+    expect(repo.updateProduct).toHaveBeenCalledWith(
+      "product-1",
+      expect.objectContaining({
+        description: null,
+      }),
+    );
+  });
 });

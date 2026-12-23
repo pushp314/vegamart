@@ -24,6 +24,12 @@ export function VendorMembershipModal({
     queryFn: () => api.get<any>("/admin/membership-plans?include_inactive=true"),
   });
 
+  const { data: categoriesRes } = useQuery({
+    queryKey: ["categories"],
+    queryFn: () => api.get<Array<{ id: string; name: string; is_active?: boolean }>>("/categories"),
+  });
+  const marketplaceCategories = (categoriesRes?.data || []).filter((c) => c.is_active !== false);
+
   const plans: any[] = Array.isArray(plansRes?.data)
     ? plansRes.data
     : Array.isArray(plansRes?.data?.data)
@@ -37,6 +43,7 @@ export function VendorMembershipModal({
     vendor.commission_rate?.toString() || "5",
   );
   const [membershipTier, setMembershipTier] = useState<string>(vendor.membership_tier || "basic");
+  const [category, setCategory] = useState<string>(vendor.vendor_category?.name || vendor.category || "");
 
   const getInitialDate = () => {
     if (vendor.membership_expires_at) {
@@ -53,6 +60,9 @@ export function VendorMembershipModal({
   const selectedPlan = plans.find((p) => p.id === planId);
 
   const handleSave = () => {
+    const matchedCat = marketplaceCategories.find(
+      (c) => c.name.trim().toLowerCase() === category.trim().toLowerCase(),
+    );
     onSave(vendor.id, {
       membership_plan_id: planId || null,
       commission_rate: parseFloat(commissionRate),
@@ -60,6 +70,8 @@ export function VendorMembershipModal({
       membership_expires_at: membershipExpiresAt
         ? new Date(membershipExpiresAt).toISOString()
         : null,
+      category_id: matchedCat ? matchedCat.id : category ? undefined : null,
+      category: category || null,
     });
   };
 
@@ -144,6 +156,24 @@ export function VendorMembershipModal({
               onChange={(e) => setMembershipTier(e.target.value)}
               placeholder="basic"
             />
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-sm font-bold text-muted-foreground uppercase tracking-wider">
+              Marketplace Category
+            </label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+            >
+              <option value="">Unassigned</option>
+              {marketplaceCategories.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="space-y-2">

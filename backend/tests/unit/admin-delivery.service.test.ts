@@ -1,6 +1,26 @@
 import { Prisma } from "@prisma/client";
 
+jest.mock("../../src/database/prisma", () => {
+  const mockPrisma = {
+    masterOrder: { groupBy: jest.fn() },
+    order: { groupBy: jest.fn() },
+    deliveryCashSettlement: { groupBy: jest.fn() },
+  };
+  return {
+    __esModule: true,
+    default: mockPrisma,
+    prisma: mockPrisma,
+  };
+});
+
+import prisma from "../../src/database/prisma";
 import { adminDeliveryService } from "../../src/services/admin-delivery.service";
+
+const mockPrisma = prisma as unknown as {
+  masterOrder: { groupBy: jest.Mock };
+  order: { groupBy: jest.Mock };
+  deliveryCashSettlement: { groupBy: jest.Mock };
+};
 
 jest.mock("../../src/repositories/delivery.repository", () => ({
   findById: jest.fn(),
@@ -51,6 +71,8 @@ describe("admin delivery service", () => {
       rows: [makePartner() as any],
       total: 1,
     });
+    mockPrisma.masterOrder.groupBy.mockResolvedValue([]);
+    mockPrisma.deliveryCashSettlement.groupBy.mockResolvedValue([]);
 
     const result = await adminDeliveryService.list({ page: 1, per_page: 20, status: "PENDING" });
 

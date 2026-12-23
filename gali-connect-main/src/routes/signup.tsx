@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, Sparkles, User, Mail, Phone, Lock, Loader2 } from "lucide-react";
+import { ArrowRight, Sparkles, User, Mail, Phone, Lock, Loader2, Store } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
+import {
+  setPendingAuthRedirect,
+  useOptionalStorefront,
+} from "@/context/storefront-context";
 import { PasswordInput } from "@/components/ui/password-input";
 import { getSafeRedirect } from "@/lib/utils";
 import { toast } from "sonner";
@@ -20,7 +24,12 @@ export const Route = createFileRoute("/signup")({
 });
 
 function Signup() {
+  return <SignupContent />;
+}
+
+export function SignupContent() {
   const navigate = useNavigate();
+  const storefront = useOptionalStorefront();
   const { register, getGoogleAuthUrl } = useAuth();
 
   const [name, setName] = useState("");
@@ -30,15 +39,26 @@ function Signup() {
   const [agreed, setAgreed] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
+  const defaultAfterAuth = storefront ? storefront.basePath : "/";
+  const currentRedirect = getSafeRedirect();
+  const loginPath = storefront ? storefront.storePath("/login") : "/login";
+  const brandName = storefront?.vendor?.business_name || "Vegamart";
+  const vendorLogo =
+    storefront?.vendor?.logo_url ||
+    (storefront?.vendor as unknown as { profile?: { logo_url?: string } })?.profile?.logo_url;
+
   const handleGoogleLogin = async () => {
     try {
+      setPendingAuthRedirect(currentRedirect || defaultAfterAuth);
       const url = await getGoogleAuthUrl();
       if (url) {
         window.location.href = url;
       } else {
+        setPendingAuthRedirect(null);
         toast.error("Failed to generate Google OAuth URL");
       }
     } catch (err) {
+      setPendingAuthRedirect(null);
       toast.error("Google sign in error");
     }
   };
@@ -72,9 +92,8 @@ function Signup() {
     setSubmitting(false);
 
     if (res.success) {
-      toast.success(`Welcome to Vegamart, ${name}!`);
-      const redirect = getSafeRedirect();
-      navigate({ to: redirect || "/" });
+      toast.success(`Welcome to ${brandName}, ${name}!`);
+      navigate({ to: currentRedirect || defaultAfterAuth });
     } else {
       toast.error(res.message || "Registration failed");
     }
@@ -83,18 +102,37 @@ function Signup() {
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-5">
       <div className="w-full max-w-md bg-card border rounded-3xl p-6 sm:p-8 shadow-soft">
-        <div className="flex items-center justify-between">
-          <Link to="/" className="inline-flex items-center gap-2 font-display text-lg font-bold">
-            <span className="grid h-9 w-9 place-items-center rounded-xl bg-primary text-primary-foreground">
-              <Sparkles className="h-4 w-4" />
-            </span>
-            Vegamart
+        <div className="flex items-center justify-between gap-2">
+          <Link
+            to={storefront ? storefront.basePath : "/"}
+            className="inline-flex items-center gap-2 font-display text-lg font-bold min-w-0"
+          >
+            {storefront ? (
+              vendorLogo ? (
+                <img
+                  src={vendorLogo}
+                  alt={brandName}
+                  className="h-9 w-9 rounded-xl object-cover border border-border shrink-0"
+                />
+              ) : (
+                <span className="grid h-9 w-9 place-items-center rounded-xl bg-emerald-600 text-white shrink-0">
+                  <Store className="h-5 w-5" />
+                </span>
+              )
+            ) : (
+              <span className="grid h-9 w-9 place-items-center rounded-xl bg-primary text-primary-foreground shrink-0">
+                <Sparkles className="h-4 w-4" />
+              </span>
+            )}
+            <span className="truncate">{brandName}</span>
           </Link>
         </div>
 
         <h1 className="mt-6 font-display text-2xl font-bold leading-tight">Create your account</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Join India's live hyperlocal marketplace network.
+          {storefront
+            ? `Create an account to order directly from ${brandName}.`
+            : "Join India's live hyperlocal marketplace network."}
         </p>
 
         {/* Google Sign-in */}
@@ -238,7 +276,11 @@ function Signup() {
 
         <p className="mt-6 text-center text-xs text-muted-foreground">
           Already have an account?{" "}
-          <Link to="/login" className="font-semibold text-primary hover:underline">
+          <Link
+            to={loginPath}
+            search={currentRedirect ? ({ redirect: currentRedirect } as never) : undefined}
+            className="font-semibold text-primary hover:underline"
+          >
             Sign in
           </Link>
         </p>

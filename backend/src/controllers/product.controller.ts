@@ -77,6 +77,9 @@ export const listProducts = asyncHandler(
       vendor_id: query.vendor_id,
       category_id: query.category_id,
       subcategory_id: query.subcategory_id,
+      vendor_custom_category_id: query.vendor_custom_category_id,
+      vendor_category_id: query.vendor_category_id,
+      vendor_category: query.vendor_category,
       min_price: query.min_price ? Number(query.min_price) : undefined,
       max_price: query.max_price ? Number(query.max_price) : undefined,
       is_vegetarian: query.is_vegetarian,
@@ -148,7 +151,10 @@ export const listProductsForHomepage = asyncHandler(
  *         $ref: "#/components/responses/NotFound"
  */
 export const getProduct = asyncHandler(async (req: Request, res: Response) => {
-  const product = await productService.getById(req.params.product_id as string);
+  const { vendor_id } = req.query as { vendor_id?: string };
+  const product = await productService.getById(req.params.product_id as string, {
+    vendorId: vendor_id,
+  });
   await analyticsService.trackProductView(product.id);
   return sendSuccess(res, product);
 });
@@ -227,12 +233,14 @@ export const listMyProducts = asyncHandler(
       per_page?: string;
       q?: string;
       include_inactive?: string;
+      vendor_custom_category_id?: string;
     };
     const result = await productService.listMyProducts(req.user!.id, {
       page: query.page ? Number(query.page) : undefined,
       per_page: query.per_page ? Number(query.per_page) : undefined,
       q: query.q,
       include_inactive: query.include_inactive,
+      vendor_custom_category_id: query.vendor_custom_category_id,
     });
     return sendSuccess(res, result.rows, {
       pagination: buildPaginationMeta(
