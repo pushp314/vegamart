@@ -58,7 +58,7 @@ interface CartContextType {
     quantity?: number,
     variantLabel?: string,
     selectedImage?: SelectedProductImage,
-  ) => void;
+  ) => boolean;
   updateQuantity: (id: string, qty: number) => void;
   removeItem: (id: string) => void;
   clearCart: () => void;
@@ -151,8 +151,9 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       (selectedImage?.url && selectedImage.url.trim()) || defaultImg?.url || undefined;
 
     setItems((prev) => {
+      const targetVariant = variantLabel || product.unit || "";
       const existingIndex = prev.findIndex(
-        (i) => i.product.id === product.id && i.selectedVariant === variantLabel,
+        (i) => i.product.id === product.id && (i.selectedVariant || i.product.unit || "") === targetVariant,
       );
 
       if (existingIndex > -1) {
@@ -192,7 +193,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     quantity = 1,
     variantLabel?: string,
     selectedImage?: SelectedProductImage,
-  ) => {
+  ): boolean => {
     // Deliverability & Multi-City Service Area evaluation
     const deliverability = checkProductDeliverability(product, activeAddress);
     if (
@@ -202,7 +203,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       toast.error(
         deliverability.message || "This product cannot be delivered to your selected location."
       );
-      return;
+      return false;
     }
 
     const isVendorClosed =
@@ -217,7 +218,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           ? `This store is currently closed. Opens at ${nextTime}.`
           : "This store is currently closed and not accepting orders."
       );
-      return;
+      return false;
     }
 
     const isOutOfStock =
@@ -227,7 +228,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
     if (isOutOfStock) {
       toast.error(`${product.name} is currently out of stock`);
-      return;
+      return false;
     }
 
     const pVendorId = product.vendor_id || (product as any).vendorId;
@@ -235,7 +236,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       toast.error(
         `Only products from ${storefront?.vendor?.business_name || "this store"} can be added to this cart.`,
       );
-      return;
+      return false;
     }
     const prevVendorId = items[0]?.product?.vendor_id || (items[0]?.product as any)?.vendorId;
 
@@ -249,7 +250,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     ) {
       // Trigger Store Changed Premium Modal Popup
       setPendingItem({ product, quantity, variantLabel, selectedImage });
-      return;
+      return false;
     }
 
     // Maximum Store Purchase Limit check when Multi-Store is Live
@@ -266,11 +267,19 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       toast.warning(
         `Multi-store orders are limited to a maximum of ${maxStoresPerOrder} stores per order.`
       );
-      return;
+      return false;
     }
 
     addToCartDirectly(product, quantity, variantLabel, selectedImage);
-    toast.success(`Added ${product.name} to cart`);
+    const label = [
+      quantity > 1 ? `${quantity} ×` : null,
+      product.name,
+      variantLabel ? `(${variantLabel})` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    toast.success(`Added ${label} to cart`);
+    return true;
   };
 
   const handleConfirmClearAndAdd = () => {
@@ -563,6 +572,29 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       </Dialog>
     </CartContext.Provider>
   );
+}
+
+export function getProductCartSummary(items: CartItem[], product: Product) {
+  const matches = items.filter((i) => i.product.id === product.id);
+  const totalQty = matches.reduce((sum, i) => sum + i.quantity, 0);
+  const defaultUnit = product.unit || "";
+  const primaryItem =
+    matches.find((i) => (i.selectedVariant || i.product.unit || "") === defaultUnit) ??
+    matches[matches.length - 1];
+  return { totalQty, primaryItem };
+}
+
+export function getVariantCartQuantity(
+  items: CartItem[],
+  product: Product,
+  variantLabel?: string,
+): number {
+  const target = variantLabel || product.unit || "";
+  return items
+    .filter(
+      (i) => i.product.id === product.id && (i.selectedVariant || i.product.unit || "") === target,
+    )
+    .reduce((sum, i) => sum + i.quantity, 0);
 }
 
 export function useCart() {

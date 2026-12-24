@@ -2,6 +2,11 @@ import { z } from "zod";
 
 import { MAX_PAGE_SIZE } from "../constants";
 import { PASSWORD_RULES } from "../constants/auth";
+import {
+  normalizeAndValidateSocialUrl,
+  socialIconSchema,
+  socialPlatformSchema,
+} from "./vendor-social-link.validators";
 
 const dateParam = z.union([
   z.string().datetime(),
@@ -188,6 +193,108 @@ export const settingsUpdateSchema = z
     "platform.customer_fees_config": z.string().trim().optional(),
     "platform.max_stores_per_order": z.coerce.number().int().min(1).max(50).optional(),
     "platform.upi_id": z.string().trim().max(100).optional().nullable(),
+    "platform.social_links": z
+      .union([z.string(), z.array(z.unknown())])
+      .optional()
+      .superRefine((raw, ctx) => {
+        if (raw === undefined) return;
+        let parsed: unknown = raw;
+        if (typeof raw === "string") {
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "platform.social_links must be a valid JSON array.",
+            });
+            return;
+          }
+        }
+        if (!Array.isArray(parsed)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "platform.social_links must be an array.",
+          });
+          return;
+        }
+        if (parsed.length > 50) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "platform.social_links cannot exceed 50 items.",
+          });
+          return;
+        }
+        for (let i = 0; i < parsed.length; i += 1) {
+          const item = parsed[i];
+          if (!item || typeof item !== "object") {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `platform.social_links[${i}] must be an object.`,
+            });
+            continue;
+          }
+          const rec = item as Record<string, unknown>;
+          const platRes = socialPlatformSchema.safeParse(rec.platform);
+          if (!platRes.success) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `platform.social_links[${i}].platform is invalid.`,
+            });
+            continue;
+          }
+          if (rec.icon !== undefined && rec.icon !== null && rec.icon !== "") {
+            const iconRes = socialIconSchema.safeParse(rec.icon);
+            if (!iconRes.success) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: `platform.social_links[${i}].icon is invalid.`,
+              });
+            }
+          }
+          if (typeof rec.url !== "string") {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `platform.social_links[${i}].url must be a string.`,
+            });
+            continue;
+          }
+          const urlRes = normalizeAndValidateSocialUrl(rec.url, platRes.data);
+          if (!urlRes.ok) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `platform.social_links[${i}]: ${urlRes.message}`,
+            });
+          }
+        }
+      })
+      .transform((raw) => {
+        if (raw === undefined) return undefined;
+        const parsed = (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<
+          Record<string, unknown>
+        >;
+        const normalized = parsed.map((rec, idx) => {
+          const platform = socialPlatformSchema.parse(rec.platform);
+          const urlRes = normalizeAndValidateSocialUrl(String(rec.url), platform);
+          const icon =
+            rec.icon && typeof rec.icon === "string"
+              ? socialIconSchema.parse(rec.icon)
+              : null;
+          const label =
+            typeof rec.label === "string" && rec.label.trim()
+              ? rec.label.trim().slice(0, 120)
+              : null;
+          return {
+            id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `social-${idx + 1}`,
+            platform,
+            icon,
+            label,
+            url: urlRes.ok ? urlRes.url : String(rec.url).trim(),
+            is_active: rec.is_active !== false,
+            sort_order: typeof rec.sort_order === "number" ? rec.sort_order : idx,
+          };
+        });
+        return JSON.stringify(normalized);
+      }),
     "platform.commission_rate": z.coerce.number().min(0).max(100).optional(),
     "platform.base_delivery_fee": z.coerce.number().min(0).optional(),
     "platform.per_km_fee": z.coerce.number().min(0).optional(),

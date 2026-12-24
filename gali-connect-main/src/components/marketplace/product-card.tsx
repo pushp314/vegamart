@@ -1,13 +1,76 @@
 import { Link } from "@tanstack/react-router";
-import { Plus, Star, Heart } from "lucide-react";
+import { Minus, Plus, Star, Heart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Product } from "@/types";
-import { useCart } from "@/context/cart-context";
+import { getProductCartSummary, useCart } from "@/context/cart-context";
 import { useWishlist } from "@/context/wishlist-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
 import { toast } from "sonner";
+
+export function InlineCartButton({
+  product,
+  label = "Add",
+}: {
+  product: Product;
+  label?: string;
+}) {
+  const { items, addToCart, updateQuantity } = useCart();
+  const { totalQty, primaryItem } = getProductCartSummary(items, product);
+
+  if (totalQty > 0 && primaryItem) {
+    return (
+      <div
+        className="relative z-[5] inline-flex h-8 min-w-[78px] items-center justify-between rounded-lg bg-brand text-primary-foreground shadow-sm shrink-0 overflow-hidden"
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        }}
+      >
+        <button
+          type="button"
+          aria-label={`Decrease ${product.name} quantity`}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            updateQuantity(primaryItem.id, primaryItem.quantity - 1);
+          }}
+          className="grid h-8 w-7 place-items-center hover:bg-black/10 transition-colors cursor-pointer"
+        >
+          <Minus className="h-3.5 w-3.5" />
+        </button>
+        <span className="px-1 text-xs font-extrabold tabular-nums">{totalQty}</span>
+        <button
+          type="button"
+          aria-label={`Increase ${product.name} quantity`}
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            addToCart(product, 1, primaryItem.selectedVariant);
+          }}
+          className="grid h-8 w-7 place-items-center hover:bg-black/10 transition-colors cursor-pointer"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <Button
+      size="sm"
+      className="relative z-[5] h-8 min-w-[70px] rounded-lg bg-brand hover:bg-brand/90 text-primary-foreground px-2.5 font-bold shadow-sm shrink-0 flex items-center justify-center gap-1"
+      onClick={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        addToCart(product, 1);
+      }}
+    >
+      <Plus className="h-3.5 w-3.5" /> <span className="text-[11px] uppercase tracking-wider">{label}</span>
+    </Button>
+  );
+}
 
 export function ProductCard({
   product,
@@ -22,7 +85,6 @@ export function ProductCard({
   linkSearch?: Record<string, unknown>;
   hideAddToCart?: boolean;
 }) {
-  const { addToCart } = useCart();
   const { isWishlisted, toggleWishlist } = useWishlist();
   const { activeAddress } = useLocation();
   const wishlisted = isWishlisted(product.id);
@@ -176,17 +238,7 @@ export function ProductCard({
                 {vendorOffline ? "Store Closed" : "Out of stock"}
               </span>
             ) : (
-              <Button
-                size="sm"
-                className="relative z-[5] h-8 min-w-[70px] rounded-lg bg-brand hover:bg-brand/90 text-primary-foreground px-2.5 font-bold shadow-sm shrink-0 flex items-center justify-center gap-1"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  addToCart(product, 1);
-                }}
-              >
-                <Plus className="h-3.5 w-3.5" /> <span className="text-[11px] uppercase tracking-wider">Add</span>
-              </Button>
+              <InlineCartButton product={product} />
             )
           )}
         </div>

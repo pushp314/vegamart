@@ -35,6 +35,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { ProductCard } from "@/components/marketplace/product-card";
+import { SocialLinksBar } from "@/components/marketplace/SocialLinksBar";
+import { parsePlatformSocialLinks, type SocialLinkRecord } from "@/lib/social-platforms";
 import type { Product } from "@/types";
 import { PullToRefresh } from "@/components/system/pull-to-refresh";
 import { Button } from "@/components/ui/button";
@@ -211,7 +213,7 @@ function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): 
   return Math.round(R * c * 10) / 10;
 }
 
-function renderSectionById(id: string, activeAddress: any) {
+function renderSectionById(id: string, activeAddress: any, platformSocialLinks: SocialLinkRecord[] = []) {
   switch (id) {
     case "hero":
     case "banners":
@@ -248,7 +250,7 @@ function renderSectionById(id: string, activeAddress: any) {
     case "brand_footer":
     case "trust_badges":
     case "app_download":
-      return <BrandFooter key={id} />;
+      return <BrandFooter key={id} socialLinks={platformSocialLinks} />;
     default:
       return null;
   }
@@ -265,6 +267,11 @@ function Home() {
     queryFn: () => api.get<Record<string, any>>("/settings/public"),
     staleTime: 60_000,
   });
+
+  const platformSocialLinks = useMemo(() => {
+    const settingsData = publicSettings?.data?.data ?? publicSettings?.data;
+    return parsePlatformSocialLinks(settingsData?.["platform.social_links"]);
+  }, [publicSettings]);
 
   const orderedSections = useMemo(() => {
     const settingsData = publicSettings?.data?.data ?? publicSettings?.data;
@@ -300,7 +307,9 @@ function Home() {
             <Header displayLocation={displayLocation} onOpenCitySelector={() => setIsCityModalOpen(true)} />
             <SearchBar />
           </div>
-          {orderedSections.map((sec: any) => renderSectionById(sec.id, activeAddress))}
+          {orderedSections.map((sec: any) =>
+            renderSectionById(sec.id, activeAddress, platformSocialLinks),
+          )}
         </main>
         <CitySelectorModal open={isCityModalOpen} onOpenChange={setIsCityModalOpen} />
       </PullToRefresh>
@@ -2163,7 +2172,7 @@ function LeafBranch({ className = "", flip = false }: { className?: string; flip
   );
 }
 
-function BrandFooter() {
+function BrandFooter({ socialLinks = [] }: { socialLinks?: SocialLinkRecord[] }) {
   return (
     <section className="w-full pt-8 pb-10 md:pt-14 md:pb-20">
       <div className="w-full rounded-[32px] sm:rounded-[36px] md:rounded-[44px] border border-border/80 bg-card p-6 sm:p-8 md:p-12 lg:p-16 text-center shadow-soft space-y-4 md:space-y-6 bg-gradient-to-b from-card via-card to-emerald-50/20 dark:to-emerald-950/10">
@@ -2257,6 +2266,19 @@ function BrandFooter() {
           <ShieldCheck className="h-4 w-4 md:h-5 md:w-5 text-emerald-700 dark:text-emerald-400 shrink-0" />
           <span>Proudly built with passion for local vendors and our community.</span>
         </div>
+
+        {socialLinks.length > 0 && (
+          <div className="flex flex-col items-center gap-2 pt-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+              Connect with VegaMart
+            </span>
+            <SocialLinksBar
+              links={socialLinks}
+              ariaLabel="VegaMart social media links"
+              className="max-w-full"
+            />
+          </div>
+        )}
 
         {/* Subtle Dots Divider */}
         <div className="flex items-center justify-center gap-1.5 md:gap-2.5 py-1 md:py-2">

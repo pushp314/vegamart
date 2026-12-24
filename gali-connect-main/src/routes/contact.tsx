@@ -2,6 +2,8 @@ import { useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Mail, Phone, MapPin, Send, Loader2, MessageSquare } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
+import { SocialLinksBar } from "@/components/marketplace/SocialLinksBar";
+import { parsePlatformSocialLinks, sanitizeSafeSocialHref } from "@/lib/social-platforms";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
 import { useQuery } from "@tanstack/react-query";
@@ -57,6 +59,9 @@ function ContactPage() {
 
   const supportEmail = publicSettings["support.email"] || "vegamart.com@gmail.com";
   const supportPhone = publicSettings["support.phone"] || "8640017166";
+  const platformSocialLinks = parsePlatformSocialLinks(
+    publicSettings["platform.social_links"],
+  ).filter((l) => l.is_active !== false && sanitizeSafeSocialHref(l.url, l.platform) !== null);
 
   return (
     <div className="min-h-screen bg-background pb-28 md:pb-16">
@@ -117,6 +122,18 @@ function ContactPage() {
                   </div>
                 </div>
               </div>
+
+              {platformSocialLinks.length > 0 && (
+                <div className="space-y-2 pt-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground px-1">
+                    VegaMart Social Links
+                  </div>
+                  <SocialLinksBar
+                    links={platformSocialLinks}
+                    ariaLabel="VegaMart social media links"
+                  />
+                </div>
+              )}
             </div>
           </div>
 

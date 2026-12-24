@@ -1,8 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Heart, Plus, Star, Trash2, ShoppingBag } from "lucide-react";
+import { Heart, Star, Trash2, ShoppingBag } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
 import { useWishlist } from "@/context/wishlist-context";
-import { useCart } from "@/context/cart-context";
+import { InlineCartButton } from "@/components/marketplace/product-card";
 import { formatAmount } from "@/lib/format";
 import { toast } from "sonner";
 
@@ -13,7 +13,6 @@ export const Route = createFileRoute("/wishlist")({
 
 function WishlistPage() {
   const { wishlist, removeWishlist } = useWishlist();
-  const { addToCart } = useCart();
 
   return (
     <div className="min-h-screen bg-background pb-28 md:pb-16">
@@ -125,15 +124,7 @@ function WishlistPage() {
                           Sold Out
                         </span>
                       ) : (
-                        <button
-                          onClick={() => {
-                            addToCart(p, 1);
-                            toast.success(`Added ${p.name} to cart`);
-                          }}
-                          className="flex items-center gap-1 rounded-2xl bg-primary text-primary-foreground text-xs font-semibold px-3 py-2 shadow-xs hover:bg-primary/90 transition-colors"
-                        >
-                          <Plus className="h-3.5 w-3.5" /> Add
-                        </button>
+                        <InlineCartButton product={p} />
                       )}
                     </div>
                   </div>

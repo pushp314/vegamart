@@ -1,6 +1,7 @@
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState, useEffect } from "react";
 import {
+  Check,
   Heart,
   Share2,
   Star,
@@ -18,7 +19,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, WS_BASE_URL } from "@/lib/api";
 import { toast } from "sonner";
 import type { Product, Vendor } from "@/types";
-import { useCart } from "@/context/cart-context";
+import { getVariantCartQuantity, useCart } from "@/context/cart-context";
+import { InlineCartButton } from "@/components/marketplace/product-card";
 import { useAuth } from "@/context/auth-context";
 import { useWishlist } from "@/context/wishlist-context";
 import {
@@ -86,7 +88,8 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const storefront = useOptionalStorefront();
-  const { addToCart } = useCart();
+  const { items, addToCart } = useCart();
+  const [justAdded, setJustAdded] = useState(false);
   const { isAuthenticated } = useAuth();
   const { displayLocation, activeAddress } = useLocation();
 
@@ -272,8 +275,17 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
     setImageIdx(0);
     setSelectedVariantIdx(0);
     setQty(1);
+    setJustAdded(false);
   }, [product.id]);
+
+  useEffect(() => {
+    if (!justAdded) return;
+    const t = window.setTimeout(() => setJustAdded(false), 1800);
+    return () => window.clearTimeout(t);
+  }, [justAdded]);
+
   const selectedVariant = allVariants[selectedVariantIdx] || allVariants[0];
+  const variantCartQty = getVariantCartQuantity(items, product, selectedVariant.unit);
 
   const unitPrice = selectedVariant.price;
   const unitMrp = selectedVariant.mrp;
@@ -319,13 +331,15 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
       toast.error("Product is out of stock");
       return;
     }
-    addToCart(
+    const added = addToCart(
       { ...product, price: unitPrice, mrp: unitMrp },
       qty,
       selectedVariant.unit,
       selectedCartImage,
     );
-    toast.success(`Added ${qty} × ${product.name} (${selectedVariant.unit}) to cart`);
+    if (added) {
+      setJustAdded(true);
+    }
   };
 
   const handleBuyNow = () => {
@@ -341,13 +355,15 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
       toast.error("Product is out of stock");
       return;
     }
-    addToCart(
+    const added = addToCart(
       { ...product, price: unitPrice, mrp: unitMrp },
       qty,
       selectedVariant.unit,
       selectedCartImage,
     );
-    navigate({ to: storefront ? storefront.storePath("/checkout") : "/checkout" });
+    if (added) {
+      navigate({ to: storefront ? storefront.storePath("/checkout") : "/checkout" });
+    }
   };
 
   const handleShare = async () => {
@@ -675,9 +691,32 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
               <button
                 disabled={isOutOfStock || isNotDeliverable}
                 onClick={handleAdd}
-                className="inline-flex items-center gap-2 rounded-full border bg-card hover:bg-muted text-foreground text-sm font-bold h-12 px-6 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                className={`inline-flex items-center gap-2 rounded-full border text-sm font-bold h-12 px-6 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                  justAdded || variantCartQty > 0
+                    ? "border-emerald-600 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                    : "bg-card hover:bg-muted text-foreground"
+                }`}
               >
-                <Plus className="h-4 w-4" /> {isNotDeliverable ? "Not Deliverable" : vendorOffline ? "Store Closed" : isOutOfStock ? "Out of Stock" : "Add to cart"}
+                {justAdded ? (
+                  <>
+                    <Check className="h-4 w-4" /> Added ({variantCartQty || qty} in cart)
+                  </>
+                ) : variantCartQty > 0 ? (
+                  <>
+                    <Check className="h-4 w-4" /> In cart ({variantCartQty}) · Add more
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" />{" "}
+                    {isNotDeliverable
+                      ? "Not Deliverable"
+                      : vendorOffline
+                        ? "Store Closed"
+                        : isOutOfStock
+                          ? "Out of Stock"
+                          : "Add to cart"}
+                  </>
+                )}
               </button>
               <button
                 disabled={isOutOfStock || isNotDeliverable}
@@ -804,18 +843,7 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
                             Sold
                           </span>
                         ) : (
-                          <button
-                            aria-label={`Add ${p.name}`}
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              addToCart(p, 1);
-                              toast.success(`Added ${p.name} to cart`);
-                            }}
-                            className="grid h-8 w-8 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm hover:scale-105 transition-transform"
-                          >
-                            <Plus className="h-4 w-4" />
-                          </button>
+                          <InlineCartButton product={p} />
                         )}
                       </div>
                     </div>
@@ -846,9 +874,31 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
             <button
               disabled={isOutOfStock || isNotDeliverable}
               onClick={handleAdd}
-              className="inline-flex items-center gap-1 rounded-full bg-emerald-50 text-primary font-semibold text-[13px] h-11 px-4 disabled:opacity-50"
+              className={`inline-flex items-center gap-1 rounded-full font-semibold text-[13px] h-11 px-4 transition-colors disabled:opacity-50 ${
+                justAdded
+                  ? "bg-emerald-600 text-white"
+                  : variantCartQty > 0
+                    ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                    : "bg-emerald-50 text-primary"
+              }`}
             >
-              {isNotDeliverable ? "Not Deliverable" : vendorOffline ? "Store Closed" : isOutOfStock ? "Out of Stock" : "Add"}
+              {isNotDeliverable ? (
+                "Not Deliverable"
+              ) : vendorOffline ? (
+                "Store Closed"
+              ) : isOutOfStock ? (
+                "Out of Stock"
+              ) : justAdded ? (
+                <>
+                  <Check className="h-3.5 w-3.5" /> Added ({variantCartQty || qty})
+                </>
+              ) : variantCartQty > 0 ? (
+                <>
+                  <Check className="h-3.5 w-3.5" /> In Cart ({variantCartQty})
+                </>
+              ) : (
+                "Add"
+              )}
             </button>
             <button
               disabled={isOutOfStock || isNotDeliverable}

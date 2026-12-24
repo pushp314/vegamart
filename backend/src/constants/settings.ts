@@ -28,6 +28,7 @@ export const SETTING_KEYS = {
   CUSTOMER_FEES_CONFIG: "platform.customer_fees_config",
   MAX_STORES_PER_ORDER: "platform.max_stores_per_order",
   PLATFORM_UPI_ID: "platform.upi_id",
+  PLATFORM_SOCIAL_LINKS: "platform.social_links",
 } as const;
 
 export type SettingValue =
@@ -248,6 +249,13 @@ export const DEFAULT_SETTINGS: Record<string, SettingDefinition> = {
     type: "string",
     default: "vegamart@upi",
     description: "Default platform VPA / UPI ID for doorstep UPI payments.",
+    is_public: true,
+  },
+  [SETTING_KEYS.PLATFORM_SOCIAL_LINKS]: {
+    key: SETTING_KEYS.PLATFORM_SOCIAL_LINKS,
+    type: "string",
+    default: "[]",
+    description: "Configured VegaMart platform social media and contact links. Format: JSON Array.",
     is_public: true,
   },
 };

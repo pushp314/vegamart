@@ -22,6 +22,7 @@ import {
   BookOpen,
   Wallet,
   Compass,
+  Share2,
 } from "lucide-react";
 import { PortalLayout } from "@/components/layout/portal-layout";
 import { MaintenanceAlertModal } from "@/components/admin/MaintenanceAlertModal";
@@ -67,6 +68,7 @@ function AdminLayout() {
     { id: "categories", title: "Categories", icon: Layers, url: "/admin/categories" },
     { id: "products", title: "Products", icon: FileText, url: "/admin/products" },
     { id: "cms", title: "CMS", icon: ClipboardList, url: "/admin/cms" },
+    { id: "social_media", title: "Social Media", icon: Share2, url: "/admin/social-media" },
     { id: "coupons", title: "Coupons", icon: Tag, url: "/admin/coupons" },
     { id: "reports", title: "Reports", icon: FileBarChart, url: "/admin/reports" },
     { id: "notifications", title: "Notifications", icon: Bell, url: "/admin/notifications" },

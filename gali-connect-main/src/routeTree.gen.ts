@@ -60,6 +60,7 @@ import { Route as AdminRazorpayRouteImport } from './routes/admin/razorpay'
 import { Route as AdminRefundsRouteImport } from './routes/admin/refunds'
 import { Route as AdminReportsRouteImport } from './routes/admin/reports'
 import { Route as AdminSettingsRouteImport } from './routes/admin/settings'
+import { Route as AdminSocialMediaRouteImport } from './routes/admin/social-media'
 import { Route as AdminSubscriptionsRouteImport } from './routes/admin/subscriptions'
 import { Route as AdminSupportTicketsRouteImport } from './routes/admin/support-tickets'
 import { Route as AdminTrackingCreditsRouteImport } from './routes/admin/tracking-credits'
@@ -357,6 +358,11 @@ const AdminSettingsRoute = AdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AdminRouteRoute,
 } as any)
+const AdminSocialMediaRoute = AdminSocialMediaRouteImport.update({
+  id: '/social-media',
+  path: '/social-media',
+  getParentRoute: () => AdminRouteRoute,
+} as any)
 const AdminSubscriptionsRoute = AdminSubscriptionsRouteImport.update({
   id: '/subscriptions',
   path: '/subscriptions',
@@ -619,6 +625,7 @@ export interface FileRoutesByFullPath {
   '/admin/refunds': typeof AdminRefundsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/social-media': typeof AdminSocialMediaRoute
   '/admin/subscriptions': typeof AdminSubscriptionsRoute
   '/admin/support-tickets': typeof AdminSupportTicketsRoute
   '/admin/tracking-credits': typeof AdminTrackingCreditsRoute
@@ -711,6 +718,7 @@ export interface FileRoutesByTo {
   '/admin/refunds': typeof AdminRefundsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/social-media': typeof AdminSocialMediaRoute
   '/admin/subscriptions': typeof AdminSubscriptionsRoute
   '/admin/support-tickets': typeof AdminSupportTicketsRoute
   '/admin/tracking-credits': typeof AdminTrackingCreditsRoute
@@ -804,6 +812,7 @@ export interface FileRoutesById {
   '/admin/refunds': typeof AdminRefundsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/social-media': typeof AdminSocialMediaRoute
   '/admin/subscriptions': typeof AdminSubscriptionsRoute
   '/admin/support-tickets': typeof AdminSupportTicketsRoute
   '/admin/tracking-credits': typeof AdminTrackingCreditsRoute
@@ -900,6 +909,7 @@ export interface FileRouteTypes {
     | '/admin/refunds'
     | '/admin/reports'
     | '/admin/settings'
+    | '/admin/social-media'
     | '/admin/subscriptions'
     | '/admin/support-tickets'
     | '/admin/tracking-credits'
@@ -992,6 +1002,7 @@ export interface FileRouteTypes {
     | '/admin/refunds'
     | '/admin/reports'
     | '/admin/settings'
+    | '/admin/social-media'
     | '/admin/subscriptions'
     | '/admin/support-tickets'
     | '/admin/tracking-credits'
@@ -1084,6 +1095,7 @@ export interface FileRouteTypes {
     | '/admin/refunds'
     | '/admin/reports'
     | '/admin/settings'
+    | '/admin/social-media'
     | '/admin/subscriptions'
     | '/admin/support-tickets'
     | '/admin/tracking-credits'
@@ -1527,6 +1539,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSettingsRouteImport
       parentRoute: typeof AdminRouteRoute
     }
+    '/admin/social-media': {
+      id: '/admin/social-media'
+      path: '/social-media'
+      fullPath: '/admin/social-media'
+      preLoaderRoute: typeof AdminSocialMediaRouteImport
+      parentRoute: typeof AdminRouteRoute
+    }
     '/admin/subscriptions': {
       id: '/admin/subscriptions'
       path: '/subscriptions'
@@ -1837,6 +1856,7 @@ interface AdminRouteRouteChildren {
   AdminRefundsRoute: typeof AdminRefundsRoute
   AdminReportsRoute: typeof AdminReportsRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
+  AdminSocialMediaRoute: typeof AdminSocialMediaRoute
   AdminSubscriptionsRoute: typeof AdminSubscriptionsRoute
   AdminSupportTicketsRoute: typeof AdminSupportTicketsRoute
   AdminTrackingCreditsRoute: typeof AdminTrackingCreditsRoute
@@ -1865,6 +1885,7 @@ const AdminRouteRouteChildren: AdminRouteRouteChildren = {
   AdminRefundsRoute: AdminRefundsRoute,
   AdminReportsRoute: AdminReportsRoute,
   AdminSettingsRoute: AdminSettingsRoute,
+  AdminSocialMediaRoute: AdminSocialMediaRoute,
   AdminSubscriptionsRoute: AdminSubscriptionsRoute,
   AdminSupportTicketsRoute: AdminSupportTicketsRoute,
   AdminTrackingCreditsRoute: AdminTrackingCreditsRoute,

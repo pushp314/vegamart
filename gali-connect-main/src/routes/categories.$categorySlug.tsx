@@ -7,7 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, getNearbyDailyLocations, type DailyLocationData } from "@/lib/api";
 import type { Vendor, Category, VendorProfile, Product } from "@/types";
 import { useLocation } from "@/hooks/use-location";
-import { useCart } from "@/context/cart-context";
+import { InlineCartButton } from "@/components/marketplace/product-card";
 import { checkProductDeliverability, checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
 import {
@@ -41,7 +41,6 @@ function CategoryPage() {
   const navigate = useNavigate();
   const { activeAddress, displayLocation, selectedCity } = useLocation();
   const queryClient = useQueryClient();
-  const { addToCart } = useCart();
 
   const [viewMode, setViewMode] = useState<"vendors" | "products">("vendors");
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(null);
@@ -641,12 +640,7 @@ function CategoryPage() {
                                   Sold
                                 </span>
                               ) : (
-                                <button 
-                                  onClick={() => addToCart(p, 1)}
-                                  className="bg-white text-emerald-700 border border-emerald-700/30 hover:bg-emerald-50 text-[12px] font-bold px-4 py-1.5 rounded-lg uppercase shadow-sm transition-colors shrink-0"
-                                >
-                                  ADD
-                                </button>
+                                <InlineCartButton product={p} />
                               )}
                             </div>
                           </div>

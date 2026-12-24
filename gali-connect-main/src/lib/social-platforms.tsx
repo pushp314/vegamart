@@ -1,3 +1,4 @@
+import { useId } from "react";
 import {
   FileText,
   Globe,
@@ -52,9 +53,8 @@ export const SOCIAL_ICON_LIST = [
 
 export type SocialIconOption = (typeof SOCIAL_ICON_LIST)[number]["id"];
 
-export interface VendorSocialLink {
+export interface SocialLinkRecord {
   id: string;
-  vendor_id: string;
   platform: string;
   icon?: string | null;
   label: string | null;
@@ -63,6 +63,32 @@ export interface VendorSocialLink {
   sort_order: number;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface VendorSocialLink extends SocialLinkRecord {
+  vendor_id: string;
+}
+
+export function parsePlatformSocialLinks(raw: unknown): SocialLinkRecord[] {
+  if (!raw) return [];
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+      .map((rec, idx) => ({
+        id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `platform-social-${idx + 1}`,
+        platform: typeof rec.platform === "string" ? rec.platform : "custom",
+        icon: typeof rec.icon === "string" ? rec.icon : null,
+        label: typeof rec.label === "string" ? rec.label : null,
+        url: typeof rec.url === "string" ? rec.url : "",
+        is_active: rec.is_active !== false,
+        sort_order: typeof rec.sort_order === "number" ? rec.sort_order : idx,
+      }))
+      .sort((a, b) => a.sort_order - b.sort_order);
+  } catch {
+    return [];
+  }
 }
 
 export interface SocialPlatformMeta {
@@ -216,132 +242,193 @@ export function sanitizeSafeSocialHref(
 export function SocialPlatformIcon({
   platform,
   icon,
-  className = "h-4 w-4",
+  className = "h-6 w-6",
 }: {
   platform: string;
   icon?: string | null;
   className?: string;
 }) {
+  const igGradId = useId();
+  const mapsGradId = useId();
   const key = (icon || platform || "link").trim().toLowerCase();
 
   switch (key) {
     case "instagram":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={className}
-          aria-hidden="true"
-        >
-          <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
-          <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-          <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <defs>
+            <linearGradient id={igGradId} x1="0%" y1="100%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#FED373" />
+              <stop offset="30%" stopColor="#F15245" />
+              <stop offset="65%" stopColor="#D92E7F" />
+              <stop offset="100%" stopColor="#6228D7" />
+            </linearGradient>
+          </defs>
+          <rect width="22" height="22" x="1" y="1" rx="6" fill={`url(#${igGradId})`} />
+          <rect
+            width="13"
+            height="13"
+            x="5.5"
+            y="5.5"
+            rx="3.75"
+            fill="none"
+            stroke="#fff"
+            strokeWidth="1.8"
+          />
+          <circle cx="12" cy="12" r="3.1" fill="none" stroke="#fff" strokeWidth="1.8" />
+          <circle cx="15.8" cy="8.2" r="1.05" fill="#fff" />
         </svg>
       );
     case "facebook":
       return (
-        <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-          <path d="M14 13.5h2.5l1-4H14v-2c0-1.03 0-2 2-2h1.5V2.14c-.326-.043-1.557-.14-2.857-.14C11.928 2 10 3.657 10 6.7v2.8H7v4h3V22h4v-8.5z" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#1877F2" />
+          <path
+            d="M15.1 12.9l.5-3.1h-3v-2c0-.9.4-1.7 1.8-1.7h1.4V3.5s-1.2-.2-2.4-.2c-2.5 0-4.1 1.5-4.1 4.2v2.3H6.7v3.1h2.6V22h3.3v-9.1h2.5z"
+            fill="#fff"
+          />
         </svg>
       );
     case "whatsapp":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="M3 21l1.65-3.8a9 9 0 1 1 3.4 2.9L3 21" />
-          <path d="M9 10a.5.5 0 0 0 1 0V9a.5.5 0 0 0-1 0v1a5 5 0 0 0 5 5h1a.5.5 0 0 0 0-1h-1a.5.5 0 0 0 0 1" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#25D366" />
+          <path
+            d="M12 5.4a6.5 6.5 0 0 0-5.6 9.8l-.8 2.9 3-.8A6.5 6.5 0 1 0 12 5.4Z"
+            fill="none"
+            stroke="#fff"
+            strokeWidth="1.65"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M9.7 9.1c-.2-.4-.4-.4-.6-.4h-.5c-.2 0-.5.1-.7.3-.2.3-.9.9-.9 2.1s.9 2.5 1 2.6c.1.2 1.8 2.8 4.4 3.8 2.1.8 2.6.7 3 .6.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.1-1.2-.1-.1-.2-.2-.5-.3l-1.5-.7c-.2-.1-.4-.1-.5.1-.2.2-.6.7-.7.9-.1.2-.3.2-.5.1-.3-.1-1.1-.4-2-1.3-.8-.7-1.3-1.5-1.4-1.8-.2-.2 0-.4.1-.5l.4-.4c.1-.1.2-.3.3-.4.1-.1.1-.3 0-.4l-.7-1.5z"
+            fill="#fff"
+          />
         </svg>
       );
     case "youtube":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="M2.5 17a24.12 24.12 0 0 1 0-10 2 2 0 0 1 1.4-1.4 49.56 49.56 0 0 1 16.2 0A2 2 0 0 1 21.5 7a24.12 24.12 0 0 1 0 10 2 2 0 0 1-1.4 1.4 49.55 49.55 0 0 1-16.2 0A2 2 0 0 1 2.5 17" />
-          <path d="m10 15 5-3-5-3v6z" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect x="1.5" y="4.5" width="21" height="15" rx="4.5" fill="#FF0000" />
+          <path d="M10 9l5.8 3-5.8 3V9z" fill="#fff" />
         </svg>
       );
     case "telegram":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="m22 2-7 20-4-9-9-4Z" />
-          <path d="M22 2 11 13" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#229ED9" />
+          <path
+            d="M17.3 7.6 6.1 11.9c-.8.3-.8.8-.1 1l2.8.9 6.6-4.1c.3-.2.6-.1.4.1l-5.3 4.8-.2 3c.3 0 .5-.1.7-.3l1.6-1.5 2.7 2c.5.3.9.1 1-.5l1.9-8.8c.2-.7-.3-1.1-.9-.9Z"
+            fill="#fff"
+          />
         </svg>
       );
     case "x":
       return (
-        <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <circle cx="12" cy="12" r="11" fill="#0F1419" />
+          <path
+            d="M15.7 6.5h2l-4.4 5 5.2 6.8h-4.1l-3.2-4.2-3.6 4.2h-2l4.7-5.4-5-6.4h4.2l2.9 3.8 3.3-3.8zm-.7 10.6h1.1L9.1 7.6H7.9l7.1 9.5z"
+            fill="#fff"
+          />
         </svg>
       );
     case "linkedin":
       return (
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className={className}
-          aria-hidden="true"
-        >
-          <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
-          <rect width="4" height="12" x="2" y="9" />
-          <circle cx="4" cy="4" r="2" />
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <rect width="22" height="22" x="1" y="1" rx="5" fill="#0A66C2" />
+          <path
+            d="M7.4 9.8H4.9v9.4h2.5V9.8zm-.1-3.1a1.45 1.45 0 1 0-2.9 0 1.45 1.45 0 0 0 2.9 0zm11.8 6.5c0-2.4-1.3-3.6-3.2-3.6-1.4 0-2.1.8-2.4 1.3V9.8h-2.5v9.4h2.5v-5c0-1.3.3-2.5 1.8-2.5 1.4 0 1.5 1.2 1.5 2.6v4.9h2.3v-6z"
+            fill="#fff"
+          />
         </svg>
       );
     case "website":
-      return <Globe className={className} aria-hidden="true" />;
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <circle cx="12" cy="12" r="10.5" fill="#2563EB" />
+          <ellipse cx="12" cy="12" rx="4.4" ry="10.2" fill="none" stroke="#fff" strokeWidth="1.4" />
+          <path d="M2.2 9.2h19.6M2.2 14.8h19.6" stroke="#fff" strokeWidth="1.4" />
+          <circle cx="12" cy="12" r="10.2" fill="none" stroke="#fff" strokeWidth="1.4" />
+        </svg>
+      );
     case "email":
-      return <Mail className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-amber-500 text-white ${className}`} aria-hidden="true">
+          <Mail className="h-[58%] w-[58%]" />
+        </span>
+      );
     case "map-pin":
-      return <MapPin className={className} aria-hidden="true" />;
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+          <defs>
+            <linearGradient id={mapsGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#EA4335" />
+              <stop offset="50%" stopColor="#FBBC04" />
+              <stop offset="100%" stopColor="#34A853" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M12 2.2c-4 0-7.2 3.2-7.2 7.2 0 5.3 7.2 12.4 7.2 12.4s7.2-7.1 7.2-12.4c0-4-3.2-7.2-7.2-7.2z"
+            fill={`url(#${mapsGradId})`}
+          />
+          <circle cx="12" cy="9.3" r="3" fill="#fff" />
+          <circle cx="12" cy="9.3" r="1.4" fill="#4285F4" />
+        </svg>
+      );
     case "phone":
-      return <Phone className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-emerald-600 text-white ${className}`} aria-hidden="true">
+          <Phone className="h-[56%] w-[56%]" />
+        </span>
+      );
     case "utensils":
-      return <Utensils className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-orange-500 text-white ${className}`} aria-hidden="true">
+          <Utensils className="h-[56%] w-[56%]" />
+        </span>
+      );
     case "shopping-bag":
-      return <ShoppingBag className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-violet-600 text-white ${className}`} aria-hidden="true">
+          <ShoppingBag className="h-[56%] w-[56%]" />
+        </span>
+      );
     case "message-circle":
-      return <MessageCircle className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-teal-600 text-white ${className}`} aria-hidden="true">
+          <MessageCircle className="h-[56%] w-[56%]" />
+        </span>
+      );
     case "star":
-      return <Star className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-amber-500 text-white ${className}`} aria-hidden="true">
+          <Star className="h-[56%] w-[56%] fill-current" />
+        </span>
+      );
     case "file-text":
-      return <FileText className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-cyan-600 text-white ${className}`} aria-hidden="true">
+          <FileText className="h-[56%] w-[56%]" />
+        </span>
+      );
     case "store":
-      return <Store className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-emerald-700 text-white ${className}`} aria-hidden="true">
+          <Store className="h-[56%] w-[56%]" />
+        </span>
+      );
     case "sparkles":
-      return <Sparkles className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-fuchsia-600 text-white ${className}`} aria-hidden="true">
+          <Sparkles className="h-[56%] w-[56%]" />
+        </span>
+      );
     default:
-      return <Link2 className={className} aria-hidden="true" />;
+      return (
+        <span className={`inline-grid place-items-center rounded-full bg-slate-700 text-white ${className}`} aria-hidden="true">
+          <Link2 className="h-[56%] w-[56%]" />
+        </span>
+      );
   }
 }
