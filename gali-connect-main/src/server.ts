@@ -229,6 +229,30 @@ async function rewriteStorefrontPwaHead(
     /href="\/favicon\.ico"/gi,
     `href="/store/${encodedSlug}/logo?size=192"`,
   );
+  html = html.replace(
+    /content="https:\/\/vegamart\.in\/icons\/icon-512\.png"/gi,
+    `content="https://vegamart.in/store/${encodedSlug}/logo?size=512"`,
+  );
+  html = html.replace(
+    /content="https:\/\/vegamart\.in\/favicon\.ico"/gi,
+    `content="https://vegamart.in/store/${encodedSlug}/logo?size=512"`,
+  );
+  html = html.replace(
+    /content="https:\/\/vegamart\.in"/gi,
+    `content="https://vegamart.in/store/${encodedSlug}/"`,
+  );
+  html = html.replace(
+    /<meta property="og:title" content="Vegamart[^"]*"\s*\/?>/gi,
+    `<meta property="og:title" content="${escapedTitle}" />`,
+  );
+  html = html.replace(
+    /<meta property="og:site_name" content="Vegamart"\s*\/?>/gi,
+    `<meta property="og:site_name" content="${escapedTitle}" />`,
+  );
+  html = html.replace(
+    /<meta name="twitter:title" content="Vegamart"\s*\/?>/gi,
+    `<meta name="twitter:title" content="${escapedTitle}" />`,
+  );
 
   const headers = new Headers(response.headers);
   headers.delete("content-length");
