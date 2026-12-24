@@ -4,7 +4,13 @@ import { Home, Compass, ShoppingBag, User, ShoppingCart } from "lucide-react";
 import { useCart } from "@/context/cart-context";
 
 export function BottomNav() {
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const rawPathname = useRouterState({ select: (s) => s.location.pathname });
+  const pathname =
+    rawPathname === "/app"
+      ? "/"
+      : rawPathname.startsWith("/app/")
+        ? rawPathname.slice(4) || "/"
+        : rawPathname;
   const { itemCount } = useCart();
 
   const TABS = [

@@ -40,7 +40,14 @@ export function LoginContent() {
 
   const handleGoogleLogin = async () => {
     try {
-      setPendingAuthRedirect(currentRedirect || defaultAfterAuth);
+      const oauthRedirect =
+        currentRedirect ||
+        defaultAfterAuth ||
+        (typeof window !== "undefined" &&
+        (window.location.pathname === "/app" || window.location.pathname.startsWith("/app/"))
+          ? "/app/"
+          : null);
+      setPendingAuthRedirect(oauthRedirect);
       const url = await getGoogleAuthUrl();
       if (url) {
         window.location.href = url;

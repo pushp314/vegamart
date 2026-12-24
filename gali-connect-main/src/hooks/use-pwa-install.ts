@@ -2,11 +2,100 @@ import { useEffect, useState, useCallback } from "react";
 
 const DISMISS_KEY = "lg_install_dismissed_at";
 const DISMISS_DAYS = 7;
+const LAUNCH_SESSION_KEY = "vegamart_pwa_launch_v1";
+const INSTALLED_STORES_KEY = "vegamart_installed_stores_v1";
 
 type BIPEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 };
+
+interface PwaLaunchRecord {
+  mode: "marketplace" | "vendor" | "browser";
+  slug: string | null;
+}
+
+function readInstalledStoresSet(): Set<string> {
+  if (typeof window === "undefined") return new Set();
+  try {
+    const raw = window.localStorage.getItem(INSTALLED_STORES_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((s): s is string => typeof s === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function markStoreInstalledInStorage(manifestHref?: string | null): void {
+  if (typeof window === "undefined" || !manifestHref) return;
+  const match = normalizeManifestPath(manifestHref).match(/^\/store\/([^/]+)\/manifest\.webmanifest$/);
+  if (!match?.[1]) return;
+  let slug = match[1];
+  try {
+    slug = decodeURIComponent(match[1]);
+  } catch {
+    // Keep raw token if malformed
+  }
+  try {
+    const current = readInstalledStoresSet();
+    current.add(slug);
+    window.localStorage.setItem(INSTALLED_STORES_KEY, JSON.stringify([...current]));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function extractStoreSlugFromPath(pathname: string): string | null {
+  const m = pathname.match(/^\/store\/([^/]+)/);
+  if (!m?.[1]) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+function readOrInitLaunchRecord(standalone: boolean): PwaLaunchRecord {
+  if (typeof window === "undefined") return { mode: "browser", slug: null };
+  if (!standalone) return { mode: "browser", slug: null };
+
+  try {
+    const existingRaw = window.sessionStorage.getItem(LAUNCH_SESSION_KEY);
+    if (existingRaw) {
+      const parsed = JSON.parse(existingRaw) as Partial<PwaLaunchRecord>;
+      if (parsed && (parsed.mode === "marketplace" || parsed.mode === "vendor")) {
+        return { mode: parsed.mode, slug: typeof parsed.slug === "string" ? parsed.slug : null };
+      }
+    }
+
+    const pathname = window.location.pathname;
+    const params = new URLSearchParams(window.location.search);
+    const storeSlug = extractStoreSlugFromPath(pathname);
+    const isInstallFlow = params.has("install");
+
+    // If the standalone window opened on /, /app/, /vendors/..., or with ?install=1,
+    // lock this standalone session to marketplace mode so navigating into a vendor
+    // storefront NEVER disguises it as an installed vendor PWA.
+    let record: PwaLaunchRecord;
+    if (storeSlug && !isInstallFlow && pathname.startsWith("/store/")) {
+      const installedStores = readInstalledStoresSet();
+      const verifiedByParam = params.get("pwa") === "vendor";
+      const verifiedByHistory = installedStores.has(storeSlug);
+      record =
+        verifiedByParam || verifiedByHistory
+          ? { mode: "vendor", slug: storeSlug }
+          : { mode: "marketplace", slug: null };
+    } else {
+      record = { mode: "marketplace", slug: null };
+    }
+
+    window.sessionStorage.setItem(LAUNCH_SESSION_KEY, JSON.stringify(record));
+    return record;
+  } catch {
+    return { mode: "marketplace", slug: null };
+  }
+}
 
 export type PwaBrowserKind =
   "chromium" | "ios_safari" | "mac_safari" | "android_other" | "unsupported";
@@ -58,6 +147,7 @@ if (typeof window !== "undefined") {
   });
 
   window.addEventListener("appinstalled", () => {
+    markStoreInstalledInStorage(readActiveManifestHref());
     deferredPromptEntry = null;
     emit();
   });
@@ -173,12 +263,16 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
   const [mounted, setMounted] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
   const [promptCheckSettled, setPromptCheckSettled] = useState(false);
+  const [launchRecord, setLaunchRecord] = useState<PwaLaunchRecord>({ mode: "browser", slug: null });
+  const [relatedInstalledStore, setRelatedInstalledStore] = useState(false);
 
   useEffect(() => {
     setMounted(true);
     setIsAndroid(typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent));
     setDeferred(deferredPromptEntry);
-    setStandalone(isStandalonePwa());
+    const isStandaloneNow = isStandalonePwa();
+    setStandalone(isStandaloneNow);
+    setLaunchRecord(readOrInitLaunchRecord(isStandaloneNow));
     setIsIOS(isIOSPwa());
     setIsIOSNonSafari(isIOSNonSafariBrowser());
     const detected = detectBrowserKind();
@@ -194,8 +288,26 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
     }
     const settleTimer =
       detected === "chromium" && !deferredPromptEntry
-        ? window.setTimeout(() => setPromptCheckSettled(true), 1200)
+        ? window.setTimeout(() => setPromptCheckSettled(true), 2500)
         : null;
+
+    const navAny = navigator as Navigator & {
+      getInstalledRelatedApps?: () => Promise<Array<{ id?: string; url?: string; platform?: string }>>;
+    };
+    if (typeof navAny.getInstalledRelatedApps === "function" && expectedManifestHref) {
+      const targetSlug = extractStoreSlugFromPath(normalizeManifestPath(expectedManifestHref));
+      navAny
+        .getInstalledRelatedApps()
+        .then((apps) => {
+          if (!Array.isArray(apps)) return;
+          const matched = apps.some((a) => {
+            const urlOrId = `${a.url || ""} ${a.id || ""}`;
+            return Boolean(targetSlug && urlOrId.includes(`/store/${targetSlug}/`));
+          });
+          setRelatedInstalledStore(matched);
+        })
+        .catch(() => {});
+    }
 
     const sync = () => {
       setDeferred(deferredPromptEntry);
@@ -271,6 +383,9 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
     }
     await entry.event.prompt();
     const res = await entry.event.userChoice;
+    if (res.outcome === "accepted") {
+      markStoreInstalledInStorage(entry.manifestHref);
+    }
     deferredPromptEntry = null;
     emit();
     return res.outcome;
@@ -280,8 +395,19 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
   const isInstallSupported =
     mounted && !standalone && (canInstall || browserKind !== "unsupported");
 
+  const expectedStoreSlug = normalizedExpectedPath
+    ? extractStoreSlugFromPath(normalizedExpectedPath)
+    : null;
+  const isVerifiedInstalledVendorWindow = Boolean(
+    standalone &&
+    isVendorStorefrontContext &&
+    expectedStoreSlug &&
+    ((launchRecord.mode === "vendor" && launchRecord.slug === expectedStoreSlug) ||
+      relatedInstalledStore),
+  );
+
   const installContext: PwaInstallContext = standalone
-    ? isVendorStorefrontContext
+    ? isVerifiedInstalledVendorWindow
       ? "installed_vendor_pwa"
       : "marketplace_pwa"
     : browserKind === "unsupported" && !canInstall

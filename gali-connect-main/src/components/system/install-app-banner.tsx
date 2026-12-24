@@ -12,7 +12,7 @@ export function InstallAppBanner() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (pathname !== "/") {
+    if (pathname !== "/" && pathname !== "/app" && pathname !== "/app/") {
       setVisible(false);
       return;
     }

@@ -513,7 +513,7 @@ export function VendorStorefrontContent({
     if (!showInstallShopButton || !vendor.slug) return;
 
     // Inside installed VegaMart marketplace PWA or an in-app WebView/unsupported
-    // browser, show the modal with the store's dedicated install URL & steps.
+    // browser, show the modal with "Open in Chrome" + store's install URL & steps.
     if (
       installContext === "marketplace_pwa" ||
       installContext === "webview_or_unsupported"
@@ -534,6 +534,10 @@ export function VendorStorefrontContent({
       if (outcome === "accepted") {
         toast.success(`Installing ${vendor.business_name}...`);
         setInstallModalOpen(false);
+        return;
+      }
+      if (outcome === "dismissed") {
+        toast.info("Installation cancelled.");
         return;
       }
     }

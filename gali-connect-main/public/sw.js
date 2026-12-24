@@ -1,4 +1,4 @@
-const CACHE_NAME = "vegamart-v8";
+const CACHE_NAME = "vegamart-v9";
 const MAP_CACHE_NAME = "vegamart-map-tiles-v1";
 const STORE_ICON_CACHE = "vegamart-store-icons-v1";
 
@@ -38,7 +38,10 @@ function storeNavCacheName(slug) {
 
 function isSensitivePathname(pathname) {
   const slug = extractStoreSlug(pathname);
-  const subPath = slug ? pathname.slice(`/store/${slug}`.length) || "/" : pathname;
+  let subPath = slug ? pathname.slice(`/store/${slug}`.length) || "/" : pathname;
+  if (!slug && (subPath === "/app" || subPath.startsWith("/app/"))) {
+    subPath = subPath === "/app" ? "/" : subPath.slice(4) || "/";
+  }
   return SENSITIVE_PATH_PREFIXES.some(
     (prefix) => subPath === prefix || subPath.startsWith(`${prefix}/`),
   );
@@ -175,9 +178,14 @@ self.addEventListener("fetch", (event) => {
           return response;
         })
         .catch(() =>
-          caches
-            .match(request)
-            .then((cached) => cached || caches.match("/offline") || caches.match("/")),
+          caches.match(request).then(async (cached) => {
+            if (cached) return cached;
+            if (url.pathname === "/app" || url.pathname.startsWith("/app/")) {
+              const appHome = await caches.match("/app/");
+              if (appHome) return appHome;
+            }
+            return (await caches.match("/offline")) || caches.match("/");
+          }),
         ),
     );
     return;

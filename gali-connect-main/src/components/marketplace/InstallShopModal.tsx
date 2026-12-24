@@ -61,12 +61,35 @@ export function InstallShopModal({
   const handleCopyUrl = async () => {
     if (!installUrl) return;
     try {
-      await navigator.clipboard.writeText(installUrl);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(installUrl);
+      } else {
+        throw new Error("Clipboard API unavailable");
+      }
       setCopied(true);
-      toast.success("Store link copied!");
+      toast.success("Store install link copied!");
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      toast.error("Please copy the URL below.");
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = installUrl;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (ok) {
+          setCopied(true);
+          toast.success("Store install link copied!");
+          setTimeout(() => setCopied(false), 2000);
+          return;
+        }
+      } catch {
+        // Ignore fallback failure
+      }
+      toast.error("Please copy the URL manually from below.");
     }
   };
 
@@ -131,10 +154,11 @@ export function InstallShopModal({
       };
     }
     return {
-      heading: "Install from Browser",
+      heading: "Install from Google Chrome",
       steps: [
-        `Already installed? Check your Home Screen for ${vendorName}.`,
-        "Otherwise open your browser menu (⋮) → Install app / Add to Home screen.",
+        "Tap Chrome's menu (⋮) in the top-right corner.",
+        `Tap "Install app" (or "Add to home screen" → "Install") to install ${vendorName} as a standalone app.`,
+        `If Chrome only shows "Create shortcut" (without "Install"), your device will create a browser shortcut instead—or ${vendorName} is already installed on your Home Screen.`,
       ],
     };
   })();
@@ -173,7 +197,7 @@ export function InstallShopModal({
             <div className="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-border bg-muted/30 p-5 text-center">
               <Loader2 className="h-6 w-6 animate-spin text-emerald-600" />
               <p className="text-xs font-semibold text-muted-foreground">
-                Checking quick install availability...
+                Preparing store app installer...
               </p>
             </div>
           ) : isNativeReady ? (

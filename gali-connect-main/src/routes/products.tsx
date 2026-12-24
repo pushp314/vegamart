@@ -95,7 +95,13 @@ function ProductsPage() {
     page: pageParam,
   } = useSearch({ from: "/products" });
   const [input, setInput] = useState(q || "");
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const rawPathname = useRouterState({ select: (s) => s.location.pathname });
+  const pathname =
+    rawPathname === "/app"
+      ? "/"
+      : rawPathname.startsWith("/app/")
+        ? rawPathname.slice(4)
+        : rawPathname;
   const { selectedCity, activeAddress } = useLocation();
   const currentPage = pageParam ?? 1;
   const maxPrice = maxPriceParam ?? null;

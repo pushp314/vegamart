@@ -22,6 +22,16 @@ export function PwaHeadSync() {
 
     const inStorefront = isStorefrontPathname(pathname);
     const routeSlug = extractStorefrontSlugFromPathname(pathname);
+    const currentManifestHref =
+      document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.getAttribute("href") || "";
+
+    // During SSR hydration on /store/:slug/, StorefrontLayoutRoute's useEffect may
+    // run after PwaHeadSync's first effect. Never downgrade a server-rendered
+    // vendor manifest back to /manifest.webmanifest while session is hydrating.
+    if (inStorefront && routeSlug && !session && currentManifestHref.startsWith("/store/")) {
+      return;
+    }
+
     const activeVendor =
       inStorefront &&
       routeSlug &&
@@ -30,7 +40,11 @@ export function PwaHeadSync() {
         ? session.vendor
         : null;
 
-    const encodedSlug = activeVendor ? encodeURIComponent(activeVendor.slug || routeSlug!) : null;
+    const encodedSlug = activeVendor
+      ? encodeURIComponent(activeVendor.slug || routeSlug!)
+      : inStorefront && routeSlug && currentManifestHref.startsWith("/store/")
+        ? encodeURIComponent(routeSlug)
+        : null;
     const manifestHref = encodedSlug
       ? `/store/${encodedSlug}/manifest.webmanifest`
       : "/manifest.webmanifest";
