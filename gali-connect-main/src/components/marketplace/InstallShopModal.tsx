@@ -116,8 +116,9 @@ export function InstallShopModal({
     return {
       heading: "Install from Browser Menu",
       steps: [
-        "Open your browser menu (⋮) or look for the Install icon in the address bar.",
-        `Select Install app / Add to Home screen to install ${vendorName}.`,
+        "Tap the browser menu (⋮) in Chrome (or the Install icon in the address bar).",
+        `Select "Add to home screen" → "Install" (or "Install app") to add ${vendorName}.`,
+        "If opened inside WhatsApp or a phone browser without Install, copy the link below and open it in Google Chrome.",
       ],
     };
   })();

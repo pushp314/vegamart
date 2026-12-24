@@ -194,7 +194,7 @@ export const listVendorsQuerySchema = z.object({
   category_id: z.string().uuid().optional(),
   subcategory_id: z.string().uuid("subcategory_id must be a valid UUID.").optional(),
   is_open: z.enum(["true", "false"]).optional(),
-  sort: z.enum(["relevance", "rating", "name", "distance", "newest"]).optional(),
+  sort: z.enum(["relevance", "rating", "name", "name_asc", "name_desc", "distance", "newest"]).optional(),
   order: z.enum(["asc", "desc"]).optional(),
 }).strict();
 

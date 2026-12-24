@@ -109,6 +109,11 @@ function detectBrowserKind(): PwaBrowserKind {
     return isIOSNonSafariBrowser() ? "unsupported" : "ios_safari";
   }
 
+  // OEM Android browsers often include `Chrome/` in UA but do not support beforeinstallprompt
+  if (/MiuiBrowser|VivoBrowser|HeyTapBrowser|OppoBrowser|UCBrowser/i.test(ua)) {
+    return "android_other";
+  }
+
   // Chromium desktop/Android browsers (Chrome, Edge, Brave, Samsung Internet, Opera)
   if (/Chrome\/|Chromium\/|Edg\/|EdgA\/|SamsungBrowser\/|OPR\//i.test(ua)) {
     return "chromium";

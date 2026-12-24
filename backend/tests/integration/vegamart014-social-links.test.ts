@@ -203,43 +203,63 @@ describe("VEGAMART-014 — Vendor Social Media Management (Real Test DB)", () =>
       createdLinkIds.push(res.body.data.id);
     }
 
-    // Add extra links for the same platform to verify no arbitrary per-vendor or per-platform cap
+    // Add extra links for the same platform with a custom icon to verify no arbitrary cap & icon support
     const extra1 = await request(app)
       .post("/api/v1/vendors/me/social-links")
       .set("Authorization", `Bearer ${tokenA}`)
       .send({
-        platform: "instagram",
-        label: "Secondary Instagram",
-        url: "https://instagram.com/socialbistro_reels",
+        platform: "custom",
+        label: "Shop Location",
+        url: "https://maps.google.com/?q=22.0,82.9",
+        icon: "map-pin",
       });
     expect(extra1.status).toBe(201);
+    expect(extra1.body.data.icon).toBe("map-pin");
     createdLinkIds.push(extra1.body.data.id);
+
+    // Omitting icon maintains backward compatibility (icon: null)
+    expect(createdLinkIds.length).toBe(11);
+
+    const invalidIconRes = await request(app)
+      .post("/api/v1/vendors/me/social-links")
+      .set("Authorization", `Bearer ${tokenA}`)
+      .send({
+        platform: "custom",
+        label: "Bad Icon",
+        url: "https://example.com",
+        icon: "not-a-valid-icon",
+      });
+    expect(invalidIconRes.status).toBe(422);
 
     const mine = await request(app)
       .get("/api/v1/vendors/me/social-links")
       .set("Authorization", `Bearer ${tokenA}`);
     expect(mine.status).toBe(200);
     expect(mine.body.data.length).toBe(11);
+    expect(mine.body.data[0].icon).toBeNull();
+    expect(mine.body.data[10].icon).toBe("map-pin");
   });
 
-  it("supports editing, toggling visibility, reordering, and filters disabled links from public API", async () => {
+  it("supports editing, changing icon, toggling visibility, reordering, and filters disabled links from public API", async () => {
     const firstId = createdLinkIds[0]!;
     const secondId = createdLinkIds[1]!;
 
-    // Update label + hide first link
+    // Update label + icon + hide first link
     const updateRes = await request(app)
       .patch(`/api/v1/vendors/me/social-links/${firstId}`)
       .set("Authorization", `Bearer ${tokenA}`)
       .send({
         label: "Updated IG",
         url: "https://instagram.com/updated_socialbistro",
+        icon: "sparkles",
         is_active: false,
       });
     expect(updateRes.status).toBe(200);
     expect(updateRes.body.data.label).toBe("Updated IG");
+    expect(updateRes.body.data.icon).toBe("sparkles");
     expect(updateRes.body.data.is_active).toBe(false);
 
-    // Reorder: move last link to index 0, second link to index 1
+    // Reorder: move last link (custom icon map-pin) to index 0, second link to index 1
     const lastId = createdLinkIds[createdLinkIds.length - 1]!;
     const reorderRes = await request(app)
       .patch("/api/v1/vendors/me/social-links/reorder")
@@ -247,14 +267,17 @@ describe("VEGAMART-014 — Vendor Social Media Management (Real Test DB)", () =>
       .send({ link_ids: [lastId, secondId] });
     expect(reorderRes.status).toBe(200);
     expect(reorderRes.body.data[0].id).toBe(lastId);
+    expect(reorderRes.body.data[0].icon).toBe("map-pin");
     expect(reorderRes.body.data[1].id).toBe(secondId);
 
     // Public read returns ONLY active links in sort_order ASC (firstId is excluded because is_active=false)
     const pubRes = await request(app).get(`/api/v1/vendors/${vendorAId}/social-links`);
     expect(pubRes.status).toBe(200);
-    const ids = (pubRes.body.data as Array<{ id: string }>).map((l) => l.id);
+    const pubLinks = pubRes.body.data as Array<{ id: string; icon: string | null }>;
+    const ids = pubLinks.map((l) => l.id);
     expect(ids).not.toContain(firstId);
     expect(ids[0]).toBe(lastId);
+    expect(pubLinks[0]!.icon).toBe("map-pin");
     expect(ids[1]).toBe(secondId);
   });
 

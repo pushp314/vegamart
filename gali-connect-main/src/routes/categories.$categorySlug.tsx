@@ -10,7 +10,14 @@ import { useLocation } from "@/hooks/use-location";
 import { useCart } from "@/context/cart-context";
 import { checkProductDeliverability, checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { formatAmount } from "@/lib/format";
-import { ActiveFilterSummary, BudgetFilter } from "@/components/marketplace/filters";
+import {
+  ActiveFilterSummary,
+  BudgetFilter,
+  PRODUCT_SORT_OPTIONS,
+  SortFilter,
+  VENDOR_SORT_OPTIONS,
+  getSortOptionLabel,
+} from "@/components/marketplace/filters";
 
 export const Route = createFileRoute("/categories/$categorySlug")({
   head: ({ params }) => ({
@@ -39,6 +46,10 @@ function CategoryPage() {
   const [viewMode, setViewMode] = useState<"vendors" | "products">("vendors");
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(null);
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [productSort, setProductSort] = useState<string>("relevance");
+  const [vegOnly, setVegOnly] = useState<boolean>(false);
+  const [vendorSort, setVendorSort] = useState<string>("relevance");
+  const [vendorOpenOnly, setVendorOpenOnly] = useState<boolean>(false);
   const [productsPage, setProductsPage] = useState(1);
 
   useEffect(() => {
@@ -47,6 +58,8 @@ function CategoryPage() {
     categorySlug,
     activeSubcategory,
     maxPrice,
+    productSort,
+    vegOnly,
     selectedCity,
     activeAddress?.latitude,
     activeAddress?.longitude,
@@ -124,6 +137,8 @@ function CategoryPage() {
       "categoryVendors",
       isAllCategory ? "all" : activeCategory?.id,
       activeSubcategory,
+      vendorSort,
+      vendorOpenOnly ? "open" : "all",
       hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
     ],
     queryFn: () => {
@@ -140,6 +155,12 @@ function CategoryPage() {
         } else if (activeCategory) {
           params.set("category_id", activeCategory.id);
         }
+      }
+      if (vendorSort !== "relevance") {
+        params.set("sort", vendorSort);
+      }
+      if (vendorOpenOnly) {
+        params.set("is_open", "true");
       }
       return api.get<Vendor[]>(`/vendors?${params.toString()}`);
     },
@@ -158,6 +179,8 @@ function CategoryPage() {
       isAllCategory ? "all" : activeCategory?.id,
       activeSubcategory,
       maxPrice ?? "any",
+      productSort,
+      vegOnly ? "veg" : "all",
       hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
       productsPage,
     ],
@@ -177,6 +200,12 @@ function CategoryPage() {
       }
       if (maxPrice !== null) {
         params.set("max_price", String(maxPrice));
+      }
+      if (productSort !== "relevance") {
+        params.set("sort", productSort);
+      }
+      if (vegOnly) {
+        params.set("is_vegetarian", "true");
       }
       return api.get<Product[]>(`/products?${params.toString()}`);
     },
@@ -225,6 +254,8 @@ function CategoryPage() {
 
   const resetCategoryProductsFilters = () => {
     setMaxPrice(null);
+    setProductSort("relevance");
+    setVegOnly(false);
     setActiveSubcategory(null);
     setProductsPage(1);
     if (!isAllCategory) {
@@ -378,31 +409,82 @@ function CategoryPage() {
                   }
                 }}
               />
-              {viewMode === "products" && (
-                <ActiveFilterSummary
-                  categoryName={activeFilterCategoryLabel}
-                  onClearCategory={
-                    activeFilterCategoryLabel
-                      ? () => {
-                          setActiveSubcategory(null);
-                          setProductsPage(1);
-                          if (!isAllCategory) {
-                            navigate({
-                              to: "/categories/$categorySlug",
-                              params: { categorySlug: "all" },
-                            });
+
+              {viewMode === "products" ? (
+                <>
+                  <SortFilter
+                    sort={productSort}
+                    onSortChange={(next) => {
+                      setProductSort(next);
+                      setProductsPage(1);
+                    }}
+                    options={PRODUCT_SORT_OPTIONS}
+                    vegOnly={vegOnly}
+                    onVegOnlyChange={(next) => {
+                      setVegOnly(next);
+                      setProductsPage(1);
+                    }}
+                  />
+                  <ActiveFilterSummary
+                    categoryName={activeFilterCategoryLabel}
+                    onClearCategory={
+                      activeFilterCategoryLabel
+                        ? () => {
+                            setActiveSubcategory(null);
+                            setProductsPage(1);
+                            if (!isAllCategory) {
+                              navigate({
+                                to: "/categories/$categorySlug",
+                                params: { categorySlug: "all" },
+                              });
+                            }
                           }
-                        }
-                      : undefined
-                  }
-                  maxPrice={maxPrice}
-                  onClearBudget={() => {
-                    setMaxPrice(null);
-                    setProductsPage(1);
-                  }}
-                  onClearAll={resetCategoryProductsFilters}
-                  resultCount={products.length}
-                />
+                        : undefined
+                    }
+                    maxPrice={maxPrice}
+                    onClearBudget={() => {
+                      setMaxPrice(null);
+                      setProductsPage(1);
+                    }}
+                    sortLabel={getSortOptionLabel(productSort)}
+                    onClearSort={() => {
+                      setProductSort("relevance");
+                      setProductsPage(1);
+                    }}
+                    vegOnly={vegOnly}
+                    onClearVegOnly={() => {
+                      setVegOnly(false);
+                      setProductsPage(1);
+                    }}
+                    onClearAll={resetCategoryProductsFilters}
+                    resultCount={products.length}
+                  />
+                </>
+              ) : (
+                <>
+                  <SortFilter
+                    title="Sort Vendors"
+                    sort={vendorSort}
+                    onSortChange={setVendorSort}
+                    options={VENDOR_SORT_OPTIONS}
+                    openOnly={vendorOpenOnly}
+                    onOpenOnlyChange={setVendorOpenOnly}
+                  />
+                  {(vendorSort !== "relevance" || vendorOpenOnly) && (
+                    <ActiveFilterSummary
+                      sortLabel={getSortOptionLabel(vendorSort, VENDOR_SORT_OPTIONS)}
+                      onClearSort={() => setVendorSort("relevance")}
+                      openOnly={vendorOpenOnly}
+                      onClearOpenOnly={() => setVendorOpenOnly(false)}
+                      onClearAll={() => {
+                        setVendorSort("relevance");
+                        setVendorOpenOnly(false);
+                      }}
+                      itemLabel="vendors"
+                      resultCount={vendors.length}
+                    />
+                  )}
+                </>
               )}
             </div>
             {viewMode === "vendors" ? (

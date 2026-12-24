@@ -5,6 +5,12 @@ export interface ActiveFilterSummaryProps {
   onClearCategory?: () => void;
   maxPrice?: number | null;
   onClearBudget?: () => void;
+  sortLabel?: string | null;
+  onClearSort?: () => void;
+  vegOnly?: boolean;
+  onClearVegOnly?: () => void;
+  openOnly?: boolean;
+  onClearOpenOnly?: () => void;
   searchQuery?: string | null;
   onClearSearch?: () => void;
   onClearAll?: () => void;
@@ -18,6 +24,12 @@ export function ActiveFilterSummary({
   onClearCategory,
   maxPrice,
   onClearBudget,
+  sortLabel,
+  onClearSort,
+  vegOnly,
+  onClearVegOnly,
+  openOnly,
+  onClearOpenOnly,
   searchQuery,
   onClearSearch,
   onClearAll,
@@ -28,8 +40,11 @@ export function ActiveFilterSummary({
   const trimmedQuery = searchQuery?.trim() || "";
   const hasCategory = Boolean(categoryName);
   const hasBudget = maxPrice !== null && maxPrice !== undefined;
+  const hasSort = Boolean(sortLabel);
+  const hasVegOnly = Boolean(vegOnly);
+  const hasOpenOnly = Boolean(openOnly);
   const hasSearch = Boolean(trimmedQuery);
-  const hasAnyFilter = hasCategory || hasBudget || hasSearch;
+  const hasAnyFilter = hasCategory || hasBudget || hasSort || hasVegOnly || hasOpenOnly || hasSearch;
 
   if (!hasAnyFilter && resultCount === undefined) {
     return null;
@@ -71,6 +86,54 @@ export function ActiveFilterSummary({
                 type="button"
                 onClick={onClearBudget}
                 aria-label="Remove budget filter"
+                className="rounded-full p-0.5 hover:bg-emerald-600/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+
+        {hasSort && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
+            Sort: {sortLabel}
+            {onClearSort && (
+              <button
+                type="button"
+                onClick={onClearSort}
+                aria-label="Reset sort order"
+                className="rounded-full p-0.5 hover:bg-emerald-600/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+
+        {hasVegOnly && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
+            Veg Only
+            {onClearVegOnly && (
+              <button
+                type="button"
+                onClick={onClearVegOnly}
+                aria-label="Remove Veg Only filter"
+                className="rounded-full p-0.5 hover:bg-emerald-600/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+
+        {hasOpenOnly && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
+            Open Now
+            {onClearOpenOnly && (
+              <button
+                type="button"
+                onClick={onClearOpenOnly}
+                aria-label="Remove Open Now filter"
                 className="rounded-full p-0.5 hover:bg-emerald-600/20"
               >
                 <X className="h-3 w-3" />

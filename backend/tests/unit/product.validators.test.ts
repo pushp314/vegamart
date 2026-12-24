@@ -1,4 +1,4 @@
-import { createProductSchema, updateProductSchema } from "../../src/validators/product.validators";
+import { createProductSchema, listProductsQuerySchema, updateProductSchema } from "../../src/validators/product.validators";
 
 const VALID_UUID = "123e4567-e89b-12d3-a456-426614174000";
 
@@ -75,6 +75,20 @@ describe("updateProductSchema", () => {
 
   it("still requires category_id to be a valid uuid when provided", () => {
     const result = updateProductSchema.safeParse({ category_id: "nope" });
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("listProductsQuerySchema sort options", () => {
+  it("accepts all supported sort options including price_asc, price_desc, name_asc, name_desc", () => {
+    for (const sort of ["relevance", "price_asc", "price_desc", "name_asc", "name_desc", "rating", "newest", "popularity"]) {
+      const result = listProductsQuerySchema.safeParse({ sort });
+      expect(result.success).toBe(true);
+    }
+  });
+
+  it("rejects unknown sort options", () => {
+    const result = listProductsQuerySchema.safeParse({ sort: "invalid_sort" });
     expect(result.success).toBe(false);
   });
 });

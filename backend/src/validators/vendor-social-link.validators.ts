@@ -84,6 +84,36 @@ export function normalizeAndValidateSocialUrl(
   return { ok: true, url: parsed.toString() };
 }
 
+export const SOCIAL_ICON_OPTIONS = [
+  "instagram",
+  "facebook",
+  "whatsapp",
+  "youtube",
+  "telegram",
+  "x",
+  "linkedin",
+  "website",
+  "email",
+  "link",
+  "map-pin",
+  "phone",
+  "utensils",
+  "shopping-bag",
+  "message-circle",
+  "star",
+  "file-text",
+  "store",
+  "sparkles",
+] as const;
+
+export type SocialIconOption = (typeof SOCIAL_ICON_OPTIONS)[number];
+
+export const socialIconSchema = z
+  .string()
+  .trim()
+  .transform((v) => v.toLowerCase())
+  .pipe(z.enum(SOCIAL_ICON_OPTIONS));
+
 export const socialPlatformSchema = z
   .string()
   .trim()
@@ -99,6 +129,7 @@ export const vendorSocialLinkParamsSchema = z
 export const createVendorSocialLinkSchema = z
   .object({
     platform: socialPlatformSchema,
+    icon: socialIconSchema.optional().nullable(),
     label: z
       .string()
       .trim()
@@ -124,6 +155,7 @@ export const createVendorSocialLinkSchema = z
 export const updateVendorSocialLinkSchema = z
   .object({
     platform: socialPlatformSchema.optional(),
+    icon: socialIconSchema.optional().nullable(),
     label: z
       .string()
       .trim()

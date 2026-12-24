@@ -83,7 +83,7 @@ export const listProductsQuerySchema = z.object({
   is_available: z.enum(["true", "false"]).optional(),
   tag: z.string().trim().max(60).optional(),
   sort: z
-    .enum(["relevance", "price_asc", "price_desc", "rating", "newest", "popularity"])
+    .enum(["relevance", "price_asc", "price_desc", "name_asc", "name_desc", "rating", "newest", "popularity"])
     .optional(),
   // Homepage-specific parameters
   products_per_vendor: z.coerce.number().int().min(1).max(20).optional(),

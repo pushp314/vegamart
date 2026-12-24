@@ -62,6 +62,7 @@ export const vendorSocialLinkService = {
     const created = await socialLinkRepo.createSocialLink({
       vendor_id: vendor.id,
       platform: input.platform,
+      icon: input.icon ?? null,
       label: input.label?.trim() || null,
       url: validatedUrl.url,
       is_active: input.is_active ?? true,
@@ -78,6 +79,7 @@ export const vendorSocialLinkService = {
         newValues: {
           vendor_id: vendor.id,
           platform: created.platform,
+          icon: created.icon,
           url: created.url,
           is_active: created.is_active,
         },
@@ -108,6 +110,7 @@ export const vendorSocialLinkService = {
 
     const data: {
       platform?: string;
+      icon?: string | null;
       label?: string | null;
       url?: string;
       is_active?: boolean;
@@ -115,6 +118,7 @@ export const vendorSocialLinkService = {
     } = {};
 
     if (input.platform !== undefined) data.platform = input.platform;
+    if (input.icon !== undefined) data.icon = input.icon ?? null;
     if (input.label !== undefined) data.label = input.label?.trim() || null;
     if (input.url !== undefined || input.platform !== undefined) {
       data.url = validatedUrl.url;
@@ -133,6 +137,7 @@ export const vendorSocialLinkService = {
         entityId: linkId,
         oldValues: {
           platform: existing.platform,
+          icon: existing.icon,
           label: existing.label,
           url: existing.url,
           is_active: existing.is_active,

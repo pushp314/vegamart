@@ -636,13 +636,14 @@ export const vendorService = {
     category_id?: string;
     subcategory_id?: string;
     is_open?: string;
+    sort?: string;
   }) {
     const page = Math.max(1, query.page ?? 1);
     const perPage = Math.min(100, Math.max(1, query.per_page ?? 20));
     const hasCoords = hasValidCoordinates(query.lat, query.lng);
     const cacheable = !query.q && page <= 5;
     const coordKey = hasCoords ? `${Number(query.lat).toFixed(3)}:${Number(query.lng).toFixed(3)}` : `city:${query.city ?? ""}`;
-    const key = `list:${page}:${perPage}:${coordKey}:${query.category ?? ""}:${query.category_id ?? ""}:${query.subcategory_id ?? ""}:${query.is_open ?? ""}`;
+    const key = `list:${page}:${perPage}:${coordKey}:${query.category ?? ""}:${query.category_id ?? ""}:${query.subcategory_id ?? ""}:${query.is_open ?? ""}:${query.sort ?? ""}`;
     const load = () =>
       vendorRepo.listVendors(
         {
@@ -654,6 +655,7 @@ export const vendorService = {
           category_id: query.category_id,
           ...(query.subcategory_id !== undefined ? { subcategory_id: query.subcategory_id } : {}),
           isOpen: query.is_open === "true" ? true : query.is_open === "false" ? false : undefined,
+          sort: query.sort,
         },
         (page - 1) * perPage,
         perPage

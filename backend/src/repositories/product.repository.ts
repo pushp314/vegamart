@@ -90,6 +90,7 @@ const baseSelect = {
       manual_override_status: true,
       manual_override_until: true,
       provides_delivery: true,
+      delivery_configs: true,
       city: true,
       state: true,
       latitude: true,
@@ -158,6 +159,7 @@ export type ProductRow = {
     manual_override_until?: Date | null;
     store_availability?: any;
     provides_delivery?: boolean;
+    delivery_configs?: any;
     city?: string;
     state?: string;
     latitude?: number | null;
@@ -827,6 +829,10 @@ function buildOrderBy(sort?: string): Prisma.ProductOrderByWithRelationInput[] {
       return [{ price: "asc" }, { name: "asc" }];
     case "price_desc":
       return [{ price: "desc" }, { name: "asc" }];
+    case "name_asc":
+      return [{ name: "asc" }, { created_at: "desc" }];
+    case "name_desc":
+      return [{ name: "desc" }, { created_at: "desc" }];
     case "rating":
       return [{ rating: "desc" }, { review_count: "desc" }];
     case "newest":

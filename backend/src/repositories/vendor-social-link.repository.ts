@@ -4,6 +4,7 @@ export interface VendorSocialLinkRow {
   id: string;
   vendor_id: string;
   platform: string;
+  icon: string | null;
   label: string | null;
   url: string;
   is_active: boolean;
@@ -40,6 +41,7 @@ export async function getNextSortOrder(vendorId: string): Promise<number> {
 export async function createSocialLink(data: {
   vendor_id: string;
   platform: string;
+  icon?: string | null;
   label?: string | null;
   url: string;
   is_active?: boolean;
@@ -49,6 +51,7 @@ export async function createSocialLink(data: {
     data: {
       vendor_id: data.vendor_id,
       platform: data.platform,
+      icon: data.icon ?? null,
       label: data.label ?? null,
       url: data.url,
       is_active: data.is_active ?? true,
@@ -61,6 +64,7 @@ export async function updateSocialLink(
   id: string,
   data: {
     platform?: string;
+    icon?: string | null;
     label?: string | null;
     url?: string;
     is_active?: boolean;

@@ -6,7 +6,6 @@ import {
   Star,
   Minus,
   Plus,
-  ShieldCheck,
   Truck,
   MapPin,
   ArrowLeft,
@@ -182,10 +181,53 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
     queryKey: ["publicSettings"],
     queryFn: () => api.get<any>("/settings/public"),
   });
-  const settings = settingsRes?.data || {};
-  const globalThreshold = settings["platform.free_delivery_threshold"] ?? 199;
-  const vendorThreshold = vendor?.free_delivery_min_order;
-  const freeDeliveryThreshold = vendorThreshold != null ? Number(vendorThreshold) : globalThreshold;
+  const settings = (settingsRes?.data?.data ?? settingsRes?.data ?? {}) as Record<string, unknown>;
+  const deliveriesActive =
+    settings["platform.deliveries_active"] !== false &&
+    settings["platform.deliveries_active"] !== "false";
+  const platformPartnerEnabled =
+    settings["platform.vegamart_delivery_enabled"] !== false &&
+    settings["platform.vegamart_delivery_enabled"] !== "false";
+
+  const deliveryConfigs =
+    (vendor as any)?.delivery_configs ?? (vendor as any)?.profile?.delivery_configs;
+  const vendorPartnerEnabled = deliveryConfigs?.delivery_partner?.enabled !== false;
+  const shopDeliveryEnabled = deliveryConfigs?.shop_delivery
+    ? Boolean(deliveryConfigs.shop_delivery.enabled)
+    : Boolean(vendor?.provides_delivery);
+  const partnerDeliveryAvailable =
+    deliveriesActive && platformPartnerEnabled && vendorPartnerEnabled;
+  const rawShopDeliveryFee = deliveryConfigs?.shop_delivery?.delivery_fee;
+  const shopDeliveryFee =
+    rawShopDeliveryFee !== null && rawShopDeliveryFee !== undefined && rawShopDeliveryFee !== ""
+      ? Number(rawShopDeliveryFee)
+      : null;
+
+  const rawVendorThreshold =
+    vendor?.free_delivery_min_order ?? (vendor as any)?.profile?.free_delivery_min_order;
+  const vendorThreshold =
+    rawVendorThreshold !== null && rawVendorThreshold !== undefined && rawVendorThreshold !== ""
+      ? Number(rawVendorThreshold)
+      : null;
+  const rawGlobalThreshold = settings["platform.free_delivery_threshold"];
+  const globalThreshold =
+    rawGlobalThreshold !== null && rawGlobalThreshold !== undefined && rawGlobalThreshold !== ""
+      ? Number(rawGlobalThreshold)
+      : null;
+  const effectiveFreeThreshold =
+    vendorThreshold !== null && Number.isFinite(vendorThreshold)
+      ? vendorThreshold
+      : globalThreshold !== null && Number.isFinite(globalThreshold)
+        ? globalThreshold
+        : 0;
+
+  const freeDeliveryLabel = !deliveriesActive
+    ? null
+    : partnerDeliveryAvailable && effectiveFreeThreshold > 0
+      ? `Free ₹${formatAmount(effectiveFreeThreshold)}+`
+      : shopDeliveryEnabled && shopDeliveryFee === 0
+        ? "Free Delivery"
+        : null;
 
   const [qty, setQty] = useState(1);
   const [imageIdx, setImageIdx] = useState(0);
@@ -664,7 +706,7 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
             )}
           </section>
 
-          {/* Delivery promises */}
+          {/* Delivery status */}
           <section className="mt-4 rounded-2xl bg-card border p-4 shadow-sm">
             <div className="flex items-center gap-2 text-sm">
               <MapPin className="h-4 w-4 text-primary" />
@@ -675,14 +717,11 @@ export function ProductDetailContent({ initialProduct }: { initialProduct: Produ
                 </Link>
               )}
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <Fact icon={<Truck className="h-4 w-4" />} label="Delivery" value={`Free ₹${freeDeliveryThreshold}+`} />
-              <Fact
-                icon={<ShieldCheck className="h-4 w-4" />}
-                label="Promise"
-                value="Fresh or refund"
-              />
-            </div>
+            {freeDeliveryLabel && (
+              <div className="mt-3">
+                <Fact icon={<Truck className="h-4 w-4" />} label="Delivery" value={freeDeliveryLabel} />
+              </div>
+            )}
           </section>
 
         </main>

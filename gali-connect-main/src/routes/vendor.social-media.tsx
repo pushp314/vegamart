@@ -40,8 +40,10 @@ import {
 import {
   getSocialPlatformMeta,
   sanitizeSafeSocialHref,
+  SOCIAL_ICON_LIST,
   SOCIAL_PLATFORM_LIST,
   SocialPlatformIcon,
+  type SocialIconOption,
   type SocialPlatform,
   type VendorSocialLink,
 } from "@/lib/social-platforms";
@@ -58,6 +60,7 @@ function VendorSocialMediaPage() {
   const [deleteTarget, setDeleteTarget] = useState<VendorSocialLink | null>(null);
 
   const [platform, setPlatform] = useState<SocialPlatform>("instagram");
+  const [icon, setIcon] = useState<SocialIconOption>("instagram");
   const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
   const [isActive, setIsActive] = useState(true);
@@ -106,6 +109,7 @@ function VendorSocialMediaPage() {
 
       const payload = {
         platform,
+        icon,
         label: label.trim() || null,
         url: safeHref,
         is_active: isActive,
@@ -180,6 +184,7 @@ function VendorSocialMediaPage() {
   const openAddModal = () => {
     setEditingLink(null);
     setPlatform("instagram");
+    setIcon("instagram");
     setLabel("");
     setUrl("");
     setIsActive(true);
@@ -193,6 +198,9 @@ function VendorSocialMediaPage() {
       ? (item.platform as SocialPlatform)
       : "custom";
     setPlatform(known);
+    const defaultIcon = getSocialPlatformMeta(known).defaultIcon;
+    const matchedIcon = SOCIAL_ICON_LIST.find((opt) => opt.id === item.icon)?.id ?? defaultIcon;
+    setIcon(matchedIcon);
     setLabel(item.label || "");
     setUrl(item.url);
     setIsActive(item.is_active);
@@ -225,8 +233,8 @@ function VendorSocialMediaPage() {
             Social Media Links
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Add social channels, WhatsApp chat links, websites, or contact emails shown on your
-            store page and Personal Store PWA.
+            Add unlimited social channels, map locations, menus, WhatsApp chat links, websites, or
+            contact emails shown on your store page and Personal Store PWA.
           </p>
         </div>
         <Button
@@ -268,7 +276,11 @@ function VendorSocialMediaPage() {
                     rel={href.startsWith("mailto:") ? undefined : "noopener noreferrer"}
                     className={`inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-bold transition-transform hover:scale-[1.02] ${meta.badgeClass}`}
                   >
-                    <SocialPlatformIcon platform={item.platform} className="h-3.5 w-3.5" />
+                    <SocialPlatformIcon
+                      platform={item.platform}
+                      icon={item.icon}
+                      className="h-3.5 w-3.5"
+                    />
                     <span>{displayLabel}</span>
                     <ExternalLink className="h-3 w-3 opacity-60" />
                   </a>
@@ -327,7 +339,11 @@ function VendorSocialMediaPage() {
                       <div
                         className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl border ${meta.badgeClass}`}
                       >
-                        <SocialPlatformIcon platform={item.platform} className="h-5 w-5" />
+                        <SocialPlatformIcon
+                          platform={item.platform}
+                          icon={item.icon}
+                          className="h-5 w-5"
+                        />
                       </div>
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -438,13 +454,13 @@ function VendorSocialMediaPage() {
 
       {/* Add / Edit Dialog */}
       <Dialog open={modalOpen} onOpenChange={(next) => !next && setModalOpen(false)}>
-        <DialogContent className="rounded-3xl max-w-lg">
+        <DialogContent className="rounded-3xl max-w-lg max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-display text-lg font-bold">
               {editingLink ? "Edit Social Link" : "Add Social Link"}
             </DialogTitle>
             <DialogDescription className="text-xs">
-              Configure a verified social profile, chat link, or website for your storefront.
+              Configure a verified social profile, map link, menu, or website for your storefront.
             </DialogDescription>
           </DialogHeader>
 
@@ -470,6 +486,7 @@ function VendorSocialMediaPage() {
                       type="button"
                       onClick={() => {
                         setPlatform(p);
+                        setIcon(meta.defaultIcon);
                         setFormError(null);
                       }}
                       className={`flex flex-col items-center justify-center gap-1 rounded-2xl border px-2 py-2.5 text-[11px] font-bold transition-all ${
@@ -483,6 +500,32 @@ function VendorSocialMediaPage() {
                         className={`h-4 w-4 ${meta.iconColorClass}`}
                       />
                       <span className="truncate max-w-full">{meta.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                Choose Icon
+              </Label>
+              <div className="grid grid-cols-4 sm:grid-cols-5 gap-1.5 max-h-44 overflow-y-auto p-1">
+                {SOCIAL_ICON_LIST.map((opt) => {
+                  const selected = icon === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setIcon(opt.id)}
+                      className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-1.5 py-2 text-[10px] font-semibold transition-all ${
+                        selected
+                          ? "border-emerald-600 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/30"
+                          : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      <SocialPlatformIcon platform={platform} icon={opt.id} className="h-4 w-4" />
+                      <span className="truncate max-w-full">{opt.label}</span>
                     </button>
                   );
                 })}
@@ -522,23 +565,43 @@ function VendorSocialMediaPage() {
               <p className="text-[11px] text-muted-foreground">{selectedMeta.hint}</p>
             </div>
 
-            {previewSafeHref && (
-              <div className="rounded-2xl border border-border bg-muted/40 p-3 space-y-1.5">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Link Preview
-                </div>
-                <a
-                  href={previewSafeHref}
-                  target={previewSafeHref.startsWith("mailto:") ? undefined : "_blank"}
-                  rel={previewSafeHref.startsWith("mailto:") ? undefined : "noopener noreferrer"}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold ${selectedMeta.badgeClass}`}
-                >
-                  <SocialPlatformIcon platform={platform} className="h-3.5 w-3.5" />
-                  <span>{label.trim() || selectedMeta.name}</span>
-                  <ExternalLink className="h-3 w-3 opacity-60" />
-                </a>
+            <div className="rounded-2xl border border-border bg-muted/40 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Icon & Link Preview
+                </span>
+                <span className="text-[10px] text-muted-foreground">
+                  {SOCIAL_ICON_LIST.find((opt) => opt.id === icon)?.label || icon} icon
+                </span>
               </div>
-            )}
+              <div className="flex items-center gap-3">
+                <span
+                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl border ${selectedMeta.badgeClass}`}
+                  aria-label="Selected icon preview"
+                >
+                  <SocialPlatformIcon platform={platform} icon={icon} className="h-5 w-5" />
+                </span>
+                {previewSafeHref ? (
+                  <a
+                    href={previewSafeHref}
+                    target={previewSafeHref.startsWith("mailto:") ? undefined : "_blank"}
+                    rel={previewSafeHref.startsWith("mailto:") ? undefined : "noopener noreferrer"}
+                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold ${selectedMeta.badgeClass}`}
+                  >
+                    <SocialPlatformIcon platform={platform} icon={icon} className="h-3.5 w-3.5" />
+                    <span>{label.trim() || selectedMeta.name}</span>
+                    <ExternalLink className="h-3 w-3 opacity-60" />
+                  </a>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold ${selectedMeta.badgeClass}`}
+                  >
+                    <SocialPlatformIcon platform={platform} icon={icon} className="h-3.5 w-3.5" />
+                    <span>{label.trim() || selectedMeta.name}</span>
+                  </span>
+                )}
+              </div>
+            </div>
 
             <div className="flex items-center justify-between rounded-2xl border border-border px-4 py-3">
               <div>

@@ -20,7 +20,10 @@ import { ProductCard } from "@/components/marketplace/product-card";
 import {
   ActiveFilterSummary,
   BudgetFilter,
+  PRODUCT_SORT_OPTIONS,
+  SortFilter,
   VisualCategoryFilter,
+  getSortOptionLabel,
 } from "@/components/marketplace/filters";
 import { useLocation } from "@/hooks/use-location";
 import {
@@ -86,6 +89,8 @@ function useRecent() {
   return { recent, push, clear, remove };
 }
 
+const VALID_PRODUCT_SORTS = new Set(PRODUCT_SORT_OPTIONS.map((o) => o.value));
+
 export const Route = createFileRoute("/search")({
   head: () => ({
     meta: [
@@ -100,13 +105,23 @@ export const Route = createFileRoute("/search")({
   }),
   validateSearch: (
     search: Record<string, unknown>,
-  ): { q?: string; category?: string; max_price?: number; page?: number } => {
+  ): {
+    q?: string;
+    category?: string;
+    max_price?: number;
+    sort?: string;
+    veg_only?: boolean;
+    page?: number;
+  } => {
     const rawMax = search.max_price !== undefined ? Number(search.max_price) : NaN;
     const rawPage = search.page !== undefined ? Number(search.page) : NaN;
+    const rawSort = typeof search.sort === "string" ? search.sort : undefined;
     return {
       q: typeof search.q === "string" ? search.q : undefined,
       category: typeof search.category === "string" ? search.category : undefined,
       max_price: Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : undefined,
+      sort: rawSort && VALID_PRODUCT_SORTS.has(rawSort) ? rawSort : undefined,
+      veg_only: search.veg_only === true || search.veg_only === "true" ? true : undefined,
       page: Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : undefined,
     };
   },
@@ -119,6 +134,8 @@ function SearchPage() {
     q: initialQ,
     category,
     max_price: maxPriceParam,
+    sort: sortParam,
+    veg_only: vegOnlyParam,
     page: pageParam,
   } = useSearch({ from: "/search" });
   const [q, setQ] = useState(initialQ || "");
@@ -129,6 +146,8 @@ function SearchPage() {
 
   const currentPage = pageParam ?? 1;
   const maxPrice = maxPriceParam ?? null;
+  const activeSort = sortParam ?? "relevance";
+  const vegOnly = Boolean(vegOnlyParam);
 
   useEffect(() => {
     setQ(initialQ || "");
@@ -136,7 +155,14 @@ function SearchPage() {
   }, [initialQ]);
 
   const setSearch = useCallback(
-    (updates: { q?: string; category?: string; max_price?: number; page?: number }) => {
+    (updates: {
+      q?: string;
+      category?: string;
+      max_price?: number;
+      sort?: string;
+      veg_only?: boolean;
+      page?: number;
+    }) => {
       navigate({
         to: "/search",
         search: (prev) => ({
@@ -200,7 +226,7 @@ function SearchPage() {
   }, [locationKey, currentPage, setSearch]);
 
   const hasQuery = debounced.length > 0;
-  const hasFilters = Boolean(activeCategory) || maxPrice !== null;
+  const hasFilters = Boolean(activeCategory) || maxPrice !== null || activeSort !== "relevance" || vegOnly;
   const hasActiveSearchOrFilter = hasQuery || hasFilters;
 
   const { data: pRes, isLoading: loadingProducts } = useQuery({
@@ -210,6 +236,8 @@ function SearchPage() {
       debounced,
       activeCategory?.id || "all",
       maxPrice ?? "any",
+      activeSort,
+      vegOnly ? "veg" : "all",
       locationKey,
       currentPage,
     ],
@@ -221,6 +249,8 @@ function SearchPage() {
       if (debounced) params.set("q", debounced);
       if (activeCategory) params.set("vendor_category_id", activeCategory.id);
       if (maxPrice !== null) params.set("max_price", String(maxPrice));
+      if (activeSort !== "relevance") params.set("sort", activeSort);
+      if (vegOnly) params.set("is_vegetarian", "true");
       if (hasCoords) {
         params.set("lat", String(activeAddress!.latitude));
         params.set("lng", String(activeAddress!.longitude));
@@ -317,7 +347,14 @@ function SearchPage() {
   const resetAllFilters = () => {
     setQ("");
     setDebounced("");
-    setSearch({ q: undefined, category: undefined, max_price: undefined, page: undefined });
+    setSearch({
+      q: undefined,
+      category: undefined,
+      max_price: undefined,
+      sort: undefined,
+      veg_only: undefined,
+      page: undefined,
+    });
   };
 
   const handleVendorClick = (vendorId: string) => {
@@ -385,11 +422,26 @@ function SearchPage() {
           onChange={(next) => setSearch({ max_price: next ?? undefined, page: undefined })}
         />
 
+        <SortFilter
+          sort={activeSort}
+          onSortChange={(next) =>
+            setSearch({ sort: next === "relevance" ? undefined : next, page: undefined })
+          }
+          vegOnly={vegOnly}
+          onVegOnlyChange={(next) =>
+            setSearch({ veg_only: next ? true : undefined, page: undefined })
+          }
+        />
+
         <ActiveFilterSummary
           categoryName={activeCategory?.name}
           onClearCategory={() => setSearch({ category: undefined, page: undefined })}
           maxPrice={maxPrice}
           onClearBudget={() => setSearch({ max_price: undefined, page: undefined })}
+          sortLabel={getSortOptionLabel(activeSort)}
+          onClearSort={() => setSearch({ sort: undefined, page: undefined })}
+          vegOnly={vegOnly}
+          onClearVegOnly={() => setSearch({ veg_only: undefined, page: undefined })}
           searchQuery={debounced}
           onClearSearch={() => {
             setQ("");

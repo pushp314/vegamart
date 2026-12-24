@@ -1,4 +1,17 @@
-import { Globe, Link2, Mail } from "lucide-react";
+import {
+  FileText,
+  Globe,
+  Link2,
+  Mail,
+  MapPin,
+  MessageCircle,
+  Phone,
+  ShoppingBag,
+  Sparkles,
+  Star,
+  Store,
+  Utensils,
+} from "lucide-react";
 
 export const SOCIAL_PLATFORM_LIST = [
   "instagram",
@@ -15,10 +28,35 @@ export const SOCIAL_PLATFORM_LIST = [
 
 export type SocialPlatform = (typeof SOCIAL_PLATFORM_LIST)[number];
 
+export const SOCIAL_ICON_LIST = [
+  { id: "instagram", label: "Instagram" },
+  { id: "facebook", label: "Facebook" },
+  { id: "whatsapp", label: "WhatsApp" },
+  { id: "youtube", label: "YouTube" },
+  { id: "telegram", label: "Telegram" },
+  { id: "x", label: "X" },
+  { id: "linkedin", label: "LinkedIn" },
+  { id: "website", label: "Globe" },
+  { id: "email", label: "Mail" },
+  { id: "link", label: "Link" },
+  { id: "map-pin", label: "Location" },
+  { id: "phone", label: "Phone" },
+  { id: "utensils", label: "Menu / Food" },
+  { id: "shopping-bag", label: "Shop Bag" },
+  { id: "message-circle", label: "Chat" },
+  { id: "star", label: "Featured" },
+  { id: "file-text", label: "Catalogue" },
+  { id: "store", label: "Store" },
+  { id: "sparkles", label: "Offers" },
+] as const;
+
+export type SocialIconOption = (typeof SOCIAL_ICON_LIST)[number]["id"];
+
 export interface VendorSocialLink {
   id: string;
   vendor_id: string;
   platform: string;
+  icon?: string | null;
   label: string | null;
   url: string;
   is_active: boolean;
@@ -30,6 +68,7 @@ export interface VendorSocialLink {
 export interface SocialPlatformMeta {
   id: SocialPlatform;
   name: string;
+  defaultIcon: SocialIconOption;
   placeholder: string;
   hint: string;
   badgeClass: string;
@@ -40,6 +79,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   instagram: {
     id: "instagram",
     name: "Instagram",
+    defaultIcon: "instagram",
     placeholder: "https://instagram.com/yourshop",
     hint: "Paste your full Instagram profile URL.",
     badgeClass: "bg-pink-500/10 text-pink-600 border-pink-500/20",
@@ -48,6 +88,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   facebook: {
     id: "facebook",
     name: "Facebook",
+    defaultIcon: "facebook",
     placeholder: "https://facebook.com/yourshop",
     hint: "Paste your Facebook Page or profile URL.",
     badgeClass: "bg-blue-600/10 text-blue-600 border-blue-600/20",
@@ -56,6 +97,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   whatsapp: {
     id: "whatsapp",
     name: "WhatsApp",
+    defaultIcon: "whatsapp",
     placeholder: "https://wa.me/919876543210",
     hint: "Paste a https://wa.me/... chat or channel URL.",
     badgeClass: "bg-emerald-500/10 text-emerald-600 border-emerald-500/20",
@@ -64,6 +106,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   youtube: {
     id: "youtube",
     name: "YouTube",
+    defaultIcon: "youtube",
     placeholder: "https://youtube.com/@yourchannel",
     hint: "Paste your YouTube channel or video URL.",
     badgeClass: "bg-red-500/10 text-red-600 border-red-500/20",
@@ -72,6 +115,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   telegram: {
     id: "telegram",
     name: "Telegram",
+    defaultIcon: "telegram",
     placeholder: "https://t.me/yourchannel",
     hint: "Paste your Telegram channel or username URL.",
     badgeClass: "bg-sky-500/10 text-sky-600 border-sky-500/20",
@@ -80,6 +124,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   x: {
     id: "x",
     name: "X",
+    defaultIcon: "x",
     placeholder: "https://x.com/yourhandle",
     hint: "Paste your X (Twitter) profile URL.",
     badgeClass: "bg-zinc-500/10 text-zinc-900 dark:text-zinc-100 border-zinc-500/20",
@@ -88,6 +133,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   linkedin: {
     id: "linkedin",
     name: "LinkedIn",
+    defaultIcon: "linkedin",
     placeholder: "https://linkedin.com/company/yourshop",
     hint: "Paste your LinkedIn profile or company page URL.",
     badgeClass: "bg-blue-700/10 text-blue-700 border-blue-700/20",
@@ -96,6 +142,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   website: {
     id: "website",
     name: "Website",
+    defaultIcon: "website",
     placeholder: "https://yourstore.com",
     hint: "Paste your official https:// website URL.",
     badgeClass: "bg-indigo-500/10 text-indigo-600 border-indigo-500/20",
@@ -104,6 +151,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   email: {
     id: "email",
     name: "Email",
+    defaultIcon: "email",
     placeholder: "orders@yourstore.com",
     hint: "Enter your support email address or mailto: link.",
     badgeClass: "bg-amber-500/10 text-amber-600 border-amber-500/20",
@@ -112,6 +160,7 @@ export const SOCIAL_PLATFORM_META: Record<SocialPlatform, SocialPlatformMeta> = 
   custom: {
     id: "custom",
     name: "Custom",
+    defaultIcon: "link",
     placeholder: "https://example.com/menu",
     hint: "Paste any safe https://, http://, or mailto: link.",
     badgeClass: "bg-slate-500/10 text-slate-700 dark:text-slate-200 border-slate-500/20",
@@ -166,12 +215,14 @@ export function sanitizeSafeSocialHref(
 
 export function SocialPlatformIcon({
   platform,
+  icon,
   className = "h-4 w-4",
 }: {
   platform: string;
+  icon?: string | null;
   className?: string;
 }) {
-  const key = platform.trim().toLowerCase();
+  const key = (icon || platform || "link").trim().toLowerCase();
 
   switch (key) {
     case "instagram":
@@ -272,6 +323,24 @@ export function SocialPlatformIcon({
       return <Globe className={className} aria-hidden="true" />;
     case "email":
       return <Mail className={className} aria-hidden="true" />;
+    case "map-pin":
+      return <MapPin className={className} aria-hidden="true" />;
+    case "phone":
+      return <Phone className={className} aria-hidden="true" />;
+    case "utensils":
+      return <Utensils className={className} aria-hidden="true" />;
+    case "shopping-bag":
+      return <ShoppingBag className={className} aria-hidden="true" />;
+    case "message-circle":
+      return <MessageCircle className={className} aria-hidden="true" />;
+    case "star":
+      return <Star className={className} aria-hidden="true" />;
+    case "file-text":
+      return <FileText className={className} aria-hidden="true" />;
+    case "store":
+      return <Store className={className} aria-hidden="true" />;
+    case "sparkles":
+      return <Sparkles className={className} aria-hidden="true" />;
     default:
       return <Link2 className={className} aria-hidden="true" />;
   }

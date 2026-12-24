@@ -42,7 +42,9 @@ import { InstallShopModal } from "@/components/marketplace/InstallShopModal";
 import {
   ActiveFilterSummary,
   BudgetFilter,
+  SortFilter,
   VisualCategoryFilter,
+  getSortOptionLabel,
 } from "@/components/marketplace/filters";
 import { usePwaInstall } from "@/hooks/use-pwa-install";
 import {
@@ -220,12 +222,16 @@ export function VendorStorefrontContent({
   const [selectedCustomCategoryId, setSelectedCustomCategoryId] = useState<string>("all");
   const [selectedProductCategoryId, setSelectedProductCategoryId] = useState<string | null>(null);
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [sortOrder, setSortOrder] = useState<string>("relevance");
+  const [vegOnly, setVegOnly] = useState<boolean>(false);
   const PAGE_SIZE = 100;
 
   useEffect(() => {
     setSelectedCustomCategoryId("all");
     setSelectedProductCategoryId(null);
     setMaxPrice(null);
+    setSortOrder("relevance");
+    setVegOnly(false);
     setPage(1);
     setAllProducts([]);
   }, [vendor.id]);
@@ -318,12 +324,26 @@ export function VendorStorefrontContent({
     setAllProducts([]);
   };
 
+  const handleSortChange = (nextSort: string) => {
+    setSortOrder(nextSort);
+    setPage(1);
+    setAllProducts([]);
+  };
+
+  const handleVegOnlyChange = (nextVegOnly: boolean) => {
+    setVegOnly(nextVegOnly);
+    setPage(1);
+    setAllProducts([]);
+  };
+
   const clearAllStoreFilters = () => {
     setSearchQuery("");
     setDebouncedSearch("");
     setSelectedCustomCategoryId("all");
     setSelectedProductCategoryId(null);
     setMaxPrice(null);
+    setSortOrder("relevance");
+    setVegOnly(false);
     setPage(1);
     setAllProducts([]);
   };
@@ -341,6 +361,8 @@ export function VendorStorefrontContent({
         vendor_custom_category_id: usingCustomCategories ? selectedCustomCategoryId : "all",
         category_id: !usingCustomCategories ? selectedProductCategoryId ?? "all" : "all",
         max_price: maxPrice ?? "any",
+        sort: sortOrder,
+        veg_only: vegOnly,
       },
       page,
     ],
@@ -359,6 +381,12 @@ export function VendorStorefrontContent({
       }
       if (maxPrice !== null) {
         params.set("max_price", String(maxPrice));
+      }
+      if (sortOrder !== "relevance") {
+        params.set("sort", sortOrder);
+      }
+      if (vegOnly) {
+        params.set("is_vegetarian", "true");
       }
       return api.get<Product[]>(`/products?${params.toString()}`);
     },
@@ -821,7 +849,7 @@ export function VendorStorefrontContent({
                     aria-label={displayLabel}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-transform hover:scale-[1.03] ${meta.badgeClass}`}
                   >
-                    <SocialPlatformIcon platform={link.platform} className="h-3.5 w-3.5" />
+                    <SocialPlatformIcon platform={link.platform} icon={link.icon} className="h-3.5 w-3.5" />
                     <span>{displayLabel}</span>
                   </a>
                 );
@@ -953,6 +981,13 @@ export function VendorStorefrontContent({
 
           <BudgetFilter maxPrice={maxPrice} onChange={handleBudgetChange} />
 
+          <SortFilter
+            sort={sortOrder}
+            onSortChange={handleSortChange}
+            vegOnly={vegOnly}
+            onVegOnlyChange={handleVegOnlyChange}
+          />
+
           <ActiveFilterSummary
             categoryName={
               usingCustomCategories
@@ -962,6 +997,10 @@ export function VendorStorefrontContent({
             onClearCategory={() => handleSelectStoreCategory(null)}
             maxPrice={maxPrice}
             onClearBudget={() => handleBudgetChange(null)}
+            sortLabel={getSortOptionLabel(sortOrder)}
+            onClearSort={() => handleSortChange("relevance")}
+            vegOnly={vegOnly}
+            onClearVegOnly={() => handleVegOnlyChange(false)}
             searchQuery={debouncedSearch}
             onClearSearch={() => {
               setSearchQuery("");
@@ -988,7 +1027,9 @@ export function VendorStorefrontContent({
           ) : (debouncedSearch ||
               selectedCustomCategoryId !== "all" ||
               selectedProductCategoryId !== null ||
-              maxPrice !== null) &&
+              maxPrice !== null ||
+              sortOrder !== "relevance" ||
+              vegOnly) &&
             showcase.length === 0 ? (
             <div className="rounded-3xl border bg-card p-10 text-center space-y-3">
               <Search className="h-10 w-10 text-muted-foreground mx-auto opacity-40" />

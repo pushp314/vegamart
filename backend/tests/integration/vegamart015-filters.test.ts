@@ -128,6 +128,7 @@ describe("VEGAMART-015 — Category, Budget, Search, Pagination & Storefront Iso
         price: 90,
         mrp: 110,
         unit: "1 pack",
+        is_vegetarian: true,
       },
       {
         id: crypto.randomUUID(),
@@ -139,6 +140,7 @@ describe("VEGAMART-015 — Category, Budget, Search, Pagination & Storefront Iso
         price: 180,
         mrp: 200,
         unit: "1 bowl",
+        is_vegetarian: false,
       },
       {
         id: crypto.randomUUID(),
@@ -150,6 +152,7 @@ describe("VEGAMART-015 — Category, Budget, Search, Pagination & Storefront Iso
         price: 250,
         mrp: 300,
         unit: "Full",
+        is_vegetarian: true,
         variants: [
           { unit: "Half", price: 120, mrp: 150 },
           { unit: "Full", price: 250, mrp: 300 },
@@ -165,6 +168,7 @@ describe("VEGAMART-015 — Category, Budget, Search, Pagination & Storefront Iso
         price: 550,
         mrp: 650,
         unit: "1 box",
+        is_vegetarian: true,
       },
       // Vendor B (no custom categories — uses Product.category_id fallback)
       {
@@ -297,5 +301,64 @@ describe("VEGAMART-015 — Category, Budget, Search, Pagination & Storefront Iso
     expect(filteredFallback.status).toBe(200);
     expect(filteredFallback.body.data).toHaveLength(1);
     expect(filteredFallback.body.data[0].name).toBe(`Cold Brew Bottle ${runId}`);
+  });
+
+  it("sorts products cleanly by price_asc, price_desc, name_asc, name_desc and filters by is_vegetarian", async () => {
+    const lowToHigh = await request(app).get(`/api/v1/products?vendor_id=${vendorAId}&sort=price_asc`);
+    expect(lowToHigh.status).toBe(200);
+    const ascPrices = (lowToHigh.body.data as Array<{ price: number | string }>).map((p) => Number(p.price));
+    expect(ascPrices).toEqual([90, 180, 250, 550]);
+
+    const highToLow = await request(app).get(`/api/v1/products?vendor_id=${vendorAId}&sort=price_desc`);
+    expect(highToLow.status).toBe(200);
+    const descPrices = (highToLow.body.data as Array<{ price: number | string }>).map((p) => Number(p.price));
+    expect(descPrices).toEqual([550, 250, 180, 90]);
+
+    const aToZ = await request(app).get(`/api/v1/products?vendor_id=${vendorAId}&sort=name_asc`);
+    expect(aToZ.status).toBe(200);
+    const ascNames = (aToZ.body.data as Array<{ name: string }>).map((p) => p.name);
+    expect(ascNames).toEqual([
+      `Budget Fries ${runId}`,
+      `Family Thali ${runId}`,
+      `Paneer Platter ${runId}`,
+      `Spicy Noodles ${runId}`,
+    ]);
+
+    const zToA = await request(app).get(`/api/v1/products?vendor_id=${vendorAId}&sort=name_desc`);
+    expect(zToA.status).toBe(200);
+    const descNames = (zToA.body.data as Array<{ name: string }>).map((p) => p.name);
+    expect(descNames).toEqual([
+      `Spicy Noodles ${runId}`,
+      `Paneer Platter ${runId}`,
+      `Family Thali ${runId}`,
+      `Budget Fries ${runId}`,
+    ]);
+
+    const vegOnly = await request(app).get(
+      `/api/v1/products?vendor_id=${vendorAId}&is_vegetarian=true&sort=name_asc`,
+    );
+    expect(vegOnly.status).toBe(200);
+    const vegNames = (vegOnly.body.data as Array<{ name: string }>).map((p) => p.name);
+    expect(vegNames).toEqual([
+      `Budget Fries ${runId}`,
+      `Family Thali ${runId}`,
+      `Paneer Platter ${runId}`,
+    ]);
+  });
+
+  it("sorts marketplace vendors by name_asc and name_desc when requested", async () => {
+    const asc = await request(app).get(`/api/v1/vendors?q=${runId}&sort=name_asc`);
+    expect(asc.status).toBe(200);
+    expect((asc.body.data as Array<{ business_name: string }>).map((v) => v.business_name)).toEqual([
+      `Daily Basket ${runId}`,
+      `Spice Hub ${runId}`,
+    ]);
+
+    const desc = await request(app).get(`/api/v1/vendors?q=${runId}&sort=name_desc`);
+    expect(desc.status).toBe(200);
+    expect((desc.body.data as Array<{ business_name: string }>).map((v) => v.business_name)).toEqual([
+      `Spice Hub ${runId}`,
+      `Daily Basket ${runId}`,
+    ]);
   });
 });

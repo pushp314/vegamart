@@ -356,6 +356,7 @@ export interface VendorFilter {
   status?: import("@prisma/client").VendorStatus;
   includeAll?: boolean;
   roaming?: boolean;
+  sort?: string;
 }
 
 async function buildVendorWhere(
@@ -553,11 +554,29 @@ export async function listVendors(
       .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
     coveredWithDist.sort((a, b) => {
-      const sDiff = Number(Boolean(b.vendor.is_sponsored)) - Number(Boolean(a.vendor.is_sponsored));
-      if (sDiff !== 0) return sDiff;
-      const oDiff = Number(Boolean(b.vendor.is_open)) - Number(Boolean(a.vendor.is_open));
-      if (oDiff !== 0) return oDiff;
-      return a.distanceKm - b.distanceKm;
+      switch (filter.sort) {
+        case "name":
+        case "name_asc":
+          return (a.vendor.business_name || "").localeCompare(b.vendor.business_name || "", undefined, { sensitivity: "base" });
+        case "name_desc":
+          return (b.vendor.business_name || "").localeCompare(a.vendor.business_name || "", undefined, { sensitivity: "base" });
+        case "rating": {
+          const rDiff = Number(b.vendor.rating ?? 0) - Number(a.vendor.rating ?? 0);
+          if (rDiff !== 0) return rDiff;
+          return Number(b.vendor.review_count ?? 0) - Number(a.vendor.review_count ?? 0);
+        }
+        case "newest":
+          return new Date(b.vendor.created_at as any).getTime() - new Date(a.vendor.created_at as any).getTime();
+        case "distance":
+          return a.distanceKm - b.distanceKm;
+        default: {
+          const sDiff = Number(Boolean(b.vendor.is_sponsored)) - Number(Boolean(a.vendor.is_sponsored));
+          if (sDiff !== 0) return sDiff;
+          const oDiff = Number(Boolean(b.vendor.is_open)) - Number(Boolean(a.vendor.is_open));
+          if (oDiff !== 0) return oDiff;
+          return a.distanceKm - b.distanceKm;
+        }
+      }
     });
 
     const total = coveredWithDist.length;
@@ -565,11 +584,33 @@ export async function listVendors(
     return { rows: paged, total };
   }
 
+  const orderBy: Prisma.VendorProfileOrderByWithRelationInput[] = (() => {
+    switch (filter.sort) {
+      case "name":
+      case "name_asc":
+        return [{ business_name: "asc" }, { is_open: "desc" }];
+      case "name_desc":
+        return [{ business_name: "desc" }, { is_open: "desc" }];
+      case "rating":
+        return [{ rating: "desc" }, { review_count: "desc" }, { is_open: "desc" }];
+      case "newest":
+        return [{ created_at: "desc" }];
+      default:
+        return [
+          { is_sponsored: "desc" },
+          { sponsored_priority: "desc" },
+          { is_open: "desc" },
+          { rating: "desc" },
+          { created_at: "desc" },
+        ];
+    }
+  })();
+
   const [rows, total] = await Promise.all([
     prisma.vendorProfile.findMany({
       where,
       select: baseSelect,
-      orderBy: [{ is_sponsored: "desc" }, { sponsored_priority: "desc" }, { is_open: "desc" }, { rating: "desc" }, { created_at: "desc" }],
+      orderBy,
       skip,
       take,
     }),

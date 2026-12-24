@@ -66,6 +66,7 @@ export const listVendors = asyncHandler(async (req: Request, res: Response) => {
     category_id?: string;
     subcategory_id?: string;
     is_open?: string;
+    sort?: string;
   };
   const result = await vendorService.list({
     page: query.page ? Number(query.page) : undefined,
@@ -78,6 +79,7 @@ export const listVendors = asyncHandler(async (req: Request, res: Response) => {
     category_id: query.category_id,
     subcategory_id: query.subcategory_id,
     is_open: query.is_open,
+    sort: query.sort,
   });
   return sendSuccess(res, result.rows, {
     pagination: buildPaginationMeta({ page: result.page, per_page: result.perPage }, result.total),

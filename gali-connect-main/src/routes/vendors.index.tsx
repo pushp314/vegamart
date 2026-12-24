@@ -11,6 +11,12 @@ import { useLocation } from "@/hooks/use-location";
 import { checkVendorDeliverability, hasValidCoordinates } from "@/lib/deliverability";
 import { CitySelectorModal } from "@/components/layout/CitySelectorModal";
 import { MultiStoreLiveBadge } from "@/components/marketplace/MultiStoreLiveBadge";
+import {
+  ActiveFilterSummary,
+  SortFilter,
+  VENDOR_SORT_OPTIONS,
+  getSortOptionLabel,
+} from "@/components/marketplace/filters";
 
 export const Route = createFileRoute("/vendors/")({
   head: () => ({
@@ -30,6 +36,8 @@ function VendorsPage() {
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
   const [activeCat, setActiveCat] = useState<string>("all");
+  const [vendorSort, setVendorSort] = useState<string>("relevance");
+  const [openOnly, setOpenOnly] = useState<boolean>(false);
   const { q: urlQ, category: urlCat } = useSearch({ from: "/vendors/" });
   const [query, setQuery] = useState<string>(urlQ || "");
 
@@ -143,9 +151,10 @@ function VendorsPage() {
     const targetName = (matchedCategory?.name || activeCat).trim().toLowerCase();
     const targetSlug = (matchedCategory?.slug || "").trim().toLowerCase();
 
-    return vendors.filter((v) => {
+    const matches = vendors.filter((v) => {
       if (v.status === "rejected" || v.status === "suspended") return false;
       const profile: any = v.profile || v;
+      if (openOnly && !(profile?.is_open ?? v.is_open)) return false;
       const vendorCatId = v.category_id || profile?.category_id || null;
       const vendorCat = (
         v.vendor_category?.name ||
@@ -194,7 +203,29 @@ function VendorsPage() {
         tags.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [activeCat, query, vendors, categories, activeAddress]);
+
+    if (vendorSort === "relevance") return matches;
+    return [...matches].sort((a, b) => {
+      switch (vendorSort) {
+        case "name_asc":
+          return (a.business_name || "").localeCompare(b.business_name || "", undefined, {
+            sensitivity: "base",
+          });
+        case "name_desc":
+          return (b.business_name || "").localeCompare(a.business_name || "", undefined, {
+            sensitivity: "base",
+          });
+        case "rating":
+          return Number(b.rating ?? 0) - Number(a.rating ?? 0);
+        case "distance":
+          return (a.distance_km ?? Infinity) - (b.distance_km ?? Infinity);
+        case "newest":
+          return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        default:
+          return 0;
+      }
+    });
+  }, [activeCat, query, vendors, categories, activeAddress, vendorSort, openOnly]);
 
   const liveVendorsCount = vendors.filter((v: any) => v.profile?.is_open || v.is_open).length;
 
@@ -263,6 +294,38 @@ function VendorsPage() {
               </Chip>
             ))}
           </div>
+
+          <SortFilter
+            title="Sort & Quick Filters"
+            sort={vendorSort}
+            onSortChange={setVendorSort}
+            options={VENDOR_SORT_OPTIONS}
+            openOnly={openOnly}
+            onOpenOnlyChange={setOpenOnly}
+            className="mt-4"
+          />
+
+          {(vendorSort !== "relevance" || openOnly || activeCat !== "all" || query.trim() !== "") && (
+            <ActiveFilterSummary
+              className="mt-3"
+              categoryName={activeCat !== "all" ? activeCat : null}
+              onClearCategory={() => handleSelectCategory("all")}
+              sortLabel={getSortOptionLabel(vendorSort, VENDOR_SORT_OPTIONS)}
+              onClearSort={() => setVendorSort("relevance")}
+              openOnly={openOnly}
+              onClearOpenOnly={() => setOpenOnly(false)}
+              searchQuery={query}
+              onClearSearch={() => setQuery("")}
+              onClearAll={() => {
+                handleSelectCategory("all");
+                setVendorSort("relevance");
+                setOpenOnly(false);
+                setQuery("");
+              }}
+              itemLabel="vendors"
+              resultCount={filtered.length}
+            />
+          )}
 
           {/* List */}
           {loadingVendors ? (
