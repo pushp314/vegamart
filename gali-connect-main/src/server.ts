@@ -213,6 +213,22 @@ async function rewriteStorefrontPwaHead(
     /href="\/icons\/apple-touch-icon\.png"/gi,
     `href="/store/${encodedSlug}/logo?size=192"`,
   );
+  html = html.replace(
+    /href="\/icons\/icon-192\.png"/gi,
+    `href="/store/${encodedSlug}/logo?size=192"`,
+  );
+  html = html.replace(
+    /href="\/icons\/icon-512\.png"/gi,
+    `href="/store/${encodedSlug}/logo?size=512"`,
+  );
+  html = html.replace(
+    /href="https:\/\/vegamart\.in\/icons\/icon-512\.png"/gi,
+    `href="https://vegamart.in/store/${encodedSlug}/logo?size=512"`,
+  );
+  html = html.replace(
+    /href="\/favicon\.ico"/gi,
+    `href="/store/${encodedSlug}/logo?size=192"`,
+  );
 
   const headers = new Headers(response.headers);
   headers.delete("content-length");

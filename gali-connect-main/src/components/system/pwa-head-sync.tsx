@@ -37,6 +37,8 @@ export function PwaHeadSync() {
     const appleIconHref = encodedSlug
       ? `/store/${encodedSlug}/logo?size=192`
       : "/icons/apple-touch-icon.png";
+    const icon192Href = encodedSlug ? `/store/${encodedSlug}/logo?size=192` : "/icons/icon-192.png";
+    const icon512Href = encodedSlug ? `/store/${encodedSlug}/logo?size=512` : "/icons/icon-512.png";
     const appleTitle = activeVendor ? activeVendor.business_name : "Vegamart";
 
     let manifestEl = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
@@ -53,6 +55,23 @@ export function PwaHeadSync() {
     if (appleIconEl && appleIconEl.getAttribute("href") !== appleIconHref) {
       appleIconEl.setAttribute("href", appleIconHref);
     }
+
+    document.querySelectorAll<HTMLLinkElement>('link[rel="icon"], link[rel="shortcut icon"]').forEach((el) => {
+      const sizes = el.getAttribute("sizes");
+      const targetHref = sizes === "512x512" ? icon512Href : icon192Href;
+      if (el.getAttribute("href") !== targetHref) {
+        el.setAttribute("href", targetHref);
+      }
+    });
+
+    const imageSrcHref = encodedSlug
+      ? `https://vegamart.in/store/${encodedSlug}/logo?size=512`
+      : "https://vegamart.in/icons/icon-512.png";
+    document.querySelectorAll<HTMLLinkElement>('link[rel="image_src"]').forEach((el) => {
+      if (el.getAttribute("href") !== imageSrcHref) {
+        el.setAttribute("href", imageSrcHref);
+      }
+    });
 
     let appleTitleEl = document.querySelector<HTMLMetaElement>(
       'meta[name="apple-mobile-web-app-title"]',

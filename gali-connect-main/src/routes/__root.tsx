@@ -111,6 +111,31 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     const appleIconHref = storeSlug
       ? `/store/${encodeURIComponent(storeSlug)}/logo?size=192`
       : "/icons/apple-touch-icon.png";
+    const icon192Href = storeSlug
+      ? `/store/${encodeURIComponent(storeSlug)}/logo?size=192`
+      : "/icons/icon-192.png";
+    const icon512Href = storeSlug
+      ? `/store/${encodeURIComponent(storeSlug)}/logo?size=512`
+      : "/icons/icon-512.png";
+    const faviconHref = storeSlug
+      ? `/store/${encodeURIComponent(storeSlug)}/logo?size=192`
+      : "/favicon.ico";
+    const imageSrcHref = storeSlug
+      ? `https://vegamart.in/store/${encodeURIComponent(storeSlug)}/logo?size=512`
+      : "https://vegamart.in/icons/icon-512.png";
+    const ogUrl = storeSlug
+      ? `https://vegamart.in/store/${encodeURIComponent(storeSlug)}/`
+      : "https://vegamart.in";
+    const pageTitle =
+      storeEligible && storeVendor?.business_name
+        ? storeVendor.business_name
+        : "Vegamart — Discover Everything Around You";
+    const siteName =
+      storeEligible && storeVendor?.business_name ? storeVendor.business_name : "Vegamart";
+    const pageDescription =
+      storeEligible && storeVendor?.business_name
+        ? `Order directly from ${storeVendor.business_name}.`
+        : "India's hyperlocal marketplace connecting you with trusted local street vendors and neighbourhood shops. Fresh groceries, chai, street food and more — delivered in minutes.";
     const appleTitle =
       storeEligible && storeVendor?.business_name ? storeVendor.business_name : "Vegamart";
 
@@ -123,43 +148,49 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { name: "mobile-web-app-capable", content: "yes" },
         { name: "apple-mobile-web-app-title", content: appleTitle },
         { name: "theme-color", content: "#16a34a" },
-        { title: "Vegamart — Discover Everything Around You" },
+        { title: pageTitle },
         {
           name: "description",
-          content:
-            "India's hyperlocal marketplace connecting you with trusted local street vendors and neighbourhood shops. Fresh groceries, chai, street food and more — delivered in minutes.",
+          content: pageDescription,
         },
         { name: "author", content: "Pushp Raj Sharma (pushpa.builds)" },
         { name: "creator", content: "Pushp Raj Sharma" },
         { name: "publisher", content: "Pushpa.builds" },
         { name: "developer", content: "Pushp Raj Sharma (https://pushp-portfolio.vercel.app/)" },
         { name: "theme-color", content: "#ffffff" },
-        { property: "og:title", content: "Vegamart — Discover Everything Around You" },
+        { property: "og:title", content: pageTitle },
         {
           property: "og:description",
-          content: "Order from your favourite local vendors. Delivered in minutes.",
+          content: storeEligible && storeVendor?.business_name
+            ? `Shop directly from ${storeVendor.business_name}.`
+            : "Order from your favourite local vendors. Delivered in minutes.",
         },
         { property: "og:type", content: "website" },
-        { property: "og:image", content: "https://vegamart.in/favicon.ico" },
+        { property: "og:image", content: imageSrcHref },
         { property: "og:image:width", content: "512" },
         { property: "og:image:height", content: "512" },
-        { property: "og:image:alt", content: "Vegamart logo" },
+        { property: "og:image:alt", content: `${siteName} logo` },
         { name: "twitter:card", content: "summary_large_image" },
-        { name: "twitter:image", content: "https://vegamart.in/favicon.ico" },
-        { name: "twitter:title", content: "Vegamart" },
-        { name: "twitter:description", content: "Your neighbourhood, delivered." },
-        { property: "og:site_name", content: "Vegamart" },
-        { property: "og:url", content: "https://vegamart.in" },
-        { name: "thumbnail", content: "https://vegamart.in/favicon.ico" },
+        { name: "twitter:image", content: imageSrcHref },
+        { name: "twitter:title", content: siteName },
+        {
+          name: "twitter:description",
+          content: storeEligible && storeVendor?.business_name
+            ? `Order directly from ${storeVendor.business_name}.`
+            : "Your neighbourhood, delivered.",
+        },
+        { property: "og:site_name", content: siteName },
+        { property: "og:url", content: ogUrl },
+        { name: "thumbnail", content: imageSrcHref },
       ],
       links: [
         { rel: "author", href: "/humans.txt" },
-        { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
-        { rel: "shortcut icon", href: "/favicon.ico", type: "image/x-icon" },
+        { rel: "icon", href: faviconHref, type: storeSlug ? "image/png" : "image/x-icon" },
+        { rel: "shortcut icon", href: faviconHref, type: storeSlug ? "image/png" : "image/x-icon" },
         { rel: "apple-touch-icon", href: appleIconHref },
-        { rel: "icon", href: "/icons/icon-512.png", type: "image/png", sizes: "512x512" },
-        { rel: "icon", href: "/icons/icon-192.png", type: "image/png", sizes: "192x192" },
-        { rel: "image_src", href: "https://vegamart.in/icons/icon-512.png" },
+        { rel: "icon", href: icon512Href, type: "image/png", sizes: "512x512" },
+        { rel: "icon", href: icon192Href, type: "image/png", sizes: "192x192" },
+        { rel: "image_src", href: imageSrcHref },
         { rel: "stylesheet", href: appCss },
         { rel: "manifest", href: manifestHref },
         { rel: "preconnect", href: "https://fonts.googleapis.com" },
@@ -178,6 +209,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const isStorefront = isStorefrontPathname(pathname);
   const jsonLd = [
     {
       "@context": "https://schema.org",
@@ -205,10 +238,12 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en">
       <head>
         <HeadContent />
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-        />
+        {!isStorefront && (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+          />
+        )}
       </head>
       <body>
         {children}
