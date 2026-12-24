@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   ExternalLink,
+  ArrowUpRight,
   Eye,
   EyeOff,
   Loader2,
@@ -575,30 +576,37 @@ function VendorSocialMediaPage() {
                 </span>
               </div>
               <div className="flex items-center gap-3">
-                <span
-                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl border ${selectedMeta.badgeClass}`}
-                  aria-label="Selected icon preview"
-                >
-                  <SocialPlatformIcon platform={platform} icon={icon} className="h-5 w-5" />
-                </span>
                 {previewSafeHref ? (
                   <a
                     href={previewSafeHref}
                     target={previewSafeHref.startsWith("mailto:") ? undefined : "_blank"}
                     rel={previewSafeHref.startsWith("mailto:") ? undefined : "noopener noreferrer"}
-                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold ${selectedMeta.badgeClass}`}
+                    className="group flex flex-1 max-w-xs items-center gap-2.5 rounded-xl border border-border/80 bg-card px-2.5 py-2 shadow-2xs hover:border-emerald-500/50 transition-all min-w-0"
                   >
-                    <SocialPlatformIcon platform={platform} icon={icon} className="h-3.5 w-3.5" />
-                    <span>{label.trim() || selectedMeta.name}</span>
-                    <ExternalLink className="h-3 w-3 opacity-60" />
+                    <span
+                      className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border ${selectedMeta.badgeClass}`}
+                      aria-label="Selected icon preview"
+                    >
+                      <SocialPlatformIcon platform={platform} icon={icon} className="h-4 w-4" />
+                    </span>
+                    <span className="flex-1 min-w-0 truncate text-xs font-semibold text-foreground">
+                      {label.trim() || selectedMeta.name}
+                    </span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50 group-hover:text-emerald-600 transition-colors" />
                   </a>
                 ) : (
-                  <span
-                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-bold ${selectedMeta.badgeClass}`}
-                  >
-                    <SocialPlatformIcon platform={platform} icon={icon} className="h-3.5 w-3.5" />
-                    <span>{label.trim() || selectedMeta.name}</span>
-                  </span>
+                  <div className="flex flex-1 max-w-xs items-center gap-2.5 rounded-xl border border-border/80 bg-card px-2.5 py-2 shadow-2xs min-w-0">
+                    <span
+                      className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border ${selectedMeta.badgeClass}`}
+                      aria-label="Selected icon preview"
+                    >
+                      <SocialPlatformIcon platform={platform} icon={icon} className="h-4 w-4" />
+                    </span>
+                    <span className="flex-1 min-w-0 truncate text-xs font-semibold text-foreground">
+                      {label.trim() || selectedMeta.name}
+                    </span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />
+                  </div>
                 )}
               </div>
             </div>

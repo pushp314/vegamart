@@ -35,6 +35,16 @@ export function readActiveManifestHref(): string {
   );
 }
 
+function normalizeManifestPath(href?: string | null): string {
+  if (!href) return "/manifest.webmanifest";
+  if (typeof window === "undefined") return href;
+  try {
+    return new URL(href, window.location.origin).pathname;
+  } catch {
+    return href;
+  }
+}
+
 if (typeof window !== "undefined") {
   initialDocumentManifestHref = readActiveManifestHref();
 
@@ -110,7 +120,11 @@ function detectBrowserKind(): PwaBrowserKind {
   }
 
   // OEM Android browsers often include `Chrome/` in UA but do not support beforeinstallprompt
-  if (/MiuiBrowser|VivoBrowser|HeyTapBrowser|OppoBrowser|UCBrowser/i.test(ua)) {
+  if (
+    /MiuiBrowser|VivoBrowser|HeyTapBrowser|OppoBrowser|RealmeBrowser|ColorOS|UCBrowser/i.test(
+      ua,
+    )
+  ) {
     return "android_other";
   }
 
@@ -157,23 +171,38 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
   const [activeManifestHref, setActiveManifestHref] = useState<string>("/manifest.webmanifest");
   const [isDismissed, setIsDismissed] = useState(true);
   const [mounted, setMounted] = useState(false);
+  const [isAndroid, setIsAndroid] = useState(false);
+  const [promptCheckSettled, setPromptCheckSettled] = useState(false);
 
   useEffect(() => {
     setMounted(true);
+    setIsAndroid(typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent));
     setDeferred(deferredPromptEntry);
     setStandalone(isStandalonePwa());
     setIsIOS(isIOSPwa());
     setIsIOSNonSafari(isIOSNonSafariBrowser());
-    setBrowserKind(detectBrowserKind());
+    const detected = detectBrowserKind();
+    setBrowserKind(detected);
     const currentManifest = readActiveManifestHref();
     if (!initialDocumentManifestHref) {
       initialDocumentManifestHref = currentManifest;
     }
     setActiveManifestHref(currentManifest);
 
+    if (detected !== "chromium" || deferredPromptEntry) {
+      setPromptCheckSettled(true);
+    }
+    const settleTimer =
+      detected === "chromium" && !deferredPromptEntry
+        ? window.setTimeout(() => setPromptCheckSettled(true), 1200)
+        : null;
+
     const sync = () => {
       setDeferred(deferredPromptEntry);
       setActiveManifestHref(readActiveManifestHref());
+      if (deferredPromptEntry) {
+        setPromptCheckSettled(true);
+      }
     };
     listeners.add(sync);
 
@@ -182,7 +211,11 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
         ? new MutationObserver(() => {
             const nextManifest = readActiveManifestHref();
             setActiveManifestHref(nextManifest);
-            if (deferredPromptEntry && deferredPromptEntry.manifestHref !== nextManifest) {
+            if (
+              deferredPromptEntry &&
+              normalizeManifestPath(deferredPromptEntry.manifestHref) !==
+                normalizeManifestPath(nextManifest)
+            ) {
               deferredPromptEntry = null;
               setDeferred(null);
             }
@@ -206,22 +239,32 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
     window.addEventListener("pwa_dismissed", checkDismissed);
 
     return () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
       listeners.delete(sync);
       manifestObserver?.disconnect();
       window.removeEventListener("pwa_dismissed", checkDismissed);
     };
   }, []);
 
+  const normalizedDeferredPath = deferred ? normalizeManifestPath(deferred.manifestHref) : null;
+  const normalizedExpectedPath = expectedManifestHref
+    ? normalizeManifestPath(expectedManifestHref)
+    : null;
+  const normalizedActivePath = normalizeManifestPath(activeManifestHref);
+
   const promptMatchesManifest = Boolean(
     deferred &&
-    (!expectedManifestHref || deferred.manifestHref === expectedManifestHref) &&
-    deferred.manifestHref === activeManifestHref,
+    (!normalizedExpectedPath || normalizedDeferredPath === normalizedExpectedPath) &&
+    normalizedDeferredPath === normalizedActivePath,
   );
 
   const install = async (): Promise<"accepted" | "dismissed" | null> => {
     const entry = deferredPromptEntry;
     if (!entry) return null;
-    if (expectedManifestHref && entry.manifestHref !== expectedManifestHref) {
+    if (
+      normalizedExpectedPath &&
+      normalizeManifestPath(entry.manifestHref) !== normalizedExpectedPath
+    ) {
       deferredPromptEntry = null;
       emit();
       return null;
@@ -248,10 +291,10 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
   const needsFullPageEntry = Boolean(
     mounted &&
     !standalone &&
-    expectedManifestHref &&
+    normalizedExpectedPath &&
     !canInstall &&
     browserKind === "chromium" &&
-    initialDocumentManifestHref !== expectedManifestHref,
+    normalizeManifestPath(initialDocumentManifestHref) !== normalizedExpectedPath,
   );
 
   const dismiss = useCallback(() => {
@@ -265,9 +308,11 @@ export function usePwaInstall(options?: UsePwaInstallOptions) {
     canInstall,
     isIOS,
     isIOSNonSafari,
+    isAndroid,
     browserKind,
     installContext,
     needsFullPageEntry,
+    promptCheckSettled,
     isInstallSupported,
     isStandalone: standalone,
     showInstallOption: mounted && !standalone && (canInstall || isIOS),

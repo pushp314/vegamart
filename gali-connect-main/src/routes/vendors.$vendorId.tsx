@@ -6,6 +6,7 @@ import {
   Phone,
   Share2,
   ArrowRight,
+  ArrowUpRight,
   ShieldCheck,
   ArrowLeft,
   Sparkles,
@@ -135,7 +136,9 @@ export function VendorStorefrontContent({
     browserKind,
     installContext,
     isIOSNonSafari,
+    isAndroid,
     needsFullPageEntry,
+    promptCheckSettled,
     install,
   } = usePwaInstall({
     expectedManifestHref,
@@ -502,8 +505,9 @@ export function VendorStorefrontContent({
 
   useEffect(() => {
     if (!autoOpenInstall || !showInstallShopButton || !storefront) return;
+    if (!canInstall && !promptCheckSettled) return;
     setInstallModalOpen(true);
-  }, [autoOpenInstall, showInstallShopButton, storefront]);
+  }, [autoOpenInstall, showInstallShopButton, storefront, canInstall, promptCheckSettled]);
 
   const handleInstallShopClick = async () => {
     if (!showInstallShopButton || !vendor.slug) return;
@@ -831,29 +835,55 @@ export function VendorStorefrontContent({
           {/* Vendor Social Media Links */}
           {activeSocialLinks.length > 0 && (
             <div
-              className="flex flex-wrap items-center gap-2 pt-1"
+              className="rounded-2xl border border-border/80 bg-muted/30 p-2.5 sm:p-3.5 space-y-2.5"
               aria-label="Vendor social media links"
             >
-              {activeSocialLinks.map((link) => {
-                const meta = getSocialPlatformMeta(link.platform);
-                const href = sanitizeSafeSocialHref(link.url, link.platform);
-                if (!href) return null;
-                const displayLabel = link.label?.trim() || meta.name;
-                return (
-                  <a
-                    key={link.id}
-                    href={href}
-                    target={href.startsWith("mailto:") ? undefined : "_blank"}
-                    rel={href.startsWith("mailto:") ? undefined : "noopener noreferrer"}
-                    title={displayLabel}
-                    aria-label={displayLabel}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-transform hover:scale-[1.03] ${meta.badgeClass}`}
-                  >
-                    <SocialPlatformIcon platform={link.platform} icon={link.icon} className="h-3.5 w-3.5" />
-                    <span>{displayLabel}</span>
-                  </a>
-                );
-              })}
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Connect &amp; Links
+                </span>
+                <span className="text-[11px] font-medium text-muted-foreground/80">
+                  {activeSocialLinks.length} {activeSocialLinks.length === 1 ? "link" : "links"}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2">
+                {activeSocialLinks.map((link, idx) => {
+                  const meta = getSocialPlatformMeta(link.platform);
+                  const href = sanitizeSafeSocialHref(link.url, link.platform);
+                  if (!href) return null;
+                  const displayLabel = link.label?.trim() || meta.name;
+                  const isOddTrailing =
+                    activeSocialLinks.length % 2 === 1 && idx === activeSocialLinks.length - 1;
+                  return (
+                    <a
+                      key={link.id}
+                      href={href}
+                      target={href.startsWith("mailto:") ? undefined : "_blank"}
+                      rel={href.startsWith("mailto:") ? undefined : "noopener noreferrer"}
+                      title={displayLabel}
+                      aria-label={displayLabel}
+                      className={`group flex items-center gap-2 rounded-xl border border-border/80 bg-card px-2 py-1.5 sm:px-2.5 sm:py-2 shadow-2xs transition-all hover:border-emerald-500/50 hover:shadow-sm active:scale-[0.98] min-w-0 ${
+                        isOddTrailing ? "col-span-2 sm:col-span-1" : ""
+                      }`}
+                    >
+                      <span
+                        className={`grid h-7 w-7 sm:h-8 sm:w-8 shrink-0 place-items-center rounded-lg border ${meta.badgeClass}`}
+                      >
+                        <SocialPlatformIcon
+                          platform={link.platform}
+                          icon={link.icon}
+                          className="h-3.5 w-3.5 sm:h-4 sm:w-4"
+                        />
+                      </span>
+                      <span className="flex-1 min-w-0 truncate text-[11.5px] sm:text-xs font-semibold text-foreground">
+                        {displayLabel}
+                      </span>
+                      <ArrowUpRight className="hidden sm:block h-3.5 w-3.5 shrink-0 text-muted-foreground/50 group-hover:text-emerald-600 transition-colors" />
+                    </a>
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
@@ -1241,9 +1271,11 @@ export function VendorStorefrontContent({
         logoUrl={logoUrl}
         installUrl={storeInstallUrl}
         canNativeInstall={canInstall}
+        awaitingNativePrompt={autoOpenInstall && browserKind === "chromium" && !promptCheckSettled}
         browserKind={browserKind}
         installContext={installContext}
         isIOSNonSafari={isIOSNonSafari}
+        isAndroid={isAndroid}
         onNativeInstall={async () => {
           const outcome = await install();
           if (outcome === "accepted") {

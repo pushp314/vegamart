@@ -82,7 +82,11 @@ async function fetchStorefrontVendor(
   }
 }
 
-async function handleVendorManifestRequest(apiBase: string, vendorSlug: string): Promise<Response> {
+async function handleVendorManifestRequest(
+  apiBase: string,
+  vendorSlug: string,
+  method = "GET",
+): Promise<Response> {
   try {
     const res = await fetch(
       `${apiBase}/vendors/by-slug/${encodeURIComponent(vendorSlug)}/manifest.webmanifest`,
@@ -92,15 +96,18 @@ async function handleVendorManifestRequest(apiBase: string, vendorSlug: string):
       },
     );
     if (!res.ok) {
-      return new Response(JSON.stringify({ error: "Storefront manifest not available" }), {
-        status: 404,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store, max-age=0",
+      return new Response(
+        method === "HEAD" ? null : JSON.stringify({ error: "Storefront manifest not available" }),
+        {
+          status: 404,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store, max-age=0",
+          },
         },
-      });
+      );
     }
-    const body = await res.text();
+    const body = method === "HEAD" ? null : await res.text();
     return new Response(body, {
       status: 200,
       headers: {
@@ -109,13 +116,16 @@ async function handleVendorManifestRequest(apiBase: string, vendorSlug: string):
       },
     });
   } catch {
-    return new Response(JSON.stringify({ error: "Manifest unavailable" }), {
-      status: 503,
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store, max-age=0",
+    return new Response(
+      method === "HEAD" ? null : JSON.stringify({ error: "Manifest unavailable" }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store, max-age=0",
+        },
       },
-    });
+    );
   }
 }
 
@@ -123,6 +133,7 @@ async function handleVendorLogoRequest(
   reqUrl: URL,
   apiBase: string,
   vendorSlug: string,
+  method = "GET",
 ): Promise<Response> {
   const size = reqUrl.searchParams.get("size") === "192" ? "192" : "512";
   const purpose = reqUrl.searchParams.get("purpose") === "maskable" ? "maskable" : "any";
@@ -136,15 +147,18 @@ async function handleVendorLogoRequest(
       },
     );
     if (!res.ok) {
-      return new Response(JSON.stringify({ error: "Storefront icon not available" }), {
-        status: res.status === 404 ? 404 : 503,
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          "Cache-Control": "no-store, max-age=0",
+      return new Response(
+        method === "HEAD" ? null : JSON.stringify({ error: "Storefront icon not available" }),
+        {
+          status: res.status === 404 ? 404 : 503,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store, max-age=0",
+          },
         },
-      });
+      );
     }
-    return new Response(res.body, {
+    return new Response(method === "HEAD" ? null : res.body, {
       status: 200,
       headers: {
         "Content-Type": res.headers.get("content-type") || "image/png",
@@ -153,13 +167,16 @@ async function handleVendorLogoRequest(
       },
     });
   } catch {
-    return new Response(JSON.stringify({ error: "Storefront icon unavailable" }), {
-      status: 503,
-      headers: {
-        "Content-Type": "application/json; charset=utf-8",
-        "Cache-Control": "no-store, max-age=0",
+    return new Response(
+      method === "HEAD" ? null : JSON.stringify({ error: "Storefront icon unavailable" }),
+      {
+        status: 503,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store, max-age=0",
+        },
       },
-    });
+    );
   }
 }
 
@@ -246,8 +263,9 @@ export default {
       const reqUrl = new URL(request.url);
       const apiBase = resolveApiBaseUrl(reqUrl, env);
 
+      const isGetOrHead = request.method === "GET" || request.method === "HEAD";
       const manifestMatch = reqUrl.pathname.match(/^\/store\/([^/]+)\/manifest\.webmanifest$/);
-      if (manifestMatch?.[1] && request.method === "GET") {
+      if (manifestMatch?.[1] && isGetOrHead) {
         const slug = safeDecodeURIComponent(manifestMatch[1]);
         if (!slug) {
           return new Response(JSON.stringify({ error: "Invalid store slug" }), {
@@ -255,11 +273,11 @@ export default {
             headers: { "Content-Type": "application/json; charset=utf-8" },
           });
         }
-        return await handleVendorManifestRequest(apiBase, slug);
+        return await handleVendorManifestRequest(apiBase, slug, request.method);
       }
 
       const logoMatch = reqUrl.pathname.match(/^\/store\/([^/]+)\/logo$/);
-      if (logoMatch?.[1] && request.method === "GET") {
+      if (logoMatch?.[1] && isGetOrHead) {
         const slug = safeDecodeURIComponent(logoMatch[1]);
         if (!slug) {
           return new Response(JSON.stringify({ error: "Invalid store slug" }), {
@@ -267,7 +285,7 @@ export default {
             headers: { "Content-Type": "application/json; charset=utf-8" },
           });
         }
-        return await handleVendorLogoRequest(reqUrl, apiBase, slug);
+        return await handleVendorLogoRequest(reqUrl, apiBase, slug, request.method);
       }
 
       // Normalize bare `/store/:slug` -> `/store/:slug/` when storefront is active so
