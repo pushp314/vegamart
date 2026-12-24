@@ -107,6 +107,8 @@ All modifications stay strictly inside `gali-connect-main/`:
 | Native Chromium `beforeinstallprompt` direct install | **PASS** | `prompt()` invoked directly (`1` call), `InstallShopModal` suppressed |
 | `?install=1` fallback modal & guidance | **PASS** | Remains on `/store/<slug>/?install=1`, Copy Link visible, displays `Install app` vs `Create shortcut` guidance |
 | Multi-vendor isolation (`Alpha` vs `Beta`) | **PASS** | Separate vendor manifests & isolated product catalogs verified |
+| Disjoint scopes + full `/app/` navigation across `/app/`, `/app/products`, `/app/vendors`, `/app/search`, `/app/cart`, `/app/login` | **PASS** | All routes stay under `/app/`; `/store/<alpha>/` and `/store/<beta>/` are disjoint from `/app/` and each other |
+| Legacy public URL compatibility & disabled storefront manifest (`404`) | **PASS** | `/products` stays unprefixed cleanly; disabled personal store returns `HTTP 404` on `/store/<slug>/manifest.webmanifest` |
 
 ### Pending Physical-Device Verification (Not Executed Here)
 
@@ -133,7 +135,7 @@ Executed after all code edits:
   - `npm run build` — **PASS**
   - `npm test -- --runInBand --silent` — **PASS** (`83 passed, 83 total` suites; `798 passed, 798 total` tests)
 - **End-to-end Playwright + SSR verification** (`verify_pwa_fix.py`, isolated `gali_connect_test` fixtures cleaned up afterward):
-  - **PASS** (`10/10` automated checks passed)
+  - **PASS** (`12/12` automated checks passed)
 
 ---
 
