@@ -34,6 +34,9 @@ jest.mock("../../src/services/token.service", () => ({
   ...jest.requireActual("../../src/services/token.service"),
   verifyAccessToken: jest.fn(),
 }));
+jest.mock("../../src/repositories/session.repository", () => ({
+  findActiveById: jest.fn().mockResolvedValue({ id: "sess-1" }),
+}));
 
 import app from "../../src/app";
 import prisma from "../../src/database/prisma";
@@ -143,6 +146,7 @@ describe("VEGAMART-006 Admin-controlled personal storefront activation", () => {
         sub: VENDOR_USER_ID,
         role: "vendor",
         email: "vendor@example.com",
+        session_id: "sess-1",
       });
 
       const vendorRes = await request(app)
@@ -155,6 +159,7 @@ describe("VEGAMART-006 Admin-controlled personal storefront activation", () => {
         sub: CUSTOMER_ID,
         role: "customer",
         email: "customer@example.com",
+        session_id: "sess-1",
       });
       const customerRes = await request(app)
         .patch(`/api/v1/admin/vendors/${VENDOR_ID}/personal-store`)
@@ -168,6 +173,7 @@ describe("VEGAMART-006 Admin-controlled personal storefront activation", () => {
         sub: ADMIN_ID,
         role: "admin",
         email: "admin@example.com",
+        session_id: "sess-1",
       });
 
       const badIdRes = await request(app)
@@ -193,6 +199,7 @@ describe("VEGAMART-006 Admin-controlled personal storefront activation", () => {
         sub: ADMIN_ID,
         role: "admin",
         email: "admin@example.com",
+        session_id: "sess-1",
       });
 
       const enableRes = await request(app)

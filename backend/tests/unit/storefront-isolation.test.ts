@@ -59,6 +59,9 @@ jest.mock("../../src/services/token.service", () => ({
   ...jest.requireActual("../../src/services/token.service"),
   verifyAccessToken: jest.fn(),
 }));
+jest.mock("../../src/repositories/session.repository", () => ({
+  findActiveById: jest.fn().mockResolvedValue({ id: "sess-1" }),
+}));
 
 import app from "../../src/app";
 import prisma from "../../src/database/prisma";
@@ -372,6 +375,7 @@ describe("VEGAMART-007 Independent vendor-specific shopping experience", () => {
         sub: CUSTOMER_ID,
         role: "customer",
         email: "cust@example.com",
+        session_id: "sess-1",
       });
 
       const badQuery = await request(app)

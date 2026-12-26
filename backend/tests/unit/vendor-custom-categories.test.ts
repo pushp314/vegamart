@@ -59,6 +59,9 @@ jest.mock("../../src/services/token.service", () => ({
   ...jest.requireActual("../../src/services/token.service"),
   verifyAccessToken: jest.fn(),
 }));
+jest.mock("../../src/repositories/session.repository", () => ({
+  findActiveById: jest.fn().mockResolvedValue({ id: "sess-1" }),
+}));
 
 import app from "../../src/app";
 import prisma from "../../src/database/prisma";
@@ -458,6 +461,7 @@ describe("VEGAMART-005 Vendor-specific custom category management", () => {
         sub: USER_A_ID,
         role: "vendor",
         email: "vendora@example.com",
+        session_id: "sess-1",
       });
       db.user.findUnique.mockResolvedValue({
         id: USER_A_ID,

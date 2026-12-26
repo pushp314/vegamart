@@ -520,6 +520,17 @@ describe("VegaMart Release E2E Verification (Security, Checkout, Payments, Store
       method: "upi",
       created_at: Math.floor(Date.now() / 1000),
     }));
+    const fetchOrderSpy = jest.spyOn(razorpayGateway, "fetchOrder").mockImplementation(async (orderId) => ({
+      id: orderId,
+      entity: "order",
+      amount: 100,
+      amount_paid: 100,
+      currency: "INR",
+      status: "paid",
+      attempts: 1,
+      notes: { user_id: customerAId, payment_type: "ADVANCE" },
+      created_at: Math.floor(Date.now() / 1000),
+    }));
 
     try {
       // Initiate ADVANCE payment checkout (25% of order total)
@@ -539,14 +550,26 @@ describe("VegaMart Release E2E Verification (Security, Checkout, Payments, Store
       expect(advInit.body.data.amount_inr).toBeLessThan(advInit.body.data.summary.total);
 
       const rzpOrderId = advInit.body.data.razorpay_order_id;
+      const expectedPaise = Math.round(advInit.body.data.amount_inr * 100);
       fetchPaySpy.mockResolvedValueOnce({
         id: `pay_${Date.now()}`,
         entity: "payment",
         order_id: rzpOrderId,
-        amount: Math.round(advInit.body.data.amount_inr * 100),
+        amount: expectedPaise,
         currency: "INR",
         status: "captured",
         method: "upi",
+        created_at: Math.floor(Date.now() / 1000),
+      });
+      fetchOrderSpy.mockResolvedValueOnce({
+        id: rzpOrderId,
+        entity: "order",
+        amount: expectedPaise,
+        amount_paid: expectedPaise,
+        currency: "INR",
+        status: "paid",
+        attempts: 1,
+        notes: { user_id: customerAId, payment_type: "ADVANCE" },
         created_at: Math.floor(Date.now() / 1000),
       });
 
@@ -640,6 +663,7 @@ describe("VegaMart Release E2E Verification (Security, Checkout, Payments, Store
       createOrderSpy.mockRestore();
       verifySigSpy.mockRestore();
       fetchPaySpy.mockRestore();
+      fetchOrderSpy.mockRestore();
     }
   });
 });
