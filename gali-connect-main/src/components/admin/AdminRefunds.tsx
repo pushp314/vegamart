@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, formatErrorMessage } from "@/lib/api";
 import {
@@ -139,8 +139,10 @@ export function AdminRefunds() {
   const [manualAmount, setManualAmount] = useState("");
   const [manualReasonCategory, setManualReasonCategory] = useState<string>("Order Cancelled");
   const [manualReasonNote, setManualReasonNote] = useState("");
+  const [manualIdempotencyKey, setManualIdempotencyKey] = useState<string>("");
   const [isManualConfirmOpen, setIsManualConfirmOpen] = useState(false);
   const [isManualProcessing, setIsManualProcessing] = useState(false);
+  const lookupSeqRef = useRef(0);
 
   // Fetch disputes queue
   const { data: disputesRes, isLoading, refetch } = useQuery({
@@ -213,13 +215,18 @@ export function AdminRefunds() {
       setManualLookupError("Enter an Order UUID, Order # (VM-...), or Invoice # (INV-...).");
       return;
     }
+    const seq = ++lookupSeqRef.current;
     setManualLookupLoading(true);
     setManualLookupError(null);
     setManualLookupResult(null);
+    setManualAmount("");
+    setManualIdempotencyKey("");
+    setIsManualConfirmOpen(false);
     try {
       const res = await api.get<RefundLookupResult>(
         `/admin/refunds/lookup?q=${encodeURIComponent(q)}`,
       );
+      if (seq !== lookupSeqRef.current) return;
       if (!res.success || !res.data) {
         setManualLookupError(formatErrorMessage(res.error, "Order not found."));
         return;
@@ -228,9 +235,12 @@ export function AdminRefunds() {
       const rem = res.data.payment?.remaining_refundable ?? 0;
       setManualAmount(res.data.eligible && rem > 0 ? rem.toFixed(2) : "");
     } catch (err: any) {
+      if (seq !== lookupSeqRef.current) return;
       setManualLookupError(err?.message || "Failed to look up order.");
     } finally {
-      setManualLookupLoading(false);
+      if (seq === lookupSeqRef.current) {
+        setManualLookupLoading(false);
+      }
     }
   };
 
@@ -260,12 +270,24 @@ export function AdminRefunds() {
       toast.error("Please select or enter a valid refund reason.");
       return;
     }
+    if (!manualIdempotencyKey) {
+      const generated =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `adm_rf_${crypto.randomUUID()}`
+          : `adm_rf_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+      setManualIdempotencyKey(generated);
+    }
     setIsManualConfirmOpen(true);
   };
 
   const executeManualRefund = async () => {
-    if (!manualLookupResult?.eligible || !manualAmountValid) return;
+    if (!manualLookupResult?.eligible || !manualAmountValid || isManualProcessing) return;
     const roundedAmount = Math.round(manualAmountNum * 100) / 100;
+    const idemKey =
+      manualIdempotencyKey ||
+      (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `adm_rf_${crypto.randomUUID()}`
+        : `adm_rf_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`);
     try {
       setIsManualProcessing(true);
       const res = await api.post<any>(
@@ -274,21 +296,30 @@ export function AdminRefunds() {
           amount: roundedAmount,
           confirm_amount: roundedAmount,
           reason: resolvedManualReason,
+          idempotency_key: idemKey,
         },
       );
 
       if (res.success) {
-        toast.success(
-          `Refund of ₹${roundedAmount.toFixed(2)} processed for #${manualLookupResult.order.order_number}!`,
-        );
+        if (res.data?.pending_confirmation || res.data?.status === "pending") {
+          toast.info(
+            `Refund of ₹${roundedAmount.toFixed(2)} submitted for #${manualLookupResult.order.order_number} and awaiting gateway confirmation.`,
+          );
+        } else {
+          toast.success(
+            `Refund of ₹${roundedAmount.toFixed(2)} processed for #${manualLookupResult.order.order_number}!`,
+          );
+        }
         setIsManualConfirmOpen(false);
         setManualLookupResult(null);
         setManualQuery("");
         setManualAmount("");
         setManualReasonNote("");
+        setManualIdempotencyKey("");
         queryClient.invalidateQueries({ queryKey: ["adminDisputes"] });
       } else {
-        toast.error(formatErrorMessage(res.error, "Failed to process refund"));
+        const codeTag = res.error?.code ? ` (${res.error.code})` : "";
+        toast.error(`${formatErrorMessage(res.error, "Failed to process refund")}${codeTag}`);
       }
     } catch (err: any) {
       toast.error(err?.message || "Error processing refund");
@@ -586,8 +617,15 @@ export function AdminRefunds() {
               placeholder="e.g. INV-E8B8021U3B, VM-..., or Order UUID"
               value={manualQuery}
               onChange={(e) => {
+                // R-02: Invalidate any prior verified snapshot & ignore in-flight lookups
+                lookupSeqRef.current += 1;
                 setManualQuery(e.target.value);
-                if (manualLookupError) setManualLookupError(null);
+                setManualLookupLoading(false);
+                setManualLookupError(null);
+                setManualLookupResult(null);
+                setManualAmount("");
+                setManualIdempotencyKey("");
+                setIsManualConfirmOpen(false);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {

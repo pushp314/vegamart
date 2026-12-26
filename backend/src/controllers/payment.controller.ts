@@ -106,6 +106,8 @@ export const refundPayment = asyncHandler(async (req: Request, res: Response) =>
           actorType: "admin",
           actorId: req.user!.id,
           req,
+          skipRefund: true,
+          confirmedPaymentStatus: "REFUNDED",
         });
       } else if (CANCELLABLE_ORDER_STATUSES.includes(order.status)) {
         await cancelOrderLifecycle({
@@ -114,6 +116,8 @@ export const refundPayment = asyncHandler(async (req: Request, res: Response) =>
           actorType: "admin",
           actorId: req.user!.id,
           req,
+          skipRefund: true,
+          confirmedPaymentStatus: "REFUNDED",
         });
       } else if (order.status === "CANCELLED") {
         await orderRepo.updateOrder(order.id, { payment_status: "REFUNDED" as never });

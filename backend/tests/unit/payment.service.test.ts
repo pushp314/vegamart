@@ -7,10 +7,17 @@ jest.mock("../../src/database/prisma", () => ({
   default: {
     $transaction: jest.fn(async (fn: any) => fn(require("../../src/database/prisma").default)),
     masterOrder: { findUnique: jest.fn(), update: jest.fn() },
-    order: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
+    order: { findUnique: jest.fn(), findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn(), update: jest.fn() },
+    payment: { update: jest.fn(), updateMany: jest.fn() },
     transaction: { create: jest.fn() },
     deliveryProfile: { findUnique: jest.fn() },
     checkoutSession: { findUnique: jest.fn(), updateMany: jest.fn() },
+    refundAttempt: {
+      findUnique: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+      create: jest.fn(async (args: any) => ({ id: "att-1", ...args.data })),
+      update: jest.fn(async (args: any) => ({ id: args.where.id, ...args.data })),
+    },
   },
 }));
 
@@ -52,6 +59,7 @@ jest.mock("../../src/repositories/payment.repository", () => ({
 
 jest.mock("../../src/repositories/order.repository", () => ({
   findById: jest.fn(),
+  findByIdentifier: jest.fn(),
   findMasterOrderById: jest.fn(),
   updateOrder: jest.fn(),
   updateOrderStatus: jest.fn(),
@@ -477,6 +485,19 @@ describe("payment service - webhook", () => {
 describe("payment service - refund", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (orderRepoMock.findByIdentifier as jest.Mock).mockImplementation(async (id: string) => ({
+      order: await orderRepoMock.findById(id),
+      siblingOrders: [],
+      matchType: "order_id",
+    }));
+    (prisma.refundAttempt.findUnique as jest.Mock).mockResolvedValue(null);
+    (prisma.refundAttempt.findMany as jest.Mock).mockResolvedValue([]);
+    (prisma.refundAttempt.create as jest.Mock).mockImplementation(async (args: any) => ({ id: "att-1", ...args.data }));
+    (prisma.refundAttempt.update as jest.Mock).mockImplementation(async (args: any) => ({ id: args.where.id, ...args.data }));
+    (prisma.payment.update as jest.Mock).mockImplementation(async (args: any) => ({
+      ...makePayment(),
+      ...args.data,
+    }));
   });
 
   it("rejects refunding a payment that is not paid", async () => {
@@ -510,11 +531,15 @@ describe("payment service - refund", () => {
     const result = (await paymentService.refund("admin-1", "order-1", {}, mockReq)) as { refund_id: string; status: string };
     expect(result.refund_id).toBe("ref-1");
     expect(payRepo.claimRefund).toHaveBeenCalledWith("pay-1");
-    expect(payRepo.updatePayment).toHaveBeenCalledWith(
-      "pay-1",
-      expect.objectContaining({ status: "REFUNDED", refund_amount: 240 })
+    expect(prisma.payment.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: "pay-1" },
+        data: expect.objectContaining({ status: "REFUNDED", refund_amount: 240 }),
+      })
     );
-    expect(txRepo.create).toHaveBeenCalledWith(expect.objectContaining({ type: "CREDIT", amount: 240, reference: "ref-1" }));
+    expect(prisma.transaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ type: "CREDIT", amount: 240, reference: "ref-1" }),
+    });
     // The refund is a payment-level operation only: order status + inventory
     // release are decided by the caller (cancel/refund lifecycle), never here.
     expect(orderRepoMock.updateOrderStatus).not.toHaveBeenCalled();
@@ -522,18 +547,22 @@ describe("payment service - refund", () => {
     expect(invRepo.releaseQuantityForOrder).not.toHaveBeenCalled();
   });
 
-  it("clears the refund claim and propagates when the gateway call fails", async () => {
+  it("clears the refund claim and propagates when the gateway definitively rejects the refund", async () => {
     orderRepoMock.findById.mockResolvedValue(makeOrder());
     payRepo.findByOrderId.mockResolvedValue(makePayment({ status: "PAID", amount: dec(240) }));
     payRepo.claimRefund.mockResolvedValue(1);
-    gatewayMock.refundPayment.mockRejectedValue(new Error("refund gateway timeout"));
-
-    await expect(paymentService.refund("admin-1", "order-1", {}, mockReq)).rejects.toThrow(
-      "refund gateway timeout"
+    const { ApiError } = await import("../../src/utils/ApiError");
+    gatewayMock.refundPayment.mockRejectedValue(
+      new ApiError(400, "Payment Gateway Error: invalid refund request", { code: "PAYMENT_GATEWAY_ERROR" })
     );
+
+    await expect(paymentService.refund("admin-1", "order-1", {}, mockReq)).rejects.toMatchObject({
+      statusCode: 400,
+      code: "PAYMENT_GATEWAY_ERROR",
+    });
     expect(payRepo.clearRefundClaim).toHaveBeenCalledWith("pay-1");
-    expect(payRepo.updatePayment).not.toHaveBeenCalled();
-    expect(txRepo.create).not.toHaveBeenCalled();
+    expect(prisma.payment.update).not.toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
   });
 
   it("does not double-refund when a concurrent refund already claimed the payment", async () => {

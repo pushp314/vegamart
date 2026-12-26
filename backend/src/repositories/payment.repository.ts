@@ -76,16 +76,25 @@ export async function createForOrder(
 }
 
 export async function findByOrderId(orderId: string, masterOrderId?: string): Promise<PaymentRow | null> {
-  const row = await prisma.payment.findFirst({
-    where: { 
-      OR: [
-        { order_id: orderId },
-        ...(masterOrderId ? [{ master_order_id: masterOrderId }] : [])
-      ]
-    },
+  // Deterministic selection (VEGAMART-021 R-03): prefer an exact child order payment first,
+  // then fall back to the newest master-order payment if provided.
+  const exact = await prisma.payment.findFirst({
+    where: { order_id: orderId },
+    orderBy: { created_at: "desc" },
     select: baseSelect,
   });
-  return row as unknown as PaymentRow | null;
+  if (exact) {
+    return exact as unknown as PaymentRow;
+  }
+  if (!masterOrderId) {
+    return null;
+  }
+  const master = await prisma.payment.findFirst({
+    where: { master_order_id: masterOrderId },
+    orderBy: { created_at: "desc" },
+    select: baseSelect,
+  });
+  return master ? (master as unknown as PaymentRow) : null;
 }
 
 export async function findById(id: string): Promise<PaymentRow | null> {

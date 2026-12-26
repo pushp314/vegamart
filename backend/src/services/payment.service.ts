@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import { createHash, randomUUID } from "crypto";
 
 import { env } from "../config";
 import { AUDIT_ACTIONS } from "../constants/auth";
@@ -9,7 +10,6 @@ import { cacheService } from "../database/cache";
 import prisma from "../database/prisma";
 import * as paymentRepo from "../repositories/payment.repository";
 import * as orderRepo from "../repositories/order.repository";
-import * as transactionRepo from "../repositories/transaction.repository";
 import * as settingsRepo from "../repositories/settings.repository";
 import { SETTING_KEYS } from "../constants/settings";
 import { findById as findOrderById, findMasterOrderById, updateMasterOrderStatus } from "../repositories/order.repository";
@@ -46,6 +46,44 @@ function matchesCapturedAmountAndCurrency(
   if (entity.amount !== expectedPaise) return false;
   if (entity.currency && entity.currency !== expectedCurrency) return false;
   return true;
+}
+
+function isDefinitiveGatewayRejection(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { statusCode?: number; code?: string };
+  if (e.code === "PAYMENT_GATEWAY_ERROR" && typeof e.statusCode === "number") {
+    return e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 408 && e.statusCode !== 429;
+  }
+  return false;
+}
+
+function buildRefundFingerprint(parts: {
+  paymentId: string;
+  orderId: string;
+  amountPaise: number;
+  reason: string;
+}): string {
+  return createHash("sha256")
+    .update(`${parts.paymentId}|${parts.orderId}|${parts.amountPaise}|${parts.reason}`)
+    .digest("hex");
+}
+
+function formatRefundReplayResponse(attempt: any, order: any, payment: any) {
+  const isProcessed = attempt.status === "PROCESSED";
+  const isPending = attempt.status === "GATEWAY_PENDING";
+  const paidPaise = Math.round(payment.amount.toNumber() * 100);
+  const refundedPaise = Math.round((payment.refund_amount?.toNumber() ?? 0) * 100);
+  return {
+    refund_id: attempt.razorpay_refund_id ?? null,
+    amount: attempt.amount_paise / 100,
+    status: isProcessed ? "processed" : isPending ? "pending" : attempt.status,
+    pending_confirmation: isPending,
+    replayed: true,
+    order_id: order.id,
+    order_number: order.order_number,
+    remaining_refundable: Math.max(0, paidPaise - refundedPaise) / 100,
+    payment,
+  };
 }
 
 function isAdminUser(user?: Request["user"]): boolean {
@@ -599,10 +637,9 @@ export const paymentService = {
     const cleanedIdentifier = orderIdentifier.trim().replace(/^#/, "");
     const looksLikeUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanedIdentifier);
-    const isTestOrderKey = /^order-/i.test(cleanedIdentifier);
 
     let order: any = null;
-    if (looksLikeUuid || isTestOrderKey) {
+    if (looksLikeUuid) {
       order = await findOrderById(cleanedIdentifier);
     }
     if (!order && typeof orderRepo.findByIdentifier === "function") {
@@ -656,16 +693,100 @@ export const paymentService = {
     }
 
     const paidPaise = Math.round(payment.amount.toNumber() * 100);
-    const refundedPaise = Math.round((payment.refund_amount?.toNumber() ?? 0) * 100);
-    const remainingPaise = Math.max(0, paidPaise - refundedPaise);
+    const confirmedRefundedPaise = Math.round((payment.refund_amount?.toNumber() ?? 0) * 100);
+
+    // R-03: Detect shared master payment covering multiple child orders.
+    let isSharedMasterPayment = false;
+    const childTotalPaise = Math.round(order.total.toNumber() * 100);
+    if (payment.master_order_id && !payment.order_id && typeof prisma.order?.findMany === "function") {
+      const siblings = await prisma.order.findMany({
+        where: { master_order_id: payment.master_order_id, deleted_at: null },
+        select: { id: true, total: true },
+      });
+      if (siblings.length > 1) {
+        isSharedMasterPayment = true;
+        const siblingSumPaise = siblings.reduce((sum, s) => sum + Math.round(Number(s.total) * 100), 0);
+        if (Math.abs(siblingSumPaise - paidPaise) > siblings.length) {
+          throw new ApiError(
+            HttpStatus.CONFLICT,
+            "Shared master payment amount does not match the sum of sub-orders (possible advance/historical drift). Manual review required.",
+            { code: "AMBIGUOUS_MASTER_ALLOCATION" },
+          );
+        }
+      }
+    }
+
+    // Reserve accounting across active durable attempts (R-05)
+    const activeAttempts =
+      typeof prisma.refundAttempt?.findMany === "function"
+        ? await prisma.refundAttempt.findMany({
+            where: {
+              payment_id: payment.id,
+              status: { in: ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] },
+            },
+          })
+        : [];
+    const reservedOtherPaise = activeAttempts.reduce((sum, a) => sum + a.amount_paise, 0);
+    const paymentRemainingPaise = Math.max(0, paidPaise - confirmedRefundedPaise - reservedOtherPaise);
+
+    // Constrain child refund under shared master payment to child's remaining allocation
+    let childConfirmedPaise = confirmedRefundedPaise;
+    let remainingPaise = paymentRemainingPaise;
+    if (isSharedMasterPayment && typeof prisma.refundAttempt?.findMany === "function") {
+      const childAttempts = await prisma.refundAttempt.findMany({
+        where: {
+          payment_id: payment.id,
+          order_id: orderId,
+          status: { in: ["PROCESSED", "RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] },
+        },
+      });
+      const childReservedAndProcessed = childAttempts.reduce((sum, a) => sum + a.amount_paise, 0);
+      childConfirmedPaise = childAttempts
+        .filter((a) => a.status === "PROCESSED")
+        .reduce((sum, a) => sum + a.amount_paise, 0);
+      remainingPaise = Math.min(paymentRemainingPaise, Math.max(0, childTotalPaise - childReservedAndProcessed));
+    }
+
+    const normalizedReason = (input.reason || "").trim();
+    const refundPaise =
+      input.amount !== undefined ? Math.round(Number(input.amount) * 100) : remainingPaise;
+
+    // R-05: Idempotency check BEFORE claiming a new refund
+    const idempotencyKey = input.idempotency_key?.trim() || `rf_${randomUUID()}`;
+    const fingerprint = buildRefundFingerprint({
+      paymentId: payment.id,
+      orderId,
+      amountPaise: refundPaise,
+      reason: normalizedReason,
+    });
+    if (input.idempotency_key && typeof prisma.refundAttempt?.findUnique === "function") {
+      const existingAttempt = await prisma.refundAttempt.findUnique({
+        where: { idempotency_key: idempotencyKey },
+      });
+      if (existingAttempt) {
+        if (existingAttempt.request_fingerprint !== fingerprint) {
+          throw new ApiError(
+            HttpStatus.CONFLICT,
+            "This idempotency key was already used for a different refund request.",
+            { code: "IDEMPOTENCY_KEY_REUSED" },
+          );
+        }
+        return formatRefundReplayResponse(existingAttempt, order, payment);
+      }
+    }
+
     if (remainingPaise <= 0) {
+      if (activeAttempts.length > 0) {
+        throw new ApiError(
+          HttpStatus.CONFLICT,
+          "A previous refund attempt for this payment is pending or requires manual reconciliation.",
+          { code: "REFUND_IN_PROGRESS" },
+        );
+      }
       throw new ApiError(HttpStatus.BAD_REQUEST, "Payment has already been fully refunded.", {
         code: "ALREADY_REFUNDED",
       });
     }
-
-    const refundPaise =
-      input.amount !== undefined ? Math.round(Number(input.amount) * 100) : remainingPaise;
     if (!Number.isFinite(refundPaise) || refundPaise <= 0) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "Refund amount must be at least ₹0.01.", {
         code: "INVALID_REFUND_AMOUNT",
@@ -689,13 +810,10 @@ export const paymentService = {
       }
     }
 
-    const refundAmount = Math.round(refundPaise) / 100;
-    const paidAmount = paidPaise / 100;
-    const refundedSoFar = refundedPaise / 100;
+    const refundAmount = refundPaise / 100;
+    const refundedSoFar = confirmedRefundedPaise / 100;
 
-    // Atomic claim: only the first caller that marks the payment as refund-in-
-    // progress proceeds to the gateway. Concurrent or replayed refunds lose the
-    // claim and short-circuit here.
+    // Step 1: Atomically claim payment + persist durable RESERVED refund_attempt BEFORE external call.
     const claimed = await paymentRepo.claimRefund(payment.id);
     if (claimed === 0) {
       const current = await paymentRepo.findByOrderId(orderId, (order as any).master_order_id);
@@ -715,89 +833,248 @@ export const paymentService = {
       });
     }
 
-    let refund;
+    const attempt = await prisma.refundAttempt.create({
+      data: {
+        payment_id: payment.id,
+        order_id: orderId,
+        idempotency_key: idempotencyKey,
+        request_fingerprint: fingerprint,
+        amount_paise: refundPaise,
+        currency: payment.currency || "INR",
+        status: "RESERVED",
+        reason: normalizedReason || null,
+        actor_id: userId,
+      },
+    });
+    const receipt = `rf_${attempt.id.replace(/-/g, "").slice(0, 36)}`;
+
+    // Step 2: Call Razorpay OUTSIDE any DB transaction (structured notes object + receipt per API spec)
+    let refund: any;
     try {
       refund = await razorpayGateway.refundPayment(payment.razorpay_payment_id, {
         amountPaise: refundPaise,
-        notes: input.reason,
+        receipt,
+        notes: {
+          order_id: orderId,
+          order_number: String(order.order_number || ""),
+          attempt_id: attempt.id,
+          ...(normalizedReason ? { reason: normalizedReason.slice(0, 255) } : {}),
+        },
       });
     } catch (err) {
-      // The gateway call failed - release the claim so the refund can be retried
-      // and leave the payment (and order) fully recoverable.
-      await paymentRepo.clearRefundClaim(payment.id);
-      throw err;
+      // R-05: Only release the claim on a definitive 4xx gateway rejection.
+      if (isDefinitiveGatewayRejection(err)) {
+        await prisma.refundAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "FAILED_DEFINITIVE",
+            error_message: (err as Error)?.message?.slice(0, 500) ?? "Gateway rejected refund",
+          },
+        });
+        await paymentRepo.clearRefundClaim(payment.id);
+        throw err;
+      }
+
+      // Timeout / network / 5xx — reconcile against Razorpay before giving up!
+      let reconciled: any = null;
+      try {
+        if (typeof razorpayGateway.fetchPaymentRefunds === "function") {
+          const history = await razorpayGateway.fetchPaymentRefunds(payment.razorpay_payment_id);
+          reconciled = history?.items?.find((r: any) => r?.receipt === receipt) ?? null;
+        }
+      } catch {
+        reconciled = null;
+      }
+
+      if (!reconciled) {
+        // Retain claim & reservation so nobody blindly double-refunds!
+        await prisma.refundAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "UNKNOWN_REVIEW",
+            error_message: (err as Error)?.message?.slice(0, 500) ?? "Outcome unknown after gateway timeout/error",
+          },
+        });
+        log.error("[ALERT][REFUND_UNKNOWN] Refund outcome unknown; reservation retained for manual reconciliation", {
+          attemptId: attempt.id,
+          paymentId: payment.id,
+          orderId,
+          amountPaise: refundPaise,
+          receipt,
+        });
+        await auditService
+          .record(
+            {
+              userId,
+              action: AUDIT_ACTIONS.PAYMENT_REFUNDED,
+              entityType: "refund_attempt",
+              entityId: attempt.id,
+              newValues: {
+                status: "UNKNOWN_REVIEW",
+                order_id: orderId,
+                payment_id: payment.id,
+                amount_paise: refundPaise,
+                receipt,
+              },
+            },
+            req,
+          )
+          .catch(() => {});
+        throw new ApiError(
+          HttpStatus.BAD_GATEWAY,
+          "Refund outcome could not be confirmed with Razorpay (timeout/network error). Do NOT retry blindly; the amount is reserved pending reconciliation.",
+          { code: "REFUND_OUTCOME_UNKNOWN", details: { attempt_id: attempt.id, receipt } },
+        );
+      }
+      refund = reconciled;
     }
 
-    const cumulativeRefundedPaise = refundedPaise + refundPaise;
+    const gatewayRefundStatus = String(refund?.status || "").toLowerCase();
+
+    // R-04: Pending/created provider refunds must NOT mark payment REFUNDED or post success ledger credits yet.
+    if (gatewayRefundStatus !== "processed") {
+      await prisma.refundAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: gatewayRefundStatus === "failed" ? "FAILED_DEFINITIVE" : "GATEWAY_PENDING",
+          razorpay_refund_id: refund?.id ?? null,
+          raw_response: refund as any,
+        },
+      });
+      if (gatewayRefundStatus === "failed") {
+        await paymentRepo.clearRefundClaim(payment.id);
+        throw new ApiError(HttpStatus.BAD_REQUEST, "Razorpay reported that the refund failed.", {
+          code: "REFUND_FAILED",
+        });
+      }
+      const pendingPayment = await paymentRepo.updatePayment(payment.id, {
+        refund_id: refund?.id ?? null,
+        refund_status: "pending",
+      });
+      return {
+        refund_id: refund?.id ?? null,
+        amount: refundAmount,
+        status: "pending",
+        pending_confirmation: true,
+        order_id: orderId,
+        order_number: order.order_number,
+        remaining_refundable: Math.max(0, paymentRemainingPaise - refundPaise) / 100,
+        attempt_id: attempt.id,
+        payment: pendingPayment,
+      };
+    }
+
+    // Step 3: Atomically settle confirmed PROCESSED refund + ledger + earning reversal (R-06 / R-07).
+    const cumulativeRefundedPaise = confirmedRefundedPaise + refundPaise;
     const cumulativeRefunded = cumulativeRefundedPaise / 100;
     const fullyRefunded = cumulativeRefundedPaise >= paidPaise;
-    const updatedPayment = await paymentRepo.updatePayment(payment.id, {
-      refund_id: refund.id,
-      refund_amount: cumulativeRefunded,
-      refund_status: refund.status,
-      status: fullyRefunded ? "REFUNDED" : "PARTIALLY_REFUNDED",
-    });
-
-    await transactionRepo.create({
-      order_id: order.id,
-      payment_id: payment.id,
-      user_id: order.user_id,
-      type: "CREDIT",
-      amount: refundAmount,
-      status: "success",
-      reference: refund.id,
-      metadata: {
-        reason: input.reason ?? null,
-        idempotency_key: input.idempotency_key ?? null,
-        initiated_by: userId,
-      },
-    });
-
     const orderTotal = order.total.toNumber();
-    const effectivePaidBasis = orderTotal > 0 ? orderTotal : paidAmount;
-    await reverseOrderEarnings(
-      {
-        id: order.id,
-        vendor_id: order.vendor_id,
-        delivery_partner_id: order.delivery_partner_id,
-        total: orderTotal,
-      },
-      Math.min(1, cumulativeRefunded / effectivePaidBasis),
-      refund.id
-    );
+    const childCumulativePaise = isSharedMasterPayment
+      ? childConfirmedPaise + refundPaise
+      : cumulativeRefundedPaise;
+    const effectiveReversalBasis = isSharedMasterPayment
+      ? childTotalPaise
+      : orderTotal > 0
+        ? orderTotal * 100
+        : paidPaise;
+    const reversalFraction =
+      effectiveReversalBasis > 0 ? Math.min(1, childCumulativePaise / effectiveReversalBasis) : 0;
 
-    await notificationService.payment(order.user_id, "Refund processed", `A refund of ₹${refundAmount.toFixed(2)} has been processed for ${order.order_number}.`, {
-      order_id: order.id,
-      refund_id: refund.id,
+    const updatedPayment = await prisma.$transaction(async (tx) => {
+      await tx.refundAttempt.update({
+        where: { id: attempt.id },
+        data: {
+          status: "PROCESSED",
+          razorpay_refund_id: refund.id,
+          raw_response: refund as any,
+        },
+      });
+
+      const updatedPay = await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          refund_id: refund.id,
+          refund_amount: cumulativeRefunded,
+          refund_status: "processed",
+          status: fullyRefunded ? "REFUNDED" : "PARTIALLY_REFUNDED",
+        },
+      });
+
+      await tx.transaction.create({
+        data: {
+          order_id: order.id,
+          payment_id: payment.id,
+          user_id: order.user_id,
+          type: "CREDIT",
+          amount: refundAmount,
+          status: "success",
+          reference: refund.id,
+          metadata: {
+            reason: normalizedReason || null,
+            idempotency_key: idempotencyKey,
+            attempt_id: attempt.id,
+            initiated_by: userId,
+          },
+        },
+      });
+
+      await reverseOrderEarnings(
+        {
+          id: order.id,
+          vendor_id: order.vendor_id,
+          delivery_partner_id: order.delivery_partner_id,
+          total: orderTotal,
+        },
+        reversalFraction,
+        refund.id,
+        tx,
+      );
+
+      return updatedPay;
     });
 
-    await auditService.record(
-      {
-        userId,
-        action: AUDIT_ACTIONS.PAYMENT_REFUNDED,
-        entityType: "payment",
-        entityId: payment.id,
-        oldValues: { refund_amount: refundedSoFar, status: payment.status },
-        newValues: {
-          order_id: order.id,
-          order_number: order.order_number,
-          refund_id: refund.id,
-          amount: refundAmount,
-          refund_amount: cumulativeRefunded,
-          remaining_after: Math.max(0, paidPaise - cumulativeRefundedPaise) / 100,
-          reason: input.reason ?? null,
+    // Post-commit notifications & audit MUST never fail or trigger a second refund.
+    await notificationService
+      .payment(
+        order.user_id,
+        "Refund processed",
+        `A refund of ₹${refundAmount.toFixed(2)} has been processed for ${order.order_number}.`,
+        { order_id: order.id, refund_id: refund.id },
+      )
+      .catch(() => {});
+
+    await auditService
+      .record(
+        {
+          userId,
+          action: AUDIT_ACTIONS.PAYMENT_REFUNDED,
+          entityType: "payment",
+          entityId: payment.id,
+          oldValues: { refund_amount: refundedSoFar, status: payment.status },
+          newValues: {
+            order_id: order.id,
+            order_number: order.order_number,
+            attempt_id: attempt.id,
+            refund_id: refund.id,
+            amount: refundAmount,
+            refund_amount: cumulativeRefunded,
+            remaining_after: Math.max(0, paidPaise - cumulativeRefundedPaise) / 100,
+            reason: normalizedReason || null,
+          },
         },
-      },
-      req
-    );
+        req,
+      )
+      .catch(() => {});
 
     return {
       refund_id: refund.id,
       amount: refundAmount,
-      status: refund.status,
+      status: "processed",
+      pending_confirmation: false,
       order_id: orderId,
       order_number: order.order_number,
       remaining_refundable: Math.max(0, paidPaise - cumulativeRefundedPaise) / 100,
+      attempt_id: attempt.id,
       payment: updatedPayment,
     };
   },

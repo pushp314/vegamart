@@ -65,6 +65,10 @@ export interface OrderLifecycleParams {
   actorType: string;
   actorId?: string | null;
   req: Request;
+  /** Set true when caller just completed a confirmed gateway refund (avoids duplicate refund call). */
+  skipRefund?: boolean;
+  /** Confirmed payment status from an already-completed refund when skipRefund is true. */
+  confirmedPaymentStatus?: PaymentStatus;
 }
 
 interface RefundOutcome {
@@ -147,8 +151,8 @@ export async function cancelOrderLifecycle(params: OrderLifecycleParams): Promis
 
   assertOrderTransition(order.status, "CANCELLED");
 
-  const refundOutcome = await runRefund(params, params.reason ?? null);
-  const paymentStatus = refundPaymentStatus(refundOutcome) as PaymentStatus | undefined;
+  const refundOutcome = params.skipRefund ? null : await runRefund(params, params.reason ?? null);
+  const paymentStatus = (params.confirmedPaymentStatus ?? refundPaymentStatus(refundOutcome)) as PaymentStatus | undefined;
 
   const claimed = await prisma.$transaction(async (tx) => {
     const res = await tx.order.updateMany({
@@ -234,8 +238,8 @@ export async function refundOrderLifecycle(params: OrderLifecycleParams): Promis
   }
   assertOrderTransition(order.status, "REFUNDED");
 
-  const refundOutcome = await runRefund(params, params.reason ?? null);
-  const paymentStatus = refundPaymentStatus(refundOutcome) as PaymentStatus | undefined;
+  const refundOutcome = params.skipRefund ? null : await runRefund(params, params.reason ?? null);
+  const paymentStatus = (params.confirmedPaymentStatus ?? refundPaymentStatus(refundOutcome)) as PaymentStatus | undefined;
 
   const claimed = await prisma.$transaction(async (tx) => {
     const res = await tx.order.updateMany({

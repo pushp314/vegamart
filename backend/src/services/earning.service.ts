@@ -212,7 +212,11 @@ export async function reverseOrderEarnings(
     if (positive <= 0) return;
 
     const refunded = await db.vendorEarning.aggregate({
-      where: { order_id: order.id, type: "REFUND" },
+      where: {
+        order_id: order.id,
+        type: "REFUND",
+        OR: [{ reference_id: null }, { reference_id: { not: "commission-deduction-COD" } }],
+      },
       _sum: { amount: true },
     });
     const alreadyReversed = Math.abs(refunded._sum.amount?.toNumber() ?? 0);
