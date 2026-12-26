@@ -1747,3 +1747,46 @@ model UserSubscription {
 
   @@unique([user_id, vendor_id])
 }
+
+model CheckoutSession {
+  id                    String   @id @default(uuid()) @db.Uuid
+  user_id               String   @db.Uuid
+  razorpay_order_id     String   @unique @db.VarChar(64)
+  expected_amount_paise Int
+  currency              String   @default("INR") @db.VarChar(10)
+  payment_type          String   @default("FULL") @db.VarChar(20)
+  checkout_payload      Json
+  status                String   @default("CREATED") @db.VarChar(32)
+  razorpay_payment_id   String?  @db.VarChar(64)
+  master_order_id       String?  @db.Uuid
+  failure_reason        String?  @db.VarChar(500)
+  expires_at            DateTime
+  created_at            DateTime @default(now())
+  updated_at            DateTime @updatedAt
+
+  @@index([user_id, created_at])
+  @@index([status])
+  @@map("checkout_sessions")
+}
+
+model RefundAttempt {
+  id                  String   @id @default(uuid()) @db.Uuid
+  payment_id          String   @db.Uuid
+  order_id            String?  @db.Uuid
+  idempotency_key     String   @unique @db.VarChar(128)
+  request_fingerprint String   @db.VarChar(64)
+  amount_paise        Int
+  currency            String   @default("INR") @db.VarChar(10)
+  status              String   @db.VarChar(32)
+  razorpay_refund_id  String?  @unique @db.VarChar(64)
+  reason              String?  @db.VarChar(255)
+  actor_id            String?  @db.Uuid
+  error_message       String?  @db.VarChar(500)
+  raw_response        Json?
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+
+  @@index([payment_id, status])
+  @@index([order_id])
+  @@map("refund_attempts")
+}

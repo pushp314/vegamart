@@ -14,7 +14,21 @@ export interface RazorpayOrder {
   currency: string;
   status: string;
   attempts: number;
+  receipt?: string;
+  notes?: Record<string, string>;
   created_at: number;
+}
+
+export interface RazorpayRefund {
+  id: string;
+  entity?: string;
+  payment_id?: string;
+  amount?: number;
+  currency?: string;
+  receipt?: string | null;
+  status: string;
+  notes?: Record<string, string>;
+  created_at?: number;
 }
 
 export interface RazorpayPayment {
@@ -93,10 +107,11 @@ function authHeader(): string {
   return `Basic ${Buffer.from(credentials).toString("base64")}`;
 }
 
-async function request<T>(path: string, options: { method?: string; body?: Record<string, unknown> } = {}): Promise<T> {
+async function request<T>(path: string, options: { method?: string; body?: Record<string, unknown>; timeoutMs?: number } = {}): Promise<T> {
   if (!isRazorpayConfigured()) {
     throw new Error("Razorpay is not configured.");
   }
+  const timeoutMs = options.timeoutMs ?? 15000;
   const res = await fetch(`${RAZORPAY_API}${path}`, {
     method: options.method ?? "GET",
     headers: {
@@ -104,6 +119,7 @@ async function request<T>(path: string, options: { method?: string; body?: Recor
       "Content-Type": "application/json",
     },
     body: options.body ? JSON.stringify(options.body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
@@ -129,8 +145,20 @@ export const razorpayGateway = {
     });
   },
 
+  async fetchOrder(orderId: string): Promise<RazorpayOrder> {
+    return request<RazorpayOrder>(`/orders/${orderId}`);
+  },
+
   async fetchPayment(paymentId: string): Promise<RazorpayPayment> {
     return request<RazorpayPayment>(`/payments/${paymentId}`);
+  },
+
+  async fetchPaymentRefunds(paymentId: string): Promise<{ entity: string; count: number; items: RazorpayRefund[] }> {
+    return request<{ entity: string; count: number; items: RazorpayRefund[] }>(`/payments/${paymentId}/refunds`);
+  },
+
+  async fetchRefund(refundId: string): Promise<RazorpayRefund> {
+    return request<RazorpayRefund>(`/refunds/${refundId}`);
   },
 
   async fetchOrderPayments(orderId: string): Promise<{ entity: string; count: number; items: RazorpayPayment[] }> {
@@ -229,11 +257,30 @@ export const razorpayGateway = {
     return request<any>(`/payments/qr_codes/${qrCodeId}/close`, { method: "POST" });
   },
 
-  async refundPayment(paymentId: string, input: { amountPaise?: number; notes?: string } = {}): Promise<{ id: string; status: string }> {
+  async refundPayment(
+    paymentId: string,
+    input: { amountPaise?: number; notes?: string | Record<string, string>; receipt?: string; speed?: "normal" | "optimum" } = {}
+  ): Promise<RazorpayRefund> {
     const body: Record<string, unknown> = {};
     if (input.amountPaise !== undefined) body.amount = input.amountPaise;
-    if (input.notes !== undefined) body.notes = input.notes;
-    return request<{ id: string; status: string }>(`/payments/${paymentId}/refund`, { method: "POST", body });
+    if (input.receipt) body.receipt = input.receipt.slice(0, 40);
+    if (input.speed) body.speed = input.speed;
+    if (input.notes !== undefined) {
+      // Razorpay Refunds API requires `notes` to be a JSON object of string key-value pairs.
+      if (typeof input.notes === "string") {
+        const trimmed = input.notes.trim();
+        if (trimmed) body.notes = { reason: trimmed.slice(0, 255) };
+      } else if (input.notes && typeof input.notes === "object") {
+        const sanitized: Record<string, string> = {};
+        for (const [k, v] of Object.entries(input.notes).slice(0, 15)) {
+          if (v !== undefined && v !== null) {
+            sanitized[k.slice(0, 64)] = String(v).slice(0, 255);
+          }
+        }
+        if (Object.keys(sanitized).length > 0) body.notes = sanitized;
+      }
+    }
+    return request<RazorpayRefund>(`/payments/${paymentId}/refund`, { method: "POST", body });
   },
 
   verifySignature(input: { orderId: string; paymentId: string; signature: string }): boolean {

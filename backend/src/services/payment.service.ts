@@ -24,10 +24,34 @@ import type { InitiateCheckoutPaymentBody } from "../validators/payment.validato
 import { ApiError, NotFoundError } from "../utils/ApiError";
 import { HttpStatus } from "../utils/httpStatus";
 
-// Razorpay statuses for which the payment amount can be trusted as captured.
-// `authorized` is accepted for merchants that use manual capture; both must still
-// pass the amount/currency/order checks below.
-const ACCEPTABLE_PAYMENT_STATUSES = new Set(["captured", "authorized"]);
+// Only truly captured payments may fulfill orders (VEGAMART-021 F-17).
+// Merely `authorized` payments remain pending capture until Razorpay confirms capture.
+const ACCEPTABLE_PAYMENT_STATUSES = new Set(["captured"]);
+const UPI_VPA_REGEX = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z0-9._-]{2,64}$/;
+const RETRYABLE_ORDER_STATUSES = new Set(["PENDING", "FAILED"]);
+const TERMINAL_PAYMENT_STATUSES = new Set(["PAID", "REFUNDED", "PARTIALLY_REFUNDED"]);
+
+function isRealGatewayPaymentId(id: unknown): id is string {
+  return typeof id === "string" && /^pay_[A-Za-z0-9]+$/.test(id);
+}
+
+function matchesCapturedAmountAndCurrency(
+  entity: CapturedPaymentEntity | undefined | null,
+  expectedPaise: number,
+  expectedCurrency = "INR",
+): boolean {
+  if (!entity || !isRealGatewayPaymentId(entity.id)) return false;
+  if (entity.status !== "captured") return false;
+  if (typeof entity.amount !== "number" || !Number.isFinite(entity.amount)) return false;
+  if (entity.amount !== expectedPaise) return false;
+  if (entity.currency && entity.currency !== expectedCurrency) return false;
+  return true;
+}
+
+function isAdminUser(user?: Request["user"]): boolean {
+  const role = (user?.role || "").toLowerCase();
+  return role === "admin" || role === "super_admin";
+}
 
 interface CapturedPaymentEntity {
   id?: string;
@@ -142,110 +166,33 @@ export const paymentService = {
 
     assertCapturedPayment(entity, payment);
 
-    const claimed = await paymentRepo.claimAsPaid(payment.id, {
-      razorpay_payment_id: input.razorpay_payment_id,
-      razorpay_signature: input.razorpay_signature,
-      gateway_response: entity as never,
+    await this.finalizePaymentAsPaid({
+      payment,
+      razorpayPaymentId: input.razorpay_payment_id,
+      razorpaySignature: input.razorpay_signature,
+      gatewayResponse: entity,
+      source: "verify_payment",
+      actorType: "customer",
+      actorId: userId,
     });
-    if (claimed === 0) {
-      const paidPayment = await paymentRepo.findByRazorpayOrderId(input.razorpay_order_id);
-      return { payment: paidPayment ?? payment, order };
-    }
 
-    const updatedPayment = await paymentRepo.findByRazorpayOrderId(input.razorpay_order_id) ?? payment;
-    const amountPaid = payment.amount.toNumber();
-
-    if (isMaster) {
-        await prisma.masterOrder.update({
-            where: { id: order.id },
-            data: { payment_status: "PAID", payment_method: "RAZORPAY", status: order.status === "PENDING" ? "ACCEPTED" : undefined }
-        });
-        
-        for (const subOrder of order.orders) {
-            await prisma.order.update({ where: { id: subOrder.id }, data: { payment_status: "PAID", payment_method: "RAZORPAY" } });
-            if (subOrder.status === "PENDING" || subOrder.status === "CONFIRMED") {
-                await prisma.order.update({ where: { id: subOrder.id }, data: { status: "CONFIRMED" } });
-                await orderRepo.updateOrderStatus(subOrder.id, {
-                  status: "CONFIRMED",
-                  note: "Payment confirmed via Razorpay.",
-                  actorType: "customer",
-                  actorId: userId,
-                }).catch(() => {});
-            }
-            await payoutService.settleVendorOrderEarnings(subOrder.id, input.razorpay_payment_id).catch(() => {});
-            // notification logic for suborder
-            if (subOrder.vendor?.user_id) {
-               await realtime.publishVendorOrder(subOrder.vendor_id, {
-                 order_id: subOrder.id,
-                 order_number: subOrder.order_number,
-                 total: Number(subOrder.total),
-                 items_count: subOrder.items?.length ?? 0,
-                 customer_name: subOrder.customer?.name ?? undefined,
-                 customer_phone: subOrder.customer?.phone ?? undefined,
-                 payment_method: "RAZORPAY",
-                 items: subOrder.items?.map((it: any) => ({
-                   name: it.product_name,
-                   quantity: it.quantity,
-                   price: Number(it.total_price),
-                 })) || [],
-                 created_at: new Date().toISOString(),
-               });
-            }
-        }
-    } else {
-        await prisma.order.update({ where: { id: order.id }, data: { payment_status: "PAID", payment_method: "RAZORPAY" } });
-        if (order.status === "PENDING" || order.status === "CONFIRMED") {
-            await prisma.order.update({ where: { id: order.id }, data: { status: "CONFIRMED" } });
-            await orderRepo.updateOrderStatus(order.id, {
-              status: "CONFIRMED",
-              note: "Payment confirmed via Razorpay.",
-              actorType: "customer",
-              actorId: userId,
-            }).catch(() => {});
-        }
-        if (order.vendor?.user_id) {
-          await notificationService.vendor(
-            order.vendor.user_id,
-            "New Paid Order Received 🛍️",
-            `Order #${order.order_number} (₹${amountPaid.toFixed(2)}) has been paid via Razorpay.`,
-            { order_id: order.id, order_number: order.order_number, total: amountPaid, payment_method: "RAZORPAY" }
-          ).catch(() => {});
-          await realtime.publishVendorOrder(order.vendor_id, {
-            order_id: order.id,
-            order_number: order.order_number,
-            total: amountPaid,
-            items_count: order.items?.length ?? 0,
-            customer_name: order.customer?.name ?? undefined,
-            customer_phone: order.customer?.phone ?? undefined,
-            payment_method: "RAZORPAY",
-            items: order.items?.map((it: any) => ({
-              name: it.product_name,
-              quantity: it.quantity,
-              price: Number(it.total_price),
-            })),
-            created_at: new Date().toISOString(),
-          });
-        }
-        await payoutService.settleVendorOrderEarnings(order.id, input.razorpay_payment_id).catch(() => {});
-    }
-
-    await transactionRepo.create({
-      order_id: isMaster ? order.orders[0].id : order.id,
-      payment_id: payment.id,
-      user_id: userId,
-      type: "DEBIT",
-      amount: amountPaid,
-      status: "success",
-      reference: input.razorpay_payment_id,
-      metadata: { razorpay_order_id: input.razorpay_order_id },
-    });
+    const updatedPayment = (await paymentRepo.findByRazorpayOrderId(input.razorpay_order_id)) ?? payment;
+    const freshOrder = isMaster
+      ? await findMasterOrderById(order.id)
+      : await findOrderById(order.id);
 
     await auditService.record(
-      { userId, action: AUDIT_ACTIONS.PAYMENT_VERIFIED, entityType: "payment", entityId: payment.id, newValues: { razorpay_payment_id: input.razorpay_payment_id, order_id: order.id, amount: amountPaid } },
+      {
+        userId,
+        action: AUDIT_ACTIONS.PAYMENT_VERIFIED,
+        entityType: "payment",
+        entityId: payment.id,
+        newValues: { razorpay_payment_id: input.razorpay_payment_id, order_id: order.id, amount: payment.amount.toNumber() },
+      },
       req
     );
 
-    return { payment: updatedPayment, order };
+    return { payment: updatedPayment, order: freshOrder ?? order };
   },
 
   async handleWebhook(body: string, signature: string | undefined, req: Request): Promise<{ handled: string }> {
@@ -321,13 +268,29 @@ export const paymentService = {
       if (!payment && notesOrderId) {
         payment = isMaster ? await paymentRepo.findByMasterOrderId(notesOrderId) : await paymentRepo.findByOrderId(notesOrderId);
       }
-      if (payment && payment.status !== "PAID") {
-        await this.finalizePaymentAsPaid({
-          payment,
-          razorpayPaymentId: paymentEntity?.id || plinkEntity?.id || `plink_pay_${Date.now()}`,
-          gatewayResponse: { payment_link: plinkEntity, payment: paymentEntity },
-          source: "webhook:payment_link.paid",
-        });
+      if (payment && payment.status !== "PAID" && !TERMINAL_PAYMENT_STATUSES.has(payment.status)) {
+        const expectedPaise = expectedAmountPaise(payment.amount.toNumber());
+        const gwResp = (payment.gateway_response ?? {}) as Record<string, any>;
+        const attemptPaise = plinkEntity?.id && gwResp?.attempt_amounts?.[plinkEntity.id]
+          ? Number(gwResp.attempt_amounts[plinkEntity.id])
+          : expectedPaise;
+        if (matchesCapturedAmountAndCurrency(paymentEntity as CapturedPaymentEntity, attemptPaise, payment.currency || "INR") && attemptPaise === expectedPaise) {
+          await this.finalizePaymentAsPaid({
+            payment,
+            razorpayPaymentId: paymentEntity!.id as string,
+            gatewayResponse: { payment_link: plinkEntity, payment: paymentEntity },
+            source: "webhook:payment_link.paid",
+          });
+        } else {
+          log.warn("[webhook] Ignoring unverified or mismatched payment_link.paid event", {
+            paymentId: payment.id,
+            razorpayPaymentId: paymentEntity?.id ?? null,
+            expectedPaise,
+            attemptPaise,
+            receivedAmount: paymentEntity?.amount ?? null,
+            receivedStatus: paymentEntity?.status ?? null,
+          });
+        }
       }
     }
 
@@ -338,13 +301,29 @@ export const paymentService = {
       const isMaster = qrEntity?.notes?.is_master === "true" || qrPaymentEntity?.notes?.is_master === "true";
 
       let payment = notesOrderId ? (isMaster ? await paymentRepo.findByMasterOrderId(notesOrderId) : await paymentRepo.findByOrderId(notesOrderId)) : null;
-      if (payment && payment.status !== "PAID") {
-        await this.finalizePaymentAsPaid({
-          payment,
-          razorpayPaymentId: qrPaymentEntity?.id || qrEntity?.id || `qr_pay_${Date.now()}`,
-          gatewayResponse: { qr_code: qrEntity, payment: qrPaymentEntity },
-          source: "webhook:qr_code.credited",
-        });
+      if (payment && payment.status !== "PAID" && !TERMINAL_PAYMENT_STATUSES.has(payment.status)) {
+        const expectedPaise = expectedAmountPaise(payment.amount.toNumber());
+        const gwResp = (payment.gateway_response ?? {}) as Record<string, any>;
+        const attemptPaise = qrEntity?.id && gwResp?.attempt_amounts?.[qrEntity.id]
+          ? Number(gwResp.attempt_amounts[qrEntity.id])
+          : expectedPaise;
+        if (matchesCapturedAmountAndCurrency(qrPaymentEntity as CapturedPaymentEntity, attemptPaise, payment.currency || "INR") && attemptPaise === expectedPaise) {
+          await this.finalizePaymentAsPaid({
+            payment,
+            razorpayPaymentId: qrPaymentEntity.id as string,
+            gatewayResponse: { qr_code: qrEntity, payment: qrPaymentEntity },
+            source: "webhook:qr_code.credited",
+          });
+        } else {
+          log.warn("[webhook] Ignoring unverified or mismatched qr_code.credited event", {
+            paymentId: payment.id,
+            razorpayPaymentId: qrPaymentEntity?.id ?? null,
+            expectedPaise,
+            attemptPaise,
+            receivedAmount: qrPaymentEntity?.amount ?? null,
+            receivedStatus: qrPaymentEntity?.status ?? null,
+          });
+        }
       }
     }
 
@@ -359,11 +338,24 @@ export const paymentService = {
   async finalizePaymentAsPaid(params: {
     payment: any;
     razorpayPaymentId: string;
+    razorpaySignature?: string;
     gatewayResponse?: any;
     source?: string;
-  }): Promise<void> {
-    const { payment, razorpayPaymentId, gatewayResponse, source } = params;
-    if (!payment || payment.status === "PAID") return;
+    actorType?: string;
+    actorId?: string;
+  }): Promise<boolean> {
+    const {
+      payment,
+      razorpayPaymentId,
+      razorpaySignature,
+      gatewayResponse,
+      source,
+      actorType = "system",
+      actorId,
+    } = params;
+    if (!payment || payment.status === "PAID" || TERMINAL_PAYMENT_STATUSES.has(payment.status)) {
+      return false;
+    }
 
     let order: any = null;
     let isMaster = false;
@@ -380,72 +372,125 @@ export const paymentService = {
       });
     }
 
-    if (!order) return;
-
-    const claimed = await paymentRepo.claimAsPaid(payment.id, {
-      razorpay_payment_id: razorpayPaymentId,
-      gateway_response: gatewayResponse as never,
-      webhook_events: { captured: true, source: source || "gateway" },
-    });
-    if (claimed === 0) return;
+    if (!order) return false;
 
     const amountPaid = payment.amount.toNumber();
+    const wonClaim = await prisma.$transaction(async (tx) => {
+      const claimed = await paymentRepo.claimAsPaid(
+        payment.id,
+        {
+          razorpay_payment_id: razorpayPaymentId,
+          ...(razorpaySignature !== undefined ? { razorpay_signature: razorpaySignature } : {}),
+          gateway_response: gatewayResponse as never,
+          webhook_events: { captured: true, source: source || "gateway" },
+        },
+        tx
+      );
+      if (claimed === 0) return false;
 
-    if (isMaster) {
-      await prisma.masterOrder.update({
-        where: { id: order.id },
+      if (isMaster) {
+        await tx.masterOrder.update({
+          where: { id: order.id },
+          data: {
+            payment_status: "PAID",
+            payment_method: "RAZORPAY",
+            status: order.status === "PENDING" ? "ACCEPTED" : undefined,
+          },
+        });
+        for (const subOrder of order.orders) {
+          await orderRepo.updateOrder(
+            subOrder.id,
+            { payment_status: "PAID", payment_method: "RAZORPAY" },
+            tx
+          );
+          if (subOrder.status === "PENDING" || subOrder.status === "CONFIRMED") {
+            await orderRepo.updateOrderStatus(
+              subOrder.id,
+              {
+                status: "CONFIRMED",
+                note: "Payment confirmed via Razorpay.",
+                actorType,
+                actorId,
+              },
+              tx
+            );
+          }
+        }
+      } else {
+        await orderRepo.updateOrder(
+          order.id,
+          { payment_status: "PAID", payment_method: "RAZORPAY" },
+          tx
+        );
+        if (order.status === "PENDING" || order.status === "CONFIRMED") {
+          await orderRepo.updateOrderStatus(
+            order.id,
+            {
+              status: "CONFIRMED",
+              note: "Payment confirmed via Razorpay.",
+              actorType,
+              actorId,
+            },
+            tx
+          );
+        }
+      }
+
+      await tx.transaction.create({
         data: {
-          payment_status: "PAID",
-          payment_method: "RAZORPAY",
-          status: order.status === "PENDING" ? "ACCEPTED" : undefined,
+          order_id: isMaster ? order.orders[0].id : order.id,
+          payment_id: payment.id,
+          user_id: order.user_id,
+          type: "DEBIT",
+          amount: amountPaid,
+          status: "success",
+          reference: razorpayPaymentId,
+          metadata: { source: source || "razorpay" },
         },
       });
+      return true;
+    });
 
+    if (!wonClaim) return false;
+
+    // Post-commit side effects must never roll back or misreport a committed payment (F-16).
+    if (isMaster) {
       for (const subOrder of order.orders) {
-        await prisma.order.update({
-          where: { id: subOrder.id },
-          data: { payment_status: "PAID", payment_method: "RAZORPAY" },
-        });
-        if (subOrder.status === "PENDING" || subOrder.status === "CONFIRMED") {
-          await orderRepo.updateOrderStatus(subOrder.id, {
-            status: "CONFIRMED",
-            note: "Payment confirmed via Razorpay.",
-            actorType: "system",
-          });
-        }
         if (subOrder.vendor?.user_id) {
-          await realtime.publishVendorOrder(subOrder.vendor_id, {
-            order_id: subOrder.id,
-            order_number: subOrder.order_number,
-            total: Number(subOrder.total),
-            items_count: subOrder.items?.length ?? 0,
-            customer_name: subOrder.customer?.name ?? undefined,
-            customer_phone: subOrder.customer?.phone ?? undefined,
-            payment_method: "RAZORPAY",
-            items: subOrder.items?.map((it: any) => ({
-              name: it.product_name,
-              quantity: it.quantity,
-              price: Number(it.total_price),
-            })) || [],
-            created_at: new Date().toISOString(),
-          });
+          try {
+            realtime.publishVendorOrder(subOrder.vendor_id, {
+              order_id: subOrder.id,
+              order_number: subOrder.order_number,
+              total: Number(subOrder.total),
+              items_count: subOrder.items?.length ?? 0,
+              customer_name: subOrder.customer?.name ?? undefined,
+              customer_phone: subOrder.customer?.phone ?? undefined,
+              payment_method: "RAZORPAY",
+              items:
+                subOrder.items?.map((it: any) => ({
+                  name: it.product_name,
+                  quantity: it.quantity,
+                  price: Number(it.total_price),
+                })) || [],
+              created_at: new Date().toISOString(),
+            });
+          } catch {
+            // Post-commit realtime emit must never fail payment confirmation
+          }
           await payoutService.settleVendorOrderEarnings(subOrder.id, razorpayPaymentId).catch(() => {});
         }
       }
-    } else {
-      await orderRepo.updateOrder(order.id, {
-        payment_status: "PAID",
-        payment_method: "RAZORPAY",
-      });
-      if (order.status === "PENDING" || order.status === "CONFIRMED") {
-        await orderRepo.updateOrderStatus(order.id, {
-          status: "CONFIRMED",
-          note: "Payment confirmed via Razorpay.",
-          actorType: "system",
-        });
-      }
-      if (order.vendor?.user_id) {
-        await realtime.publishVendorOrder(order.vendor_id, {
+    } else if (order.vendor?.user_id) {
+      await notificationService
+        .vendor(
+          order.vendor.user_id,
+          "New Paid Order Received 🛍️",
+          `Order #${order.order_number} (₹${amountPaid.toFixed(2)}) has been paid via Razorpay.`,
+          { order_id: order.id, order_number: order.order_number, total: amountPaid, payment_method: "RAZORPAY" }
+        )
+        .catch(() => {});
+      try {
+        realtime.publishVendorOrder(order.vendor_id, {
           order_id: order.id,
           order_number: order.order_number,
           total: amountPaid,
@@ -460,35 +505,32 @@ export const paymentService = {
           })),
           created_at: new Date().toISOString(),
         });
-        await payoutService.settleVendorOrderEarnings(order.id, razorpayPaymentId).catch(() => {});
+      } catch {
+        // Post-commit realtime emit must never fail payment confirmation
       }
+      await payoutService.settleVendorOrderEarnings(order.id, razorpayPaymentId).catch(() => {});
     }
 
-    await transactionRepo.create({
-      order_id: isMaster ? order.orders[0].id : order.id,
-      payment_id: payment.id,
-      user_id: order.user_id,
-      type: "DEBIT",
-      amount: amountPaid,
-      status: "success",
-      reference: razorpayPaymentId,
-      metadata: { source: source || "razorpay" },
-    });
+    await notificationService
+      .orderStatus(
+        order.user_id,
+        order.order_number,
+        "Order confirmed",
+        `Your payment of ₹${amountPaid.toFixed(2)} for order ${order.order_number} has been verified and confirmed.`,
+        { order_id: order.id }
+      )
+      .catch(() => {});
 
-    await notificationService.orderStatus(
-      order.user_id,
-      order.order_number,
-      "Order confirmed",
-      `Your payment of ₹${amountPaid.toFixed(2)} for order ${order.order_number} has been verified and confirmed.`,
-      { order_id: order.id }
-    ).catch(() => {});
+    await notificationService
+      .payment(
+        order.user_id,
+        "Payment successful",
+        `Your payment of ₹${amountPaid.toFixed(2)} for ${order.order_number} was successful.`,
+        { order_id: order.id }
+      )
+      .catch(() => {});
 
-    await notificationService.payment(
-      order.user_id,
-      "Payment successful",
-      `Your payment of ₹${amountPaid.toFixed(2)} for ${order.order_number} was successful.`,
-      { order_id: order.id }
-    ).catch(() => {});
+    return true;
   },
 
   async handlePaymentCaptured(entity: CapturedPaymentEntity): Promise<void> {
@@ -496,13 +538,53 @@ export const paymentService = {
     if (!razorpayOrderId) return;
 
     const payment = await paymentRepo.findByRazorpayOrderId(razorpayOrderId);
-    if (!payment) return;
+    if (!payment) {
+      // F-15: Persist orphaned capture for manual reconciliation (no automatic refund).
+      const session = await prisma.checkoutSession.findUnique({
+        where: { razorpay_order_id: razorpayOrderId },
+      });
+      if (session && session.status !== "CONSUMED") {
+        await prisma.checkoutSession.updateMany({
+          where: { id: session.id, status: { in: ["CREATED", "MISMATCH_REVIEW"] } },
+          data: {
+            status: "CAPTURE_ORPHANED",
+            razorpay_payment_id: entity.id ?? null,
+            failure_reason: "Payment captured with no committed order; manual reconciliation required.",
+          },
+        });
+        log.error("[ALERT][ORPHANED_CAPTURE] Razorpay captured payment without committed order", {
+          razorpayOrderId,
+          razorpayPaymentId: entity.id ?? null,
+          expectedAmountPaise: session.expected_amount_paise,
+          receivedAmountPaise: entity.amount ?? null,
+        });
+        await auditService.record(
+          {
+            userId: session.user_id,
+            actorType: "system",
+            action: AUDIT_ACTIONS.PAYMENT_VERIFIED,
+            entityType: "checkout_session",
+            entityId: session.id,
+            newValues: {
+              status: "CAPTURE_ORPHANED",
+              razorpay_order_id: razorpayOrderId,
+              razorpay_payment_id: entity.id ?? null,
+              expected_amount_paise: session.expected_amount_paise,
+              received_amount_paise: entity.amount ?? null,
+            },
+          },
+          {} as Request
+        );
+      }
+      return;
+    }
 
     assertCapturedPayment(entity, payment);
+    if (!isRealGatewayPaymentId(entity.id)) return;
 
     await this.finalizePaymentAsPaid({
       payment,
-      razorpayPaymentId: entity.id || `pay_${Date.now()}`,
+      razorpayPaymentId: entity.id,
       gatewayResponse: entity,
       source: "webhook:payment.captured",
     });
@@ -755,19 +837,24 @@ export const paymentService = {
     if (!isOwner && !isAssignedDelivery) {
       throw new ApiError(HttpStatus.FORBIDDEN, "You do not own this order.", { code: "FORBIDDEN" });
     }
-    if (paymentStatus === "PAID") {
-      throw new ApiError(HttpStatus.BAD_REQUEST, "This order is already paid.", { code: "ALREADY_PAID" });
+    if (TERMINAL_PAYMENT_STATUSES.has(paymentStatus)) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "This order is already paid or refunded.", { code: "ALREADY_PAID" });
     }
-    if (orderStatus === "CANCELLED") {
-      // Re-activate order to PENDING so customer can pay
-      if (isMasterOrder) {
-        await updateMasterOrderStatus(order.id, "PENDING" as MasterOrderStatus);
-      } else {
-        await orderRepo.updateOrderStatus(order.id, {
-          status: "PENDING",
-          note: "Customer retrying payment",
-          actorType: "customer",
-        });
+    if (!RETRYABLE_ORDER_STATUSES.has(orderStatus)) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        `This order cannot be retried in status ${orderStatus}. Please place a new order.`,
+        { code: "ORDER_NOT_RETRYABLE" }
+      );
+    }
+    if (isMasterOrder && Array.isArray(order.orders)) {
+      const blockedSub = order.orders.find((s: any) => !RETRYABLE_ORDER_STATUSES.has(s.status));
+      if (blockedSub) {
+        throw new ApiError(
+          HttpStatus.BAD_REQUEST,
+          `Sub-order #${blockedSub.order_number} cannot be retried in status ${blockedSub.status}. Please place a new order.`,
+          { code: "ORDER_NOT_RETRYABLE" }
+        );
       }
     }
 
@@ -887,11 +974,19 @@ export const paymentService = {
         log.warn(`[payments] Could not create dynamic Razorpay payment link: ${linkErr?.message}`);
       }
 
+      const prevGw = (existingPayment?.gateway_response ?? {}) as Record<string, any>;
+      const attemptAmounts: Record<string, number> = {
+        ...(prevGw?.attempt_amounts && typeof prevGw.attempt_amounts === "object" ? prevGw.attempt_amounts : {}),
+      };
+      if (qrCode?.id) attemptAmounts[qrCode.id] = amountPaise;
+      if (paymentLink?.id) attemptAmounts[paymentLink.id] = amountPaise;
+
       const gwResponse = {
         qr_code_id: qrCode?.id || null,
         qr_image_url: qrCode?.image_url || null,
         payment_link_id: paymentLink?.id || null,
         payment_link_url: paymentLink?.short_url || null,
+        attempt_amounts: attemptAmounts,
       };
 
       if (existingPayment) {
@@ -939,30 +1034,24 @@ export const paymentService = {
     const customerName = (order as any).customer?.name || "Customer";
     const fallbackUrl = `${env.CLIENT_URL || "http://localhost:3000"}/orders/${order.id}/track`;
 
-    // Resolve active UPI ID (delivery partner UPI or platform default UPI)
-    let activeUpiId = "vegamart@upi";
+    // F-19: Never emit a hardcoded fallback VPA or silently route money to a rider's personal UPI ID.
+    let activeUpiId: string | null = null;
     try {
-      if (isAssignedDelivery && _req.user?.id) {
-        const dp = await prisma.deliveryProfile.findUnique({
-          where: { user_id: _req.user.id },
-          select: { upi_id: true },
-        });
-        if (dp?.upi_id && dp.upi_id.trim()) {
-          activeUpiId = dp.upi_id.trim();
-        }
-      }
-      if (activeUpiId === "vegamart@upi") {
-        const platformUpiSetting = await settingsRepo.getByKey(SETTING_KEYS.PLATFORM_UPI_ID);
-        if (platformUpiSetting?.value && typeof platformUpiSetting.value === "string") {
-          activeUpiId = platformUpiSetting.value.trim();
+      const platformUpiSetting = await settingsRepo.getByKey(SETTING_KEYS.PLATFORM_UPI_ID);
+      if (platformUpiSetting?.value && typeof platformUpiSetting.value === "string") {
+        const candidate = platformUpiSetting.value.trim();
+        if (UPI_VPA_REGEX.test(candidate)) {
+          activeUpiId = candidate;
         }
       }
     } catch (e: any) {
-      log.debug(`[payments] Could not resolve custom UPI ID: ${e?.message}`);
+      log.debug(`[payments] Could not resolve platform UPI ID: ${e?.message}`);
     }
 
     const cleanOrderNo = String(orderNumber).replace(/[^a-zA-Z0-9_-]/g, "");
-    const upiString = `upi://pay?pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent("VegaMart")}&am=${amountToCharge.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order_${cleanOrderNo}`)}`;
+    const upiString = activeUpiId
+      ? `upi://pay?pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent("VegaMart")}&am=${amountToCharge.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Order_${cleanOrderNo}`)}`
+      : null;
 
     return {
       order_id: order.id,
@@ -983,8 +1072,15 @@ export const paymentService = {
     };
   },
 
-  async checkOrderPaymentStatus(_userId: string, orderId: string, _req: Request) {
-    const { order, isMasterOrder, paymentStatus, orderNumber, orderTotal } = await this.resolveOrderContext(orderId);
+  async checkOrderPaymentStatus(userId: string, orderId: string, req: Request) {
+    const { order, isMasterOrder, userIdOwner, paymentStatus, orderNumber, orderTotal } = await this.resolveOrderContext(orderId);
+    const isOwner = userIdOwner === userId;
+    const isAssignedDelivery = isAssignedDeliveryPartner(order, req.user);
+    if (!isOwner && !isAssignedDelivery && !isAdminUser(req.user)) {
+      throw new ApiError(HttpStatus.FORBIDDEN, "You are not authorized to inspect this order's payment status.", {
+        code: "FORBIDDEN",
+      });
+    }
     if (paymentStatus === "PAID") {
       return {
         paid: true,
@@ -995,62 +1091,88 @@ export const paymentService = {
       };
     }
 
-    const existingPayment = isMasterOrder 
+    const existingPayment = isMasterOrder
       ? await paymentRepo.findByMasterOrderId(order.id)
       : await paymentRepo.findByOrderId(order.id);
 
     const gwResponse = existingPayment?.gateway_response as any;
     const qrCodeId = gwResponse?.qr_code_id;
     const paymentLinkId = gwResponse?.payment_link_id;
+    const expectedPaise = existingPayment ? expectedAmountPaise(existingPayment.amount.toNumber()) : 0;
+    const expectedCurrency = existingPayment?.currency || "INR";
 
-    if (existingPayment && razorpayGateway.isConfigured()) {
-      // 1. Polling: check dynamic QR code if generated
+    if (existingPayment && expectedPaise > 0 && razorpayGateway.isConfigured()) {
+      // 1. Polling: check dynamic QR code (ONLY finalize on real captured payment matching expected amount!)
       if (qrCodeId) {
         try {
           const qrDetails = await razorpayGateway.fetchQrCode(qrCodeId);
-          if (qrDetails && (qrDetails.payments_amount_received > 0 || qrDetails.payments_count_received > 0 || qrDetails.status === "closed")) {
+          const qrAttemptPaise = gwResponse?.attempt_amounts?.[qrCodeId]
+            ? Number(gwResponse.attempt_amounts[qrCodeId])
+            : expectedPaise;
+          if (
+            qrDetails &&
+            qrAttemptPaise === expectedPaise &&
+            (qrDetails.payments_amount_received >= expectedPaise || qrDetails.payments_count_received > 0)
+          ) {
             const qrPayments = await razorpayGateway.fetchQrCodePayments(qrCodeId);
-            const successful = qrPayments?.items?.find((p: any) => p.status === "captured") || qrPayments?.items?.[0];
-            await this.finalizePaymentAsPaid({
-              payment: existingPayment,
-              razorpayPaymentId: successful?.id || qrCodeId,
-              gatewayResponse: { qr_code: qrDetails, payment: successful },
-              source: "polling:qr_code",
-            });
-            return {
-              paid: true,
-              payment_status: "PAID",
-              order_id: order.id,
-              order_number: orderNumber,
-              amount: orderTotal,
-              razorpay_payment_id: successful?.id || qrCodeId,
-            };
+            const captured = qrPayments?.items?.find((p: any) =>
+              matchesCapturedAmountAndCurrency(p, expectedPaise, expectedCurrency)
+            );
+            if (captured) {
+              await this.finalizePaymentAsPaid({
+                payment: existingPayment,
+                razorpayPaymentId: captured.id,
+                gatewayResponse: { qr_code: qrDetails, payment: captured },
+                source: "polling:qr_code",
+              });
+              return {
+                paid: true,
+                payment_status: "PAID",
+                order_id: order.id,
+                order_number: orderNumber,
+                amount: orderTotal,
+                razorpay_payment_id: captured.id,
+              };
+            }
           }
         } catch (err: any) {
           log.debug(`[payments] Polling QR code error: ${err?.message}`);
         }
       }
 
-      // 2. Polling: check Razorpay payment link if generated
+      // 2. Polling: check Razorpay payment link (verify actual captured payment entity & exact amount!)
       if (paymentLinkId) {
         try {
           const plink = await razorpayGateway.fetchPaymentLink(paymentLinkId);
-          if (plink && (plink.status === "paid" || (plink.amount_paid && plink.amount_paid > 0))) {
-            const successful = plink.payments?.[0];
-            await this.finalizePaymentAsPaid({
-              payment: existingPayment,
-              razorpayPaymentId: successful?.id || plink.id,
-              gatewayResponse: { payment_link: plink, payment: successful },
-              source: "polling:payment_link",
-            });
-            return {
-              paid: true,
-              payment_status: "PAID",
-              order_id: order.id,
-              order_number: orderNumber,
-              amount: orderTotal,
-              razorpay_payment_id: successful?.id || plink.id,
-            };
+          const linkAttemptPaise = gwResponse?.attempt_amounts?.[paymentLinkId]
+            ? Number(gwResponse.attempt_amounts[paymentLinkId])
+            : expectedPaise;
+          if (plink && linkAttemptPaise === expectedPaise && Array.isArray(plink.payments)) {
+            for (const candidate of plink.payments) {
+              const pid = candidate?.payment_id || candidate?.id;
+              if (!isRealGatewayPaymentId(pid)) continue;
+              let verifiedEntity: CapturedPaymentEntity | null =
+                typeof candidate?.amount === "number" && candidate?.status ? candidate : null;
+              if (!verifiedEntity) {
+                verifiedEntity = await razorpayGateway.fetchPayment(pid).catch(() => null);
+              }
+              if (matchesCapturedAmountAndCurrency(verifiedEntity, expectedPaise, expectedCurrency)) {
+                await this.finalizePaymentAsPaid({
+                  payment: existingPayment,
+                  razorpayPaymentId: pid,
+                  gatewayResponse: { payment_link: plink, payment: verifiedEntity },
+                  source: "polling:payment_link",
+                });
+                return {
+                  paid: true,
+                  payment_status: "PAID",
+                  order_id: order.id,
+                  order_number: orderNumber,
+                  amount: orderTotal,
+                  razorpay_payment_id: pid,
+                };
+              }
+            }
           }
         } catch (err: any) {
           log.debug(`[payments] Polling payment link error: ${err?.message}`);
@@ -1061,7 +1183,9 @@ export const paymentService = {
       if (existingPayment.razorpay_order_id) {
         try {
           const rzpPayments = await razorpayGateway.fetchOrderPayments(existingPayment.razorpay_order_id);
-          const successful = rzpPayments?.items?.find((p: any) => p.status === "captured");
+          const successful = rzpPayments?.items?.find((p: any) =>
+            matchesCapturedAmountAndCurrency(p, expectedPaise, expectedCurrency)
+          );
           if (successful) {
             await this.finalizePaymentAsPaid({
               payment: existingPayment,
@@ -1099,12 +1223,29 @@ export const paymentService = {
   },
 
   async switchToCod(userId: string, orderId: string, _req: Request) {
-    const { order, isMasterOrder, userIdOwner, paymentStatus, orderTotal, orderNumber } = await this.resolveOrderContext(orderId);
+    const { order, isMasterOrder, userIdOwner, paymentStatus, orderStatus, orderTotal, orderNumber } = await this.resolveOrderContext(orderId);
     if (userIdOwner !== userId) {
       throw new ApiError(HttpStatus.FORBIDDEN, "You do not own this order.", { code: "FORBIDDEN" });
     }
-    if (paymentStatus === "PAID") {
-      throw new ApiError(HttpStatus.BAD_REQUEST, "This order is already paid.", { code: "ALREADY_PAID" });
+    if (TERMINAL_PAYMENT_STATUSES.has(paymentStatus)) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "This order is already paid or refunded.", { code: "ALREADY_PAID" });
+    }
+    if (!RETRYABLE_ORDER_STATUSES.has(orderStatus)) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        `Order cannot be switched to Cash on Delivery in status ${orderStatus}.`,
+        { code: "INVALID_ORDER_STATE" }
+      );
+    }
+    if (isMasterOrder && Array.isArray(order.orders)) {
+      const blockedSub = order.orders.find((s: any) => !RETRYABLE_ORDER_STATUSES.has(s.status));
+      if (blockedSub) {
+        throw new ApiError(
+          HttpStatus.BAD_REQUEST,
+          `Sub-order #${blockedSub.order_number} cannot be switched to Cash on Delivery in status ${blockedSub.status}.`,
+          { code: "INVALID_ORDER_STATE" }
+        );
+      }
     }
 
     // Switch payment method to COD and set order status to PENDING
@@ -1197,9 +1338,20 @@ export const paymentService = {
       ? await paymentRepo.findByMasterOrderId(order.id)
       : await paymentRepo.findByOrderId(order.id);
     if (existingPayment) {
-      await paymentRepo.updatePayment(existingPayment.id, {
-        status: "FAILED",
-        failure_reason: input.error_description || input.reason || "Payment declined/cancelled",
+      if (TERMINAL_PAYMENT_STATUSES.has(existingPayment.status)) {
+        return {
+          recorded: false,
+          order_id: order.id,
+          status: existingPayment.status,
+          advice: "Payment is already settled or refunded; failure callback was ignored.",
+        };
+      }
+      await prisma.payment.updateMany({
+        where: { id: existingPayment.id, status: { in: ["PENDING", "INITIATED", "FAILED"] } },
+        data: {
+          status: "FAILED",
+          failure_reason: input.error_description || input.reason || "Payment declined/cancelled",
+        },
       });
     }
 
@@ -1251,37 +1403,155 @@ export const paymentService = {
       throw new ApiError(HttpStatus.BAD_REQUEST, "Invalid payment signature.", { code: "INVALID_SIGNATURE" });
     }
 
-    // 2. Fetch payment entity from Razorpay API to confirm capture
-    let entity: CapturedPaymentEntity | null = null;
+    // 2. Load server-authoritative checkout session if present (F-01 / F-15)
+    const session = await prisma.checkoutSession.findUnique({
+      where: { razorpay_order_id: input.razorpay_order_id },
+    });
+    if (session && session.user_id !== userId) {
+      throw new ApiError(HttpStatus.FORBIDDEN, "You do not own this checkout session.", { code: "FORBIDDEN" });
+    }
+    if (session?.status === "CONSUMED" && session.master_order_id) {
+      const existingMaster = await findMasterOrderById(session.master_order_id);
+      if (existingMaster) {
+        return {
+          summary: { total: Number(existingMaster.total_amount) },
+          orders: (existingMaster.orders || []).map((o: any) => ({ order: o, payment: null })),
+          master_order_id: existingMaster.id,
+        };
+      }
+    }
+
+    // 3. Fail closed: BOTH payment and order entities MUST be fetched from Razorpay (F-01)
+    let entity: CapturedPaymentEntity;
+    let gatewayOrder: any;
     try {
-      entity = await razorpayGateway.fetchPayment(input.razorpay_payment_id);
+      [entity, gatewayOrder] = await Promise.all([
+        razorpayGateway.fetchPayment(input.razorpay_payment_id),
+        razorpayGateway.fetchOrder(input.razorpay_order_id),
+      ]);
     } catch (e) {
-      log.warn(`[payment] Could not fetch payment ${input.razorpay_payment_id} from Razorpay: ${String(e)}`);
+      log.error(`[payment] Failed to verify payment ${input.razorpay_payment_id} with Razorpay: ${String(e)}`);
+      throw new ApiError(
+        HttpStatus.BAD_GATEWAY,
+        "Unable to confirm payment with the payment gateway right now. Please retry shortly; if money was deducted it is safe.",
+        { code: "PAYMENT_VERIFICATION_FAILED" }
+      );
     }
 
-    if (entity) {
-      if (entity.order_id && entity.order_id !== input.razorpay_order_id) {
-        throw new ApiError(HttpStatus.BAD_REQUEST, "Payment does not belong to this checkout session.", {
-          code: "PAYMENT_ORDER_MISMATCH",
-        });
-      }
-      if (entity.status && !ACCEPTABLE_PAYMENT_STATUSES.has(entity.status)) {
-        throw new ApiError(HttpStatus.BAD_REQUEST, `Payment status is not acceptable (${entity.status}).`, {
-          code: "PAYMENT_STATUS_NOT_ACCEPTABLE",
-        });
-      }
+    if (!entity || !entity.id || !entity.order_id || typeof entity.amount !== "number" || !gatewayOrder) {
+      throw new ApiError(HttpStatus.BAD_GATEWAY, "Incomplete gateway verification data. Please retry.", {
+        code: "PAYMENT_VERIFICATION_FAILED",
+      });
+    }
+    if (entity.order_id !== input.razorpay_order_id) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment does not belong to this checkout session.", {
+        code: "PAYMENT_ORDER_MISMATCH",
+      });
+    }
+    if (entity.currency && entity.currency !== "INR") {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment currency must be INR.", {
+        code: "PAYMENT_CURRENCY_MISMATCH",
+      });
+    }
+    // F-17: Never fulfill merely authorized (uncaptured) payments
+    if (entity.status === "authorized") {
+      throw new ApiError(
+        HttpStatus.CONFLICT,
+        "Payment is authorized but not yet captured. Please wait a moment for capture confirmation.",
+        { code: "PAYMENT_PENDING_CAPTURE" }
+      );
+    }
+    if (!ACCEPTABLE_PAYMENT_STATUSES.has(entity.status ?? "")) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, `Payment status is not acceptable (${entity.status}).`, {
+        code: "PAYMENT_STATUS_NOT_ACCEPTABLE",
+      });
     }
 
-    // 3. Atomically create the Order & Payment in DB with status PAID
+    // Bind Razorpay order notes strictly to caller and intended payment_type
+    const orderNotes = gatewayOrder.notes ?? {};
+    if (orderNotes.user_id && orderNotes.user_id !== userId) {
+      throw new ApiError(HttpStatus.FORBIDDEN, "This payment belongs to a different account.", {
+        code: "FORBIDDEN",
+      });
+    }
+
+    const effectivePayload: InitiateCheckoutPaymentBody = session
+      ? (session.checkout_payload as unknown as InitiateCheckoutPaymentBody)
+      : input.checkout_payload;
+    const expectedPaymentType = session?.payment_type ?? effectivePayload.payment_type ?? "FULL";
+    if (orderNotes.payment_type && orderNotes.payment_type !== expectedPaymentType) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment type mismatch for this checkout session.", {
+        code: "PAYMENT_TYPE_MISMATCH",
+      });
+    }
+
+    // Compute authoritative expected amount in paise BEFORE touching cart or committing orders
+    let expectedPaise: number;
+    if (session) {
+      expectedPaise = session.expected_amount_paise;
+    } else {
+      const computed = await checkoutService.computeOnlinePaymentAmount(userId, effectivePayload);
+      expectedPaise = computed.amountPaise;
+    }
+
+    if (entity.amount !== expectedPaise || gatewayOrder.amount !== expectedPaise) {
+      if (session) {
+        await prisma.checkoutSession.updateMany({
+          where: { id: session.id, status: { in: ["CREATED", "CAPTURE_ORPHANED"] } },
+          data: {
+            status: "MISMATCH_REVIEW",
+            razorpay_payment_id: input.razorpay_payment_id,
+            failure_reason: `Amount mismatch: expected ${expectedPaise} paise, received payment=${entity.amount} / order=${gatewayOrder.amount}`,
+          },
+        });
+      }
+      log.error("[ALERT][PAYMENT_MISMATCH] Captured payment amount differs from server checkout total", {
+        userId,
+        razorpayOrderId: input.razorpay_order_id,
+        razorpayPaymentId: input.razorpay_payment_id,
+        expectedPaise,
+        paymentAmountPaise: entity.amount,
+        orderAmountPaise: gatewayOrder.amount,
+      });
+      await auditService.record(
+        {
+          userId,
+          actorType: "system",
+          action: AUDIT_ACTIONS.PAYMENT_VERIFIED,
+          entityType: "checkout_session",
+          entityId: session?.id ?? input.razorpay_order_id,
+          newValues: {
+            status: "MISMATCH_REVIEW",
+            razorpay_order_id: input.razorpay_order_id,
+            razorpay_payment_id: input.razorpay_payment_id,
+            expected_paise: expectedPaise,
+            received_payment_paise: entity.amount,
+            received_order_paise: gatewayOrder.amount,
+          },
+        },
+        req
+      );
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        "Paid amount does not match your order total. Your payment has been logged for manual review.",
+        { code: "PAYMENT_AMOUNT_MISMATCH" }
+      );
+    }
+
+    // 4. Atomically create the Order & Payment in DB with status PAID
     return checkoutService.placeOrderWithVerifiedPayment(
       userId,
-      input.checkout_payload,
+      effectivePayload,
       {
         razorpay_order_id: input.razorpay_order_id,
         razorpay_payment_id: input.razorpay_payment_id,
         razorpay_signature: input.razorpay_signature,
       },
-      req
+      req,
+      {
+        checkoutSessionId: session?.id,
+        expectedAmountPaise: expectedPaise,
+      }
     );
   },
 };

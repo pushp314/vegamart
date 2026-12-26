@@ -1438,6 +1438,60 @@ export const checkoutService = {
     return { summary, orders: serializedOrders, master_order_id: outMasterOrderId };
   },
 
+  async computeOnlinePaymentAmount(
+    userId: string,
+    input: {
+      vendor_id?: string;
+      address_id: string;
+      coupon_code?: string;
+      delivery_slot?: string;
+      payment_type?: "FULL" | "ADVANCE";
+      items: Array<{
+        product_id: string;
+        quantity: number;
+        selected_unit?: string;
+        selected_image_id?: string | null;
+        selected_image_url?: string | null;
+      }>;
+    },
+  ): Promise<{ summary: CheckoutSummary; totalToCharge: number; amountPaise: number; paymentType: "FULL" | "ADVANCE" }> {
+    const previewCart = await cartFromItems(userId, input.items);
+    if (input.vendor_id) {
+      const itemVendorIds = Array.from(
+        new Set(previewCart.items.map((item) => item.product.vendor_id).filter(Boolean)),
+      );
+      await assertStoreScopedCheckout(input.vendor_id, itemVendorIds);
+    }
+    const groups = groupByVendor(previewCart);
+    const summary = await this.buildSummary(previewCart, groups, input, userId);
+
+    let totalToCharge = summary.total;
+    const paymentType = input.payment_type ?? "FULL";
+    if (summary.groups.length === 1 && summary.groups[0]?.delivery_configs) {
+      const configs = summary.groups[0].delivery_configs;
+      if (configs) {
+        const deliveryInfo = getDeliveryOptionConfig(input.delivery_slot, configs);
+        const optConfig = deliveryInfo.config;
+        if (paymentType === "ADVANCE" && optConfig.advance_payment_enabled) {
+          const advancePct = optConfig.advance_percentage || 20;
+          totalToCharge =
+            advancePct <= 0 || advancePct >= 100
+              ? summary.total
+              : Math.max(1, Math.round(summary.total * (advancePct / 100) * 100) / 100);
+        }
+      }
+    }
+    if (totalToCharge > 0 && totalToCharge < 1) {
+      totalToCharge = 1;
+    }
+    return {
+      summary,
+      totalToCharge,
+      amountPaise: Math.round(totalToCharge * 100),
+      paymentType,
+    };
+  },
+
   async initiateOnlinePayment(
     userId: string,
     input: {
@@ -1523,14 +1577,28 @@ export const checkoutService = {
     }
 
     const receipt = `rcpt_${generateOrderNumber()}`;
+    const expectedAmountPaise = Math.round(totalToCharge * 100);
     const gatewayOrder = await razorpayGateway.createOrder({
-      amountPaise: Math.round(totalToCharge * 100),
+      amountPaise: expectedAmountPaise,
       currency: DEFAULT_CURRENCY,
       receipt,
       notes: {
         user_id: userId,
         delivery_slot: input.delivery_slot || "",
         payment_type: paymentType,
+      },
+    });
+
+    await prisma.checkoutSession.create({
+      data: {
+        user_id: userId,
+        razorpay_order_id: gatewayOrder.id,
+        expected_amount_paise: expectedAmountPaise,
+        currency: DEFAULT_CURRENCY,
+        payment_type: paymentType,
+        checkout_payload: input as any,
+        status: "CREATED",
+        expires_at: new Date(Date.now() + 2 * 60 * 60 * 1000),
       },
     });
 
@@ -1566,7 +1634,11 @@ export const checkoutService = {
       razorpay_payment_id: string;
       razorpay_signature: string;
     },
-    req: Request
+    req: Request,
+    options?: {
+      checkoutSessionId?: string;
+      expectedAmountPaise?: number;
+    }
   ): Promise<CheckoutResult> {
     if (input.vendor_id) {
       const previewCart = await cartFromItems(userId, input.items);
@@ -1747,6 +1819,14 @@ export const checkoutService = {
         }
       }
       if (masterAmountToCharge > 0 && masterAmountToCharge < 1) { masterAmountToCharge = 1; }
+      const masterAmountPaise = Math.round(masterAmountToCharge * 100);
+      if (options?.expectedAmountPaise !== undefined && masterAmountPaise !== options.expectedAmountPaise) {
+        throw new ApiError(
+          HttpStatus.BAD_REQUEST,
+          "Computed order total changed from verified payment amount. Manual review required.",
+          { code: "PAYMENT_AMOUNT_MISMATCH" }
+        );
+      }
 
       const paymentRecord = await paymentRepo.createForOrder({
         master_order_id: masterOrder.id,
@@ -1757,6 +1837,17 @@ export const checkoutService = {
       }, tx);
 
       await paymentRepo.claimAsPaid(paymentRecord.id, { razorpay_payment_id: verifiedPayment.razorpay_payment_id, razorpay_signature: verifiedPayment.razorpay_signature }, tx);
+
+      if (options?.checkoutSessionId) {
+        await tx.checkoutSession.updateMany({
+          where: { id: options.checkoutSessionId, status: { in: ["CREATED", "CAPTURE_ORPHANED"] } },
+          data: {
+            status: "CONSUMED",
+            master_order_id: masterOrder.id,
+            razorpay_payment_id: verifiedPayment.razorpay_payment_id,
+          },
+        });
+      }
 
       for (let i = 0; i < serializedOrders.length; i++) {
         serializedOrders[i]!.payment = { ...paymentRecord, status: "PAID" } as any;

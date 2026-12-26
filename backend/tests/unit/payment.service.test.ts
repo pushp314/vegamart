@@ -5,10 +5,12 @@ import { realtime } from "../../src/realtime/realtime";
 jest.mock("../../src/database/prisma", () => ({
   __esModule: true,
   default: {
+    $transaction: jest.fn(async (fn: any) => fn(require("../../src/database/prisma").default)),
     masterOrder: { findUnique: jest.fn(), update: jest.fn() },
     order: { findUnique: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
     transaction: { create: jest.fn() },
     deliveryProfile: { findUnique: jest.fn() },
+    checkoutSession: { findUnique: jest.fn(), updateMany: jest.fn() },
   },
 }));
 
@@ -273,14 +275,25 @@ describe("payment service - verifyPayment", () => {
     expect(result.payment.status).toBe("PAID");
     expect(payRepo.claimAsPaid).toHaveBeenCalledWith(
       "pay-1",
-      expect.objectContaining({ razorpay_payment_id: "rzp-pay-1", razorpay_signature: "good" })
+      expect.objectContaining({ razorpay_payment_id: "rzp-pay-1", razorpay_signature: "good" }),
+      expect.anything()
     );
-    expect(orderRepoMock.updateOrder).toHaveBeenCalledWith("order-1", {
-      payment_status: "PAID",
-      payment_method: "RAZORPAY",
+    expect(orderRepoMock.updateOrder).toHaveBeenCalledWith(
+      "order-1",
+      {
+        payment_status: "PAID",
+        payment_method: "RAZORPAY",
+      },
+      expect.anything()
+    );
+    expect(orderRepoMock.updateOrderStatus).toHaveBeenCalledWith(
+      "order-1",
+      expect.objectContaining({ status: "CONFIRMED" }),
+      expect.anything()
+    );
+    expect(prisma.transaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 240, reference: "rzp-pay-1" }),
     });
-    expect(orderRepoMock.updateOrderStatus).toHaveBeenCalledWith("order-1", expect.objectContaining({ status: "CONFIRMED" }));
-    expect(txRepo.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 240, reference: "rzp-pay-1" }));
     expect(notificationService.vendor).toHaveBeenCalledWith(
       "vendor-user-1",
       expect.stringContaining("New Paid Order Received"),
@@ -412,12 +425,18 @@ describe("payment service - webhook", () => {
 
     const body = JSON.stringify({
       event: "payment.captured",
-      payload: { payment: { entity: capturedEntity() } },
+      payload: { payment: { entity: capturedEntity({ id: "pay_webhook123" }) } },
     });
     const result = await paymentService.handleWebhook(body, "sig", mockReq);
     expect(result.handled).toBe("payment.captured");
-    expect(txRepo.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 240, reference: "rzp-pay-1" }));
-    expect(orderRepoMock.updateOrderStatus).toHaveBeenCalledWith("order-1", expect.objectContaining({ status: "CONFIRMED" }));
+    expect(prisma.transaction.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 240, reference: "pay_webhook123" }),
+    });
+    expect(orderRepoMock.updateOrderStatus).toHaveBeenCalledWith(
+      "order-1",
+      expect.objectContaining({ status: "CONFIRMED" }),
+      expect.anything()
+    );
     expect(invRepo.reserveQuantityFromOrder).not.toHaveBeenCalled();
   });
 
