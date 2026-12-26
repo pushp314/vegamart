@@ -100,39 +100,57 @@ function NotificationsPage() {
     data: n.data || null,
   }));
 
-  const markReadMutation = useMutation<unknown, unknown, NotificationItem>({
-    mutationFn: (n: NotificationItem): Promise<unknown> => {
+  const markReadMutation = useMutation<unknown, Error, NotificationItem>({
+    mutationFn: async (n: NotificationItem): Promise<unknown> => {
       addLocallyReadId(n.id);
-      queryClient.setQueryData<BackendNotification[]>(["notifications"], (old = []) =>
-        old.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)),
+      queryClient.setQueryData<{ success?: boolean; data?: BackendNotification[] }>(
+        ["notifications"],
+        (old) =>
+          old && Array.isArray(old.data)
+            ? { ...old, data: old.data.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)) }
+            : old,
       );
       if (n.source === "announcement") {
-        return Promise.resolve();
+        return { success: true };
       }
-      return api.put(`/notifications/${n.id}/read`);
+      const res = await api.put(`/notifications/${n.id}/read`);
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to mark notification as read");
+      }
+      return res;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["notifications", "unread-count"] });
       queryClient.invalidateQueries({ queryKey: ["notifications", "global-alert-feed"] });
     },
+    onError: (err) => toast.error(err.message || "Failed to update notification"),
   });
 
   const markAllReadMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       markAllLocallyRead(notifications.map((n) => n.id));
-      queryClient.setQueryData<BackendNotification[]>(["notifications"], (old = []) =>
-        (old || []).map((x) => ({ ...x, is_read: true })),
+      queryClient.setQueryData<{ success?: boolean; data?: BackendNotification[] }>(
+        ["notifications"],
+        (old) =>
+          old && Array.isArray(old.data)
+            ? { ...old, data: old.data.map((x) => ({ ...x, is_read: true })) }
+            : old,
       );
-      return api.put("/notifications/read-all");
+      const res = await api.put("/notifications/read-all");
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to mark all notifications as read");
+      }
+      return res;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["notifications", "unread-count"] });
       queryClient.invalidateQueries({ queryKey: ["notifications", "global-alert-feed"] });
-      queryClient.setQueryData(["notifications", "unread-count"], { count: 0 });
+      queryClient.setQueryData(["notifications", "unread-count"], 0);
       toast.success("All notifications marked as read");
     },
+    onError: (err: Error) => toast.error(err.message || "Failed to mark all as read"),
   });
 
   const markAllRead = () => {

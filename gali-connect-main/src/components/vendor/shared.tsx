@@ -15,13 +15,20 @@ export function EmptyState({ icon: Icon, title, desc }: any) {
 }
 
 export function VendorKYCForm({ vendor, initialData, onSuccess }: any) {
-  const [docType, setDocType] = useState(initialData?.document_type || "Aadhaar");
-  const [docNum, setDocNum] = useState(initialData?.document_number || "");
-  const [fssai, setFssai] = useState(initialData?.fssai_license || "");
-  const [gst, setGst] = useState(initialData?.gst_number || "");
+  const docs = initialData?.documents || initialData || {};
+  const [docType, setDocType] = useState(docs?.document_type || "Aadhaar");
+  const [docNum, setDocNum] = useState(docs?.document_number || "");
+  const [fssai, setFssai] = useState(docs?.fssai_license || "");
+  const [gst, setGst] = useState(docs?.gst_number || "");
 
   const mutation = useMutation({
-    mutationFn: (data: any) => api.post("/vendors/me/kyc", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/vendors/me/kyc", data);
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to submit KYC");
+      }
+      return res;
+    },
     onSuccess: () => {
       toast.success("KYC documents submitted successfully");
       onSuccess();
@@ -54,7 +61,7 @@ export function VendorKYCForm({ vendor, initialData, onSuccess }: any) {
         </p>
       </div>
 
-      {initialData?.status === "rejected" && (
+      {String(initialData?.status || "").toLowerCase() === "rejected" && (
         <div className="rounded-2xl bg-rose-500/10 p-4 border border-rose-200 space-y-2">
           <div className="font-bold text-rose-800 text-xs inline-flex items-center gap-1.5">
             <Ban className="h-4 w-4" /> Previous KYC Rejected

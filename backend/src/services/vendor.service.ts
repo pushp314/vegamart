@@ -61,6 +61,26 @@ import {
   resolveVendorCategoryAssignment,
 } from "../utils/category-filter";
 
+const PRIVATE_VENDOR_FIELDS = [
+  "bank_account_number",
+  "bank_ifsc",
+  "bank_account_holder_name",
+  "bank_name",
+  "upi_id",
+  "razorpay_account_id",
+  "payout_enabled",
+  "commission_rate",
+  "rejection_reason",
+] as const;
+
+export function sanitizePublicVendor<T extends Record<string, any>>(vendor: T): T {
+  const copy: Record<string, any> = { ...vendor };
+  for (const field of PRIVATE_VENDOR_FIELDS) {
+    delete copy[field];
+  }
+  return copy as T;
+}
+
 export function enrichVendor(vendor: vendorRepo.VendorRow): vendorRepo.VendorRow {
   const availability = calculateStoreAvailability(vendor);
   const resolvedCategory = vendor.vendor_category?.name ?? vendor.category;
@@ -663,11 +683,11 @@ export const vendorService = {
 
     if (!cacheable) {
       const { rows, total } = await load();
-      return { rows: dedupeById(rows).map(enrichVendor), total, page, perPage };
+      return { rows: dedupeById(rows).map(enrichVendor).map(sanitizePublicVendor), total, page, perPage };
     }
 
     const cached = await cacheService.remember<{ rows: vendorRepo.VendorRow[]; total: number }>("vendor", key, load);
-    return { rows: dedupeById(cached?.rows ?? []).map(enrichVendor), total: cached?.total ?? 0, page, perPage };
+    return { rows: dedupeById(cached?.rows ?? []).map(enrichVendor).map(sanitizePublicVendor), total: cached?.total ?? 0, page, perPage };
   },
 
   async nearby(
@@ -745,7 +765,7 @@ export const vendorService = {
         }
         seenVendorIds.add(vendor.id);
         results.push({
-          vendor: enriched,
+          vendor: sanitizePublicVendor(enriched),
           distance_km: Math.round(coverage.distanceKm * 100) / 100,
           latitude: coords.latitude!,
           longitude: coords.longitude!,
@@ -769,12 +789,12 @@ export const vendorService = {
   async getById(id: string): Promise<vendorRepo.VendorRow> {
     const vendor = await cacheService.remember<vendorRepo.VendorRow>("vendor", `detail:${id}`, async () => {
       const found = await vendorRepo.findById(id);
-      if (!found) {
+      if (!found || found.status !== VendorStatus.APPROVED) {
         throw new ApiError(HttpStatus.NOT_FOUND, "Vendor not found.", { code: "NOT_FOUND" });
       }
       return found;
     });
-    return enrichVendor(vendor as vendorRepo.VendorRow);
+    return sanitizePublicVendor(enrichVendor(vendor as vendorRepo.VendorRow));
   },
 
   async getBySlug(slug: string): Promise<vendorRepo.VendorRow> {
@@ -785,7 +805,7 @@ export const vendorService = {
       }
       return found;
     });
-    return enrichVendor(vendor as vendorRepo.VendorRow);
+    return sanitizePublicVendor(enrichVendor(vendor as vendorRepo.VendorRow));
   },
 
   async getManifestBySlug(slug: string): Promise<VendorWebAppManifest> {

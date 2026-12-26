@@ -7,8 +7,8 @@ import { ROLES } from "../../constants/roles";
 
 const router = Router();
 
-// M-04: Restrict /metrics to admins in production.
-if (process.env.NODE_ENV === "production") {
+// M-04: Restrict /metrics to admins outside local dev/test (incl. staging & production).
+if (process.env.NODE_ENV !== "development" && process.env.NODE_ENV !== "test") {
   router.get("/metrics", authenticate, requireRole(ROLES.ADMIN, ROLES.SUPER_ADMIN), metricsSnapshot);
 } else {
   router.get("/metrics", metricsSnapshot);

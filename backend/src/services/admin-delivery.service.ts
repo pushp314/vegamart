@@ -237,6 +237,18 @@ export const adminDeliveryService = {
       is_verified: decision === "approve",
       ...(decision === "reject" ? { rejection_reason: reason } : { rejection_reason: null }),
     });
+    // Sync KYC record state so delivery KYC review reflects the admin decision.
+    if (typeof (prisma as any).kycRecord?.updateMany === "function") {
+      await (prisma as any).kycRecord.updateMany({
+        where: { entity_type: "DELIVERY_PARTNER", entity_id: id },
+        data: {
+          status: decision === "approve" ? "APPROVED" : "REJECTED",
+          verified_by: adminUserId,
+          verified_at: new Date(),
+          rejection_reason: decision === "reject" ? reason : null,
+        },
+      }).catch(() => {});
+    }
     await auditService.record(
       {
         userId: adminUserId,

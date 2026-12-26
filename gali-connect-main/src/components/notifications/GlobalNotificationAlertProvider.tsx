@@ -163,8 +163,19 @@ export function GlobalNotificationAlertProvider({
     if (!activeNotification) return;
     const currentId = activeNotification.id;
 
-    // Optimistically advance queue
+    // Optimistically advance queue & persist announcement dismissal so it does not loop back.
     setNotificationQueue((prev) => prev.filter((n) => n.id !== currentId));
+    if (activeNotification.source === "announcement" && typeof window !== "undefined") {
+      try {
+        const key = "vegamart_read_notifications";
+        const existing = JSON.parse(localStorage.getItem(key) || "[]") as string[];
+        if (!existing.includes(currentId)) {
+          localStorage.setItem(key, JSON.stringify([...existing, currentId].slice(-200)));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
 
     try {
       if (activeNotification.source !== "announcement") {
@@ -180,6 +191,18 @@ export function GlobalNotificationAlertProvider({
 
   // Mark all unread notifications as read and clear queue
   const dismissAllNotifications = useCallback(async () => {
+    if (typeof window !== "undefined") {
+      try {
+        const key = "vegamart_read_notifications";
+        const existing = JSON.parse(localStorage.getItem(key) || "[]") as string[];
+        const annIds = notificationQueue.filter((n) => n.source === "announcement").map((n) => n.id);
+        if (annIds.length > 0) {
+          localStorage.setItem(key, JSON.stringify(Array.from(new Set([...existing, ...annIds])).slice(-200)));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setNotificationQueue([]);
 
     try {
@@ -187,11 +210,11 @@ export function GlobalNotificationAlertProvider({
       queryClient.invalidateQueries({ queryKey: ["notifications"] });
       queryClient.invalidateQueries({ queryKey: ["notifications", "unread-count"] });
       queryClient.invalidateQueries({ queryKey: ["notifications", "global-alert-feed"] });
-      queryClient.setQueryData(["notifications", "unread-count"], { count: 0 });
+      queryClient.setQueryData(["notifications", "unread-count"], 0);
     } catch (e) {
       console.warn("Could not mark all notifications read", e);
     }
-  }, [queryClient]);
+  }, [notificationQueue, queryClient]);
 
   // Test alert trigger
   const triggerTestAlert = useCallback(

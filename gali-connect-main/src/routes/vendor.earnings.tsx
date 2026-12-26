@@ -63,7 +63,7 @@ function VendorEarningsPage() {
       ),
     enabled: !!vendor?.id && vendor?.status?.toUpperCase() === "APPROVED",
   });
-  const earnings = earningsRes?.data?.data || {};
+  const earnings = earningsRes?.data?.data || earningsRes?.data || {};
 
   const availableBalance = Number(wallet.available_balance ?? earnings.total_payout ?? 0);
   const pendingEscrow = Number(wallet.pending_escrow ?? earnings.pending_payout ?? 0);

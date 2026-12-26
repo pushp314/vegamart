@@ -3,6 +3,7 @@ import { uploadService } from "../../src/services/upload.service";
 jest.mock("../../src/database/prisma", () => ({
   __esModule: true,
   default: {
+    user: { findUnique: jest.fn().mockResolvedValue(null) },
     productImage: { findFirst: jest.fn() },
     vendorProfile: { findFirst: jest.fn() },
   },
@@ -40,7 +41,7 @@ const mockUpload = r2.uploadObject as jest.Mock;
 const mockDelete = r2.deleteObject as jest.Mock;
 const mockValidate = fileValidation.validateUpload as jest.Mock;
 
-const mockReq = { user: { id: "user-1" } } as any;
+const mockReq = { user: { id: "user-1", role: "vendor" } } as any;
 
 describe("upload service", () => {
   beforeEach(() => {
@@ -107,5 +108,19 @@ describe("upload service", () => {
       uploadService.deleteFile("user-other", "products/abc.png", { user: { id: "user-other", role: "vendor" } } as any)
     ).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
     expect(mockDelete).not.toHaveBeenCalled();
+  });
+
+  it("forbids customers from uploading images to vendor/admin folders", async () => {
+    await expect(
+      uploadService.uploadImage(
+        "cust-1",
+        "products",
+        "image/png",
+        Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        "photo.png",
+        { user: { id: "cust-1", role: "customer" } } as any
+      )
+    ).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+    expect(mockUpload).not.toHaveBeenCalled();
   });
 });

@@ -72,13 +72,23 @@ export function OrderInvoiceModal({
         .map((el) => el.outerHTML)
         .join("\n");
 
+      const escapeTitle = (val: unknown) =>
+        String(val ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      const safeTitle = escapeTitle(title || (isVendorSlip ? "Packing Slip" : "Tax Invoice"));
+      const safeOrdNo = escapeTitle(ordNo);
+
       doc.open();
       doc.write(`
         <!DOCTYPE html>
         <html>
           <head>
             <meta charset="utf-8" />
-            <title>${title || (isVendorSlip ? "Packing Slip" : "Tax Invoice")} - #${ordNo}</title>
+            <title>${safeTitle} - #${safeOrdNo}</title>
             ${styles}
             <style>
               @page {

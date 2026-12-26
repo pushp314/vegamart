@@ -823,16 +823,7 @@ export const deliveryService = {
       }
     }) : [];
 
-    if ((!rows || rows.length === 0) && prisma.order?.findMany) {
-      const legacyOrders = await prisma.order.findMany();
-      if (legacyOrders?.length) {
-        rows = legacyOrders.map((o: any) => ({
-          ...o,
-          orders: [o],
-          customer: o.customer ?? o.user ?? null,
-        }));
-      }
-    }
+    // Security fix: Never fall back to an unbounded prisma.order.findMany() query.
 
     const mapItemWithImage = (it: any) => ({
       ...it,
@@ -885,9 +876,15 @@ export const deliveryService = {
            delivery_note: o.delivery_note,
            items: (o.items || []).map(mapItemWithImage),
         })),
-        customer: m.customer,
-        user: m.customer,
-        address: m.address,
+        customer: m.customer ? { id: m.customer.id, name: "Customer", phone: null, avatar_url: null } : null,
+        user: m.customer ? { id: m.customer.id, name: "Customer", phone: null, avatar_url: null } : null,
+        address: m.address
+          ? {
+              city: m.address.city ?? null,
+              state: m.address.state ?? null,
+              pincode: m.address.pincode ?? null,
+            }
+          : null,
       };
     });
   },
@@ -990,9 +987,15 @@ export const deliveryService = {
            delivery_note: o.delivery_note,
            items: (o.items || []).map(mapItemWithImage),
         })),
-        customer: m.customer,
-        user: m.customer,
-        address: m.address,
+        customer: m.customer ? { id: m.customer.id, name: "Customer", phone: null, avatar_url: null } : null,
+        user: m.customer ? { id: m.customer.id, name: "Customer", phone: null, avatar_url: null } : null,
+        address: m.address
+          ? {
+              city: m.address.city ?? null,
+              state: m.address.state ?? null,
+              pincode: m.address.pincode ?? null,
+            }
+          : null,
       };
     });
   },
@@ -1865,9 +1868,9 @@ export const deliveryService = {
           select: { name: true, phone: true },
         }).catch(() => null)
       : null;
-    // M-09: Never expose customer phone numbers to unassigned delivery partners.
+    // M-09: Never expose customer PII or exact doorstep coordinates/address to unassigned delivery partners.
     const customerPhone = isUnassignedRider ? null : (address?.phone || customer?.phone || null);
-    const customerName = customer?.name || "Customer";
+    const customerName = isUnassignedRider ? "Customer" : (customer?.name || "Customer");
     
     const firstOrder = masterOrder.orders[0];
     const tracking = firstOrder ? await prisma.deliveryTracking.findUnique({ where: { order_id: firstOrder.id } }) : null;
@@ -1946,23 +1949,29 @@ export const deliveryService = {
       customer_phone: customerPhone,
       customer_name: customerName,
       delivery_location: {
-        lat: address?.latitude ?? null,
-        lng: address?.longitude ?? null,
-        address: address?.full_address ?? [address?.landmark, address?.city, address?.pincode].filter(Boolean).join(", "),
-        landmark: address?.landmark ?? null,
-        exact_location: address?.exact_location ?? null,
+        lat: isUnassignedRider ? null : (address?.latitude ?? null),
+        lng: isUnassignedRider ? null : (address?.longitude ?? null),
+        address: isUnassignedRider
+          ? [address?.city, address?.state, address?.pincode].filter(Boolean).join(", ")
+          : (address?.full_address ?? [address?.landmark, address?.city, address?.pincode].filter(Boolean).join(", ")),
+        landmark: isUnassignedRider ? null : (address?.landmark ?? null),
+        exact_location: isUnassignedRider ? null : (address?.exact_location ?? null),
         city: address?.city ?? null,
         state: address?.state ?? null,
         pincode: address?.pincode ?? null,
-        map_url: address?.map_url || (address?.latitude && address?.longitude ? `https://www.google.com/maps?q=${address.latitude},${address.longitude}` : null),
+        map_url: isUnassignedRider
+          ? null
+          : (address?.map_url || (address?.latitude && address?.longitude ? `https://www.google.com/maps?q=${address.latitude},${address.longitude}` : null)),
         phone: customerPhone,
         name: customerName,
       },
-      dropoff_lat: address?.latitude ?? null,
-      dropoff_lng: address?.longitude ?? null,
-      dropoff_address: address?.full_address ?? [address?.landmark, address?.city, address?.pincode].filter(Boolean).join(", "),
-      dropoff_landmark: address?.landmark ?? null,
-      dropoff_exact_location: address?.exact_location ?? null,
+      dropoff_lat: isUnassignedRider ? null : (address?.latitude ?? null),
+      dropoff_lng: isUnassignedRider ? null : (address?.longitude ?? null),
+      dropoff_address: isUnassignedRider
+        ? [address?.city, address?.state, address?.pincode].filter(Boolean).join(", ")
+        : (address?.full_address ?? [address?.landmark, address?.city, address?.pincode].filter(Boolean).join(", ")),
+      dropoff_landmark: isUnassignedRider ? null : (address?.landmark ?? null),
+      dropoff_exact_location: isUnassignedRider ? null : (address?.exact_location ?? null),
       dropoff_city: address?.city ?? null,
       driver: driverInfo,
       driver_info: driverInfo,
@@ -2226,17 +2235,22 @@ export const deliveryService = {
       orderBy: { created_at: "desc" },
     });
 
+    const sanitizeCsvCell = (value: unknown): string => {
+      const raw = String(value ?? "");
+      const safe = /^\s*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ["Date", "Order Number", "Transaction Type", "Delivery Fee (INR)", "Status", "Reference"];
     const rows = earnings.map((e) => [
-      `"${new Date(e.created_at).toISOString()}"`,
-      `"${e.order?.order_number || ""}"`,
-      `"${e.type}"`,
+      sanitizeCsvCell(new Date(e.created_at).toISOString()),
+      sanitizeCsvCell(e.order?.order_number || ""),
+      sanitizeCsvCell(e.type),
       Number(e.amount).toFixed(2),
-      `"${e.status}"`,
-      `"${e.reference_id || ""}"`,
+      sanitizeCsvCell(e.status),
+      sanitizeCsvCell(e.reference_id || ""),
     ]);
 
-    return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    return [headers.map(sanitizeCsvCell).join(","), ...rows.map((r) => r.join(","))].join("\n");
   },
 
   /**

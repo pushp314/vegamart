@@ -13,6 +13,34 @@ if (!fs.existsSync(logDir)) {
   fs.mkdirSync(logDir, { recursive: true });
 }
 
+const SENSITIVE_KEY_RE =
+  /^(authorization|cookie|set-cookie|password|password_hash|token|access_token|refresh_token|secret|jwt|otp|api_key|apikey|signature|bank_account_number|upi_id)$/i;
+
+function redactValue(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Error) return value;
+  if (seen.has(value as object)) return "[Circular]";
+  seen.add(value as object);
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, seen));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = SENSITIVE_KEY_RE.test(k) ? "[REDACTED]" : redactValue(v, seen);
+  }
+  return out;
+}
+
+const redactSecrets = winston.format((info) => {
+  for (const key of Object.keys(info)) {
+    if (key === "level" || key === "message" || key === "timestamp") continue;
+    info[key] = SENSITIVE_KEY_RE.test(key) ? "[REDACTED]" : redactValue(info[key]);
+  }
+  return info;
+});
+
 const consoleFormat = printf(
   ({ level, message, timestamp: ts, requestId, context, security_event, ...meta }) => {
     const req = requestId ? ` [${requestId}]` : "";
@@ -26,6 +54,7 @@ const consoleFormat = printf(
 const jsonFormat = combine(
   timestamp(),
   errors({ stack: true }),
+  redactSecrets(),
   json()
 );
 

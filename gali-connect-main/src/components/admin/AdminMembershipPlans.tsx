@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus, Edit2, Trash2, Loader2, Crown, Check } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -206,6 +206,9 @@ function PlanFormModal({
   const [featuresText, setFeaturesText] = useState(
     (Array.isArray(plan?.features) ? plan.features : []).join("\n"),
   );
+  useEffect(() => {
+    setFeaturesText((Array.isArray(plan?.features) ? plan.features : []).join("\n"));
+  }, [plan, open]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

@@ -26,7 +26,7 @@ router.post(
       id: "anonymous",
       email: "guest@galiconnect.local",
       name: "Guest",
-      role: "customer",
+      role: "guest",
       role_id: "",
       permissions: [],
       vendor_id: null,

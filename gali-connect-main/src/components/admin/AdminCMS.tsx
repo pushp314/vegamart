@@ -420,17 +420,29 @@ export function AdminCMS() {
 
   // Announcement Mutations
   const createAnnouncementMutation = useMutation({
-    mutationFn: (data: any) => api.post("/admin/announcements", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/admin/announcements", { ...data, publish: data.publish ?? true });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to create announcement");
+      }
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminAnnouncements"] });
-      toast.success("Announcement created");
+      toast.success("Announcement published");
       setIsAnnouncementModalOpen(false);
     },
     onError: (err: any) => toast.error(err?.message || "Failed to create announcement"),
   });
 
   const deleteAnnouncementMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/announcements/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/announcements/${id}`);
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to delete announcement");
+      }
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminAnnouncements"] });
       toast.success("Announcement deleted");

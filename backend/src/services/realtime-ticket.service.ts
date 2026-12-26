@@ -6,8 +6,14 @@ import type { JwtAccessPayload } from "../types";
 
 const TICKET_PREFIX = "vegamart:ws_ticket:";
 const TICKET_TTL_SECONDS = 30;
+const GETDEL_LUA = "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v;";
 
-export async function createRealtimeTicket(user: { id: string; role: string; email?: string }): Promise<string> {
+export async function createRealtimeTicket(user: {
+  id: string;
+  role: string;
+  email?: string;
+  session_id?: string | null;
+}): Promise<string> {
   const ticket = crypto.randomBytes(24).toString("hex");
   const key = `${TICKET_PREFIX}${ticket}`;
   const payload: JwtAccessPayload = {
@@ -15,6 +21,7 @@ export async function createRealtimeTicket(user: { id: string; role: string; ema
     email: user.email || "",
     role: user.role as any,
     type: "access",
+    ...(user.session_id ? { session_id: user.session_id } : {}),
   };
   const serialized = JSON.stringify(payload);
 
@@ -42,9 +49,9 @@ export async function consumeRealtimeTicket(ticket: string): Promise<JwtAccessPa
 
   if (isRedisAvailable() && redis) {
     try {
-      const data = await redis.get(key);
+      // Atomic GET+DEL so concurrent upgrade attempts can never reuse the same ticket.
+      const data = (await redis.eval(GETDEL_LUA, 1, key)) as string | null;
       if (data) {
-        await redis.del(key);
         return JSON.parse(data) as JwtAccessPayload;
       }
     } catch (err) {

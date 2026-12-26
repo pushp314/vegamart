@@ -38,7 +38,21 @@ export const uploadService = {
       }
     }
 
-    const key = buildObjectKey(folder, originalName);
+    const userRole = (req.user?.role || "").toLowerCase();
+    const isAdmin = userRole === "admin" || userRole === "super_admin";
+    const isVendor = userRole === "vendor";
+    if (!isAdmin && !isVendor && folder !== "profiles") {
+      throw new ApiError(HttpStatus.FORBIDDEN, "You may only upload profile images to the profiles folder.", {
+        code: "FORBIDDEN",
+      });
+    }
+    if (isVendor && !isAdmin && (folder === "cms" || folder === "hero" || folder === "ads" || folder === "categories")) {
+      throw new ApiError(HttpStatus.FORBIDDEN, "You do not have permission to upload to this folder.", {
+        code: "FORBIDDEN",
+      });
+    }
+
+    const key = buildObjectKey(folder, originalName, mime);
     const url = await uploadObject({ key, body: buffer, contentType: mime });
 
     await auditService.record(
@@ -66,7 +80,7 @@ export const uploadService = {
     this.ensureFolder(folder);
     validateUpload("document", mime, buffer);
 
-    const key = buildObjectKey(folder, originalName);
+    const key = buildObjectKey(folder, originalName, mime);
     const url = await uploadObject({ key, body: buffer, contentType: mime });
 
     await auditService.record(
@@ -94,7 +108,7 @@ export const uploadService = {
     this.ensureFolder(folder);
     validateUpload("video", mime, buffer);
 
-    const key = buildObjectKey(folder, originalName);
+    const key = buildObjectKey(folder, originalName, mime);
     const url = await uploadObject({ key, body: buffer, contentType: mime });
 
     await auditService.record(
@@ -112,18 +126,29 @@ export const uploadService = {
   },
 
   async deleteFile(userId: string, key: string, req: Request): Promise<void> {
-    if (!key || key.length > 500 || key.includes("..") || key.startsWith("/")) {
+    if (
+      !key ||
+      key.length > 500 ||
+      key.includes("..") ||
+      key.includes("\\") ||
+      key.startsWith("/") ||
+      !/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)+\.[a-z0-9]{1,10}$/i.test(key)
+    ) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "Invalid file key.", { code: "INVALID_FILE_KEY" });
     }
 
     const userRole = (req.user?.role || "").toLowerCase();
     const isAdmin = userRole === "admin" || userRole === "super_admin";
     if (!isAdmin) {
-      // Defense-in-depth: Ensure non-admin users only delete assets they own
-      const isUserAvatar = key.includes("avatar") && key.includes(userId);
+      const suffix = `/${key}`;
+      const ownerRecord = await prisma.user.findUnique({
+        where: { id: userId },
+        select: { avatar_url: true },
+      });
+      const isUserAvatar = Boolean(ownerRecord?.avatar_url && ownerRecord.avatar_url.endsWith(suffix));
       const isVendorAsset = await prisma.productImage.findFirst({
         where: {
-          url: { contains: key },
+          url: { endsWith: suffix },
           product: { vendor: { user_id: userId } },
         },
       });
@@ -131,8 +156,8 @@ export const uploadService = {
         where: {
           user_id: userId,
           OR: [
-            { logo_url: { contains: key } },
-            { banner_url: { contains: key } },
+            { logo_url: { endsWith: suffix } },
+            { banner_url: { endsWith: suffix } },
           ],
         },
       });

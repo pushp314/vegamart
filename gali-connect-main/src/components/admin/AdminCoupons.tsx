@@ -153,7 +153,7 @@ export function AdminCoupons() {
 
   const { data: vendorsListRes } = useQuery({
     queryKey: ["adminVendorsCompact"],
-    queryFn: () => api.get<any>("/admin/vendors?status=APPROVED&per_page=200"),
+    queryFn: () => api.get<any>("/admin/vendors?status=APPROVED&per_page=100"),
     staleTime: 60_000,
   });
   const approvedVendors: Array<{ id: string; business_name: string }> = Array.isArray(

@@ -72,14 +72,23 @@ export function AdminNotifications() {
   const pagination = announcementsRes?.pagination as PaginationMeta | undefined;
 
   const createAnnouncementMutation = useMutation({
-    mutationFn: (data: {
+    mutationFn: async (data: {
       title: string;
       body: string;
       audience: string;
-      banner_theme?: string;
-      action_url?: string;
       publish?: boolean;
-    }) => api.post("/admin/announcements", data),
+    }) => {
+      const res = await api.post("/admin/announcements", {
+        title: data.title,
+        body: data.body,
+        audience: data.audience,
+        ...(data.publish !== undefined ? { publish: data.publish } : {}),
+      });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to create announcement");
+      }
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminAnnouncements"] });
       toast.success("Broadcast announcement created & sent!");
@@ -92,15 +101,24 @@ export function AdminNotifications() {
   });
 
   const publishMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/announcements/${id}/publish`),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/announcements/${id}/publish`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to publish announcement");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminAnnouncements"] });
       toast.success("Broadcast published to users");
     },
+    onError: (err: any) => toast.error(err?.message || "Failed to publish announcement"),
   });
 
   const unpublishMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/announcements/${id}/unpublish`),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/announcements/${id}/unpublish`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to unpublish announcement");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminAnnouncements"] });
       toast.success("Broadcast unpublished");
@@ -470,8 +488,6 @@ export function AdminNotifications() {
                   title: newTitle,
                   body: newBody,
                   audience: newAudience,
-                  banner_theme: newTheme,
-                  action_url: newActionUrl || undefined,
                   publish: true,
                 })
               }

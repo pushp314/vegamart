@@ -101,7 +101,13 @@ export function AdminTrackingCredits() {
   const rawLogs: TrackingLog[] = resData?.logs || [];
 
   const syncMutation = useMutation({
-    mutationFn: () => api.post<{ syncedCount: number; creditsDeducted: number }>("/admin/tracking-credits/sync"),
+    mutationFn: async () => {
+      const res = await api.post<{ syncedCount: number; creditsDeducted: number }>("/admin/tracking-credits/sync");
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to sync tracking credits");
+      }
+      return res;
+    },
     onSuccess: (res) => {
       const data = (res.data as any)?.data || res.data;
       if (data?.syncedCount > 0) {

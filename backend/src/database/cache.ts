@@ -95,6 +95,34 @@ export const cacheService = {
     await memoryDel(fullKey);
   },
 
+  /** Atomically reads and deletes a single-use key (e.g. OAuth CSRF state). */
+  async consume<T>(namespace: string, key: string): Promise<T | null> {
+    const fullKey = buildKey(namespace, key);
+    if (isRedisAvailable() && redis) {
+      try {
+        const script = "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v;";
+        const raw = (await redis.eval(script, 1, fullKey)) as string | null;
+        if (raw !== null && raw !== undefined) {
+          recordCacheAccess(true);
+          return deserialize<T>(raw);
+        }
+      } catch (error) {
+        log.warn("Cache consume failed, falling back to memory", {
+          context: "cache",
+          error: error instanceof Error ? error.message : String(error),
+        });
+        recordCacheAccess(false, true);
+      }
+    }
+    // Synchronous get+delete ensures single-use atomicity even under concurrent in-memory calls.
+    const raw = mem.memoryCacheGet(fullKey);
+    if (raw !== null) {
+      mem.memoryCacheDel(fullKey);
+    }
+    recordCacheAccess(raw !== null);
+    return deserialize<T>(raw);
+  },
+
   async invalidateNamespace(namespace: string): Promise<void> {
     const pattern = buildKey(namespace, "*");
     if (isRedisAvailable() && redis) {

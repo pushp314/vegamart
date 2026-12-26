@@ -188,26 +188,31 @@ export function AdminRazorpayFinance() {
       toast.error("No settlements to export");
       return;
     }
+    const sanitizeCsvCell = (value: unknown) => {
+      const raw = String(value ?? "");
+      const safe = /^\s*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
     const headers = ["Settlement ID", "Date", "Amount (INR)", "Fees (INR)", "Tax (INR)", "Bank UTR", "Status"];
     const rows = settlements.map((s) => [
-      s.id,
-      new Date(s.created_at * 1000).toLocaleString(),
-      s.amount,
-      s.fees,
-      s.tax,
-      s.utr,
-      s.status,
+      sanitizeCsvCell(s.id),
+      sanitizeCsvCell(new Date(s.created_at * 1000).toISOString()),
+      Number(s.amount ?? 0).toFixed(2),
+      Number(s.fees ?? 0).toFixed(2),
+      Number(s.tax ?? 0).toFixed(2),
+      sanitizeCsvCell(s.utr),
+      sanitizeCsvCell(s.status),
     ]);
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...rows.map((e) => e.join(","))].join("\n");
-    const encodedUri = encodeURI(csvContent);
+    const csvContent = [headers.map(sanitizeCsvCell).join(","), ...rows.map((e) => e.join(","))].join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.setAttribute("href", objectUrl);
     link.setAttribute("download", `vegamart_settlements_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(objectUrl);
     toast.success("Settlements exported to CSV");
   };
 

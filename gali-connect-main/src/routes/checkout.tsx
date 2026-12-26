@@ -389,6 +389,7 @@ export function CheckoutContent() {
     }
   }, [selectedOptionObj]);
 
+  const { user, isAuthenticated, isGuest, isLoading: authLoading } = useAuth();
   const checkoutVendorIds = useMemo(() => {
     const ids = items
       .map((i) => i.product.vendor_id || (i.product as any)?.vendorId)
@@ -404,6 +405,7 @@ export function CheckoutContent() {
       api.get<any>(
         `/coupons/available${checkoutVendorIdsKey ? `?vendor_ids=${encodeURIComponent(checkoutVendorIdsKey)}` : ""}`,
       ),
+    enabled: isAuthenticated && !isGuest && items.length > 0,
   });
   const AVAILABLE_OFFERS = Array.isArray(offersRes?.data) ? offersRes.data : [];
 
@@ -416,8 +418,6 @@ export function CheckoutContent() {
       document.body.appendChild(script);
     });
   };
-
-  const { user, isAuthenticated, isGuest, isLoading: authLoading } = useAuth();
   const { selectedAddressId: navSelectedAddressId, selectedCity, deleteAddress } = useLocation();
   const [deletingAddrId, setDeletingAddrId] = useState<string | null>(null);
   const { data: addrRes, isLoading: loadingAddr } = useQuery({

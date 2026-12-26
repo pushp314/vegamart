@@ -15,4 +15,13 @@ const skip = (_req: Request, res: Response) => {
   return res.statusCode < 400;
 };
 
-export const httpLogger = morgan("combined", { stream, skip });
+morgan.token("safe-url", (req: Request) => {
+  const raw = req.originalUrl || req.url || "/";
+  const qIdx = raw.indexOf("?");
+  return qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+});
+
+const LOG_FORMAT =
+  ':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"';
+
+export const httpLogger = morgan(LOG_FORMAT, { stream, skip });

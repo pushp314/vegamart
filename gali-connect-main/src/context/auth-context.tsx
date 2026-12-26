@@ -53,7 +53,7 @@ interface AuthContextType {
   }) => Promise<{ success: boolean; message?: string }>;
   getGoogleAuthUrl: () => Promise<string | null>;
   guestLogin: () => Promise<void>;
-  googleLogin: (code: string) => Promise<{ success: boolean; message?: string; role?: UserRole }>;
+  googleLogin: (code: string, state?: string) => Promise<{ success: boolean; message?: string; role?: UserRole }>;
   refreshSession: () => Promise<boolean>;
   logout: () => void;
   setRole: (role: UserRole) => void;
@@ -211,17 +211,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const getGoogleAuthUrl = async () => {
-    const res = await api.get<{ url: string }>("/auth/google/url");
+    const res = await api.get<{ url: string; state?: string }>("/auth/google/url");
     if (res.success && res.data?.url) {
+      if (typeof window !== "undefined" && res.data.state) {
+        sessionStorage.setItem(
+          "vegamart_oauth_state",
+          JSON.stringify({ state: res.data.state, createdAt: Date.now() }),
+        );
+      }
       return res.data.url;
     }
     return null;
   };
 
-  const googleLogin = async (code: string) => {
+  const googleLogin = async (code: string, state?: string) => {
     setIsLoading(true);
     const res = await api.post<AuthSessionPayload<User>>("/auth/google/callback", {
       code,
+      ...(state ? { state } : {}),
     });
     setIsLoading(false);
 

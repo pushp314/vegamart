@@ -138,8 +138,13 @@ export function AdminPayouts() {
   };
 
   const reviewSettlementMutation = useMutation({
-    mutationFn: ({ id, action, admin_notes }: { id: string; action: string; admin_notes?: string }) =>
-      api.post(`/admin/payouts/cash-settlements/${id}/review`, { action, admin_notes }),
+    mutationFn: async ({ id, action, admin_notes }: { id: string; action: string; admin_notes?: string }) => {
+      const res = await api.post(`/admin/payouts/cash-settlements/${id}/review`, { action, admin_notes });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to process cash settlement.");
+      }
+      return res;
+    },
     onSuccess: () => {
       toast.success(
         settlementAction === "APPROVE"
@@ -159,8 +164,13 @@ export function AdminPayouts() {
 
   // Single disburse mutation
   const disburseMutation = useMutation({
-    mutationFn: ({ vendorId, mode, reference }: { vendorId: string; mode: string; reference?: string }) =>
-      api.post(`/admin/payouts/disburse/${vendorId}`, { mode, reference }),
+    mutationFn: async ({ vendorId, mode, reference }: { vendorId: string; mode: string; reference?: string }) => {
+      const res = await api.post(`/admin/payouts/disburse/${vendorId}`, { mode, reference });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to disburse payout");
+      }
+      return res;
+    },
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ["adminPayoutsSummary"] });
       queryClient.invalidateQueries({ queryKey: ["adminPayoutsVendors"] });
@@ -176,8 +186,13 @@ export function AdminPayouts() {
 
   // Batch disburse mutation
   const batchDisburseMutation = useMutation({
-    mutationFn: ({ reference }: { reference?: string }) =>
-      api.post("/admin/payouts/disburse-all", { reference }),
+    mutationFn: async ({ reference }: { reference?: string }) => {
+      const res = await api.post("/admin/payouts/disburse-all", { reference });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to batch disburse payouts");
+      }
+      return res;
+    },
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ["adminPayoutsSummary"] });
       queryClient.invalidateQueries({ queryKey: ["adminPayoutsVendors"] });
@@ -192,12 +207,17 @@ export function AdminPayouts() {
 
   // Process On-Demand Withdrawal Request mutation
   const processRequestMutation = useMutation({
-    mutationFn: ({ requestId, action, utr, notes }: { requestId: string; action: "APPROVE" | "REJECT"; utr?: string; notes?: string }) =>
-      api.post(`/admin/payouts/requests/${requestId}/process`, {
+    mutationFn: async ({ requestId, action, utr, notes }: { requestId: string; action: "APPROVE" | "REJECT"; utr?: string; notes?: string }) => {
+      const res = await api.post(`/admin/payouts/requests/${requestId}/process`, {
         action,
         utr_reference: utr,
         admin_notes: notes,
-      }),
+      });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to process withdrawal request");
+      }
+      return res;
+    },
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ["adminPayoutsRequests"] });
       queryClient.invalidateQueries({ queryKey: ["adminPayoutsSummary"] });

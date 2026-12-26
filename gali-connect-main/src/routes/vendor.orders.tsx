@@ -201,7 +201,7 @@ function VendorOrdersPage() {
   });
 
   const updateOrderStatusMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       orderId,
       status,
       otpCode,
@@ -218,10 +218,14 @@ function VendorOrdersPage() {
         out_for_delivery: "OUT_FOR_DELIVERY",
         delivered: "DELIVERED",
       };
-      return api.patch(`/vendors/orders/${orderId}/status`, {
+      const res = await api.patch(`/vendors/orders/${orderId}/status`, {
         status: VENDOR_ORDER_STATUS_MAP[status] || status,
         otp_code: otpCode,
       });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Failed to update order status");
+      }
+      return res;
     },
     onSuccess: () => {
       setOtpTarget(null);

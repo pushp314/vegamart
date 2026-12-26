@@ -16,13 +16,29 @@ const MAGIC_BYTES: Record<string, Array<number[]>> = {
     [0x47, 0x49, 0x46, 0x38, 0x37, 0x61],
     [0x47, 0x49, 0x46, 0x38, 0x39, 0x61],
   ],
+  "image/avif": [[-1, -1, -1, -1, 0x66, 0x74, 0x79, 0x70]],
   "application/pdf": [[0x25, 0x50, 0x44, 0x46]],
   "text/plain": [],
-  "video/mp4": [],
+  "video/mp4": [[-1, -1, -1, -1, 0x66, 0x74, 0x79, 0x70]],
   "video/webm": [[0x1a, 0x45, 0xdf, 0xa3]],
   "video/ogg": [[0x4f, 0x67, 0x67, 0x53]],
-  "video/quicktime": [],
+  "video/quicktime": [[-1, -1, -1, -1, 0x66, 0x74, 0x79, 0x70]],
   "video/x-matroska": [[0x1a, 0x45, 0xdf, 0xa3]],
+};
+
+const MIME_TO_EXT: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/avif": ".avif",
+  "image/gif": ".gif",
+  "application/pdf": ".pdf",
+  "text/plain": ".txt",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm",
+  "video/ogg": ".ogv",
+  "video/quicktime": ".mov",
+  "video/x-matroska": ".mkv",
 };
 
 const DOCUMENT_MIME_TYPES = ["application/pdf", "text/plain"] as const;
@@ -59,11 +75,20 @@ export function hasValidMagicBytes(mime: string, buffer: Buffer): boolean {
   if (!signatures) {
     return false;
   }
+  if (mime === "text/plain") {
+    // Reject binary NUL bytes and markup tags in plain-text uploads (prevents HTML/SVG smuggling).
+    if (buffer.includes(0x00)) return false;
+    const sample = buffer.subarray(0, 4096).toString("utf8");
+    if (/<\s*(script|html|svg|iframe|object|embed|style|link|meta|body|head)\b/i.test(sample)) {
+      return false;
+    }
+    return true;
+  }
   if (signatures.length === 0) {
-    return true; // text/plain has no binary signature
+    return false;
   }
   const prefix = buffer.subarray(0, 12);
-  return signatures.some((sig) => sig.every((byte, i) => byte === -1 || prefix[i] === byte));
+  return signatures.some((sig) => sig.length <= prefix.length && sig.every((byte, i) => byte === -1 || prefix[i] === byte));
 }
 
 export interface ImageDimensions {
@@ -143,12 +168,16 @@ export function sniffImageDimensions(buffer: Buffer): ImageDimensions | null {
 
 const SAFE_NAME = /^[a-zA-Z0-9-_]+$/;
 
-export function buildObjectKey(folder: string, originalName: string): string {
+export function buildObjectKey(folder: string, originalName: string, mime?: string): string {
   const cleanedFolder = folder.replace(/[^a-zA-Z0-9-_/]/g, "").replace(/^\/+|\/+$/g, "");
+  if (mime && MIME_TO_EXT[mime]) {
+    return `${cleanedFolder}/${randomUUID()}${MIME_TO_EXT[mime]}`;
+  }
   const ext = originalName.includes(".")
     ? originalName.split(".").pop()!.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 10)
     : "";
-  const safeExt = ext && SAFE_NAME.test(ext) ? `.${ext}` : "";
+  const forbiddenExts = new Set(["html", "htm", "svg", "xhtml", "js", "mjs", "cjs", "php", "sh", "exe"]);
+  const safeExt = ext && SAFE_NAME.test(ext) && !forbiddenExts.has(ext) ? `.${ext}` : "";
   return `${cleanedFolder}/${randomUUID()}${safeExt}`;
 }
 

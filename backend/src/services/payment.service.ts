@@ -44,7 +44,7 @@ function matchesCapturedAmountAndCurrency(
   if (entity.status !== "captured") return false;
   if (typeof entity.amount !== "number" || !Number.isFinite(entity.amount)) return false;
   if (entity.amount !== expectedPaise) return false;
-  if (entity.currency && entity.currency !== expectedCurrency) return false;
+  if (entity.currency !== expectedCurrency) return false;
   return true;
 }
 
@@ -713,6 +713,20 @@ export const paymentService = {
             { code: "AMBIGUOUS_MASTER_ALLOCATION" },
           );
         }
+        // Reject ambiguous legacy shared-master partial refunds recorded before refund_attempts existed.
+        if (confirmedRefundedPaise > 0 && typeof prisma.refundAttempt?.findMany === "function") {
+          const processedAttempts = await prisma.refundAttempt.findMany({
+            where: { payment_id: payment.id, status: "PROCESSED" },
+          });
+          const processedSumPaise = processedAttempts.reduce((sum, a) => sum + a.amount_paise, 0);
+          if (processedSumPaise + siblings.length < confirmedRefundedPaise) {
+            throw new ApiError(
+              HttpStatus.CONFLICT,
+              "Historical partial refund on this shared master payment predates attempt tracking; manual allocation review required.",
+              { code: "AMBIGUOUS_MASTER_ALLOCATION" },
+            );
+          }
+        }
       }
     }
 
@@ -833,19 +847,39 @@ export const paymentService = {
       });
     }
 
-    const attempt = await prisma.refundAttempt.create({
-      data: {
-        payment_id: payment.id,
-        order_id: orderId,
-        idempotency_key: idempotencyKey,
-        request_fingerprint: fingerprint,
-        amount_paise: refundPaise,
-        currency: payment.currency || "INR",
-        status: "RESERVED",
-        reason: normalizedReason || null,
-        actor_id: userId,
-      },
-    });
+    let attempt: any;
+    try {
+      attempt = await prisma.refundAttempt.create({
+        data: {
+          payment_id: payment.id,
+          order_id: orderId,
+          idempotency_key: idempotencyKey,
+          request_fingerprint: fingerprint,
+          amount_paise: refundPaise,
+          currency: payment.currency || "INR",
+          status: "RESERVED",
+          reason: normalizedReason || null,
+          actor_id: userId,
+        },
+      });
+    } catch (createErr: any) {
+      // Never leave claimRefund stuck in INITIATED if attempt persistence fails or races on P2002.
+      await paymentRepo.clearRefundClaim(payment.id);
+      if (createErr?.code === "P2002" && typeof prisma.refundAttempt?.findUnique === "function") {
+        const raced = await prisma.refundAttempt.findUnique({ where: { idempotency_key: idempotencyKey } });
+        if (raced) {
+          if (raced.request_fingerprint !== fingerprint) {
+            throw new ApiError(
+              HttpStatus.CONFLICT,
+              "This idempotency key was already used for a different refund request.",
+              { code: "IDEMPOTENCY_KEY_REUSED" },
+            );
+          }
+          return formatRefundReplayResponse(raced, order, payment);
+        }
+      }
+      throw createErr;
+    }
     const receipt = `rf_${attempt.id.replace(/-/g, "").slice(0, 36)}`;
 
     // Step 2: Call Razorpay OUTSIDE any DB transaction (structured notes object + receipt per API spec)
@@ -980,58 +1014,92 @@ export const paymentService = {
     const reversalFraction =
       effectiveReversalBasis > 0 ? Math.min(1, childCumulativePaise / effectiveReversalBasis) : 0;
 
-    const updatedPayment = await prisma.$transaction(async (tx) => {
-      await tx.refundAttempt.update({
-        where: { id: attempt.id },
-        data: {
-          status: "PROCESSED",
-          razorpay_refund_id: refund.id,
-          raw_response: refund as any,
-        },
-      });
-
-      const updatedPay = await tx.payment.update({
-        where: { id: payment.id },
-        data: {
-          refund_id: refund.id,
-          refund_amount: cumulativeRefunded,
-          refund_status: "processed",
-          status: fullyRefunded ? "REFUNDED" : "PARTIALLY_REFUNDED",
-        },
-      });
-
-      await tx.transaction.create({
-        data: {
-          order_id: order.id,
-          payment_id: payment.id,
-          user_id: order.user_id,
-          type: "CREDIT",
-          amount: refundAmount,
-          status: "success",
-          reference: refund.id,
-          metadata: {
-            reason: normalizedReason || null,
-            idempotency_key: idempotencyKey,
-            attempt_id: attempt.id,
-            initiated_by: userId,
+    let updatedPayment: any;
+    try {
+      updatedPayment = await prisma.$transaction(async (tx) => {
+        await tx.refundAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "PROCESSED",
+            razorpay_refund_id: refund.id,
+            raw_response: refund as any,
           },
-        },
+        });
+
+        const updatedPay = await tx.payment.update({
+          where: { id: payment.id },
+          data: {
+            refund_id: refund.id,
+            refund_amount: cumulativeRefunded,
+            refund_status: "processed",
+            status: fullyRefunded ? "REFUNDED" : "PARTIALLY_REFUNDED",
+          },
+        });
+
+        await tx.transaction.create({
+          data: {
+            order_id: order.id,
+            payment_id: payment.id,
+            user_id: order.user_id,
+            type: "CREDIT",
+            amount: refundAmount,
+            status: "success",
+            reference: refund.id,
+            metadata: {
+              reason: normalizedReason || null,
+              idempotency_key: idempotencyKey,
+              attempt_id: attempt.id,
+              initiated_by: userId,
+            },
+          },
+        });
+
+        await reverseOrderEarnings(
+          {
+            id: order.id,
+            vendor_id: order.vendor_id,
+            delivery_partner_id: order.delivery_partner_id,
+            total: orderTotal,
+          },
+          reversalFraction,
+          refund.id,
+          tx,
+        );
+
+        return updatedPay;
       });
-
-      await reverseOrderEarnings(
+    } catch (commitErr) {
+      // Provider ALREADY accepted & processed this refund. Keep claimRefund active and record
+      // razorpay_refund_id best-effort in UNKNOWN_REVIEW so reconciliation never double-refunds!
+      const errMsg = commitErr instanceof Error ? commitErr.message : String(commitErr);
+      log.error("[ALERT][REFUND_DB_COMMIT_FAILED] Razorpay processed refund but local DB commit failed", {
+        attemptId: attempt.id,
+        paymentId: payment.id,
+        orderId,
+        razorpayRefundId: refund?.id ?? null,
+        amountPaise: refundPaise,
+        error: errMsg,
+      });
+      await prisma.refundAttempt
+        .update({
+          where: { id: attempt.id },
+          data: {
+            status: "UNKNOWN_REVIEW",
+            razorpay_refund_id: refund?.id ?? null,
+            raw_response: refund as any,
+            error_message: `DB commit failed after provider processed refund: ${errMsg}`.slice(0, 500),
+          },
+        })
+        .catch(() => {});
+      throw new ApiError(
+        HttpStatus.BAD_GATEWAY,
+        "Razorpay processed this refund, but recording it locally failed. Do NOT retry; reconciliation is required.",
         {
-          id: order.id,
-          vendor_id: order.vendor_id,
-          delivery_partner_id: order.delivery_partner_id,
-          total: orderTotal,
+          code: "REFUND_COMMIT_FAILED",
+          details: { attempt_id: attempt.id, refund_id: refund?.id ?? null },
         },
-        reversalFraction,
-        refund.id,
-        tx,
       );
-
-      return updatedPay;
-    });
+    }
 
     // Post-commit notifications & audit MUST never fail or trigger a second refund.
     await notificationService
@@ -1725,7 +1793,7 @@ export const paymentService = {
         code: "PAYMENT_ORDER_MISMATCH",
       });
     }
-    if (entity.currency && entity.currency !== "INR") {
+    if (entity.currency !== "INR" || (gatewayOrder.currency && gatewayOrder.currency !== "INR")) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "Payment currency must be INR.", {
         code: "PAYMENT_CURRENCY_MISMATCH",
       });

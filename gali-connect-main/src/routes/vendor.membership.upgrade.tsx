@@ -302,7 +302,7 @@ function VendorMembershipUpgrade() {
                   <div>
                     <h3 className="font-display text-xl font-bold capitalize">{plan.name}</h3>
                     <p className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                      {plan.billing_period}ly billing
+                      {plan.billing_period === "lifetime" ? "One-time lifetime" : `${plan.billing_period} billing`}
                     </p>
                   </div>
                 </div>
@@ -517,7 +517,7 @@ function VendorMembershipUpgrade() {
                   <div>
                     <p className="font-bold capitalize">{confirmPlan.name} Plan</p>
                     <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      {confirmPlan.billing_period}ly billing
+                      {confirmPlan.billing_period === "lifetime" ? "One-time lifetime" : `${confirmPlan.billing_period} billing`}
                     </p>
                   </div>
                   <div className="text-right">

@@ -712,21 +712,60 @@ export const payoutService = {
       );
     }
 
-    const claimed = await (prisma as any).payoutRequest.updateMany({
-      where: {
-        id: requestId,
-        status: { in: ["PENDING", "PROCESSING"] },
-      },
-      data: {
-        status: isApprove ? "COMPLETED" : "REJECTED",
-        utr_reference: isApprove ? ref : null,
-        admin_notes: input.admin_notes || null,
-        processed_by: adminUserId,
-        processed_at: new Date(),
-      },
+    let claimed: { count: number } | null = null;
+    await prisma.$transaction(async (tx) => {
+      if (isApprove) {
+        await tx.$queryRaw`
+          SELECT id FROM vendor_profiles WHERE id = ${request.vendor_id}::uuid FOR UPDATE
+        `;
+        const settledAgg = await tx.vendorEarning.aggregate({
+          where: { vendor_id: request.vendor_id, status: "SETTLED" },
+          _sum: { amount: true },
+        });
+        const completedAgg = await (tx as any).payoutRequest.aggregate({
+          where: { vendor_id: request.vendor_id, status: "COMPLETED" },
+          _sum: { amount: true },
+        });
+        const otherInFlightAgg = await (tx as any).payoutRequest.aggregate({
+          where: {
+            vendor_id: request.vendor_id,
+            status: { in: ["PENDING", "PROCESSING"] },
+            id: { not: requestId },
+          },
+          _sum: { amount: true },
+        });
+        const netAvailable =
+          Math.round(
+            (Number(settledAgg._sum.amount ?? 0) -
+              Number(completedAgg._sum.amount ?? 0) -
+              Number(otherInFlightAgg._sum.amount ?? 0)) *
+              100
+          ) / 100;
+        if (Number(request.amount) > netAvailable + 0.001) {
+          throw new ApiError(
+            HttpStatus.CONFLICT,
+            `Insufficient settled balance (₹${Math.max(0, netAvailable).toFixed(2)} available) to approve payout of ₹${Number(request.amount).toFixed(2)}.`,
+            { code: "INSUFFICIENT_BALANCE" }
+          );
+        }
+      }
+
+      claimed = await (tx as any).payoutRequest.updateMany({
+        where: {
+          id: requestId,
+          status: { in: ["PENDING", "PROCESSING"] },
+        },
+        data: {
+          status: isApprove ? "COMPLETED" : "REJECTED",
+          utr_reference: isApprove ? ref : null,
+          admin_notes: input.admin_notes || null,
+          processed_by: adminUserId,
+          processed_at: new Date(),
+        },
+      });
     });
 
-    if (!claimed || claimed.count === 0) {
+    if (!claimed || (claimed as { count: number }).count === 0) {
       throw new ApiError(
         HttpStatus.CONFLICT,
         "This payout request was already processed by another action.",

@@ -933,13 +933,22 @@ export const bypassSubOrder = asyncHandler(async (req: Request, res: Response) =
 
 export const listSupportTickets = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const page = parseInt(req.query.page as string) || 1;
-    const perPage = parseInt(req.query.per_page as string) || 20;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const perPage = Math.min(100, Math.max(1, parseInt(req.query.per_page as string) || 20));
     const status = req.query.status as string;
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
 
     const where: Prisma.SupportTicketWhereInput = {};
     if (status) {
       where.status = status as TicketStatus;
+    }
+    if (q) {
+      where.OR = [
+        { subject: { contains: q, mode: "insensitive" } },
+        { description: { contains: q, mode: "insensitive" } },
+        { user: { name: { contains: q, mode: "insensitive" } } },
+        { user: { email: { contains: q, mode: "insensitive" } } },
+      ];
     }
 
     const [total, tickets] = await Promise.all([
@@ -955,13 +964,16 @@ export const listSupportTickets = async (req: Request, res: Response, next: Next
       }),
     ]);
 
+    const totalPages = Math.ceil(total / perPage);
     res.json({
       success: true,
       data: {
         total,
         page,
         per_page: perPage,
-        total_pages: Math.ceil(total / perPage),
+        total_pages: totalPages,
+        has_next: page < totalPages,
+        has_prev: page > 1,
         rows: tickets,
       },
     });

@@ -296,17 +296,24 @@ export function VendorOrderNotificationProvider({
 
     let isUnmounted = false;
 
-    const connectWebSocket = () => {
+    const connectWebSocket = async () => {
       if (isUnmounted) return;
-      const token =
-        accessToken ||
-        (typeof window !== "undefined"
-          ? localStorage.getItem(ACCESS_TOKEN_KEY)
-          : "");
+      let ticket: string | null = null;
+      try {
+        const ticketRes = await api.post<{ ticket: string }>("/realtime/ticket");
+        ticket = (ticketRes.data as any)?.ticket || (ticketRes.data as any)?.data?.ticket || null;
+      } catch {
+        ticket = null;
+      }
 
-      const wsUrl = `${WS_BASE_URL}/vendors/${vendorId}/stream-alerts?token=${encodeURIComponent(
-        token || ""
-      )}`;
+      if (isUnmounted) return;
+      if (!ticket) {
+        // Retry with backoff rather than exposing a long-lived JWT in query params
+        reconnectTimeoutRef.current = setTimeout(connectWebSocket, 5000);
+        return;
+      }
+
+      const wsUrl = `${WS_BASE_URL}/vendors/${vendorId}/stream-alerts?ticket=${encodeURIComponent(ticket)}`;
 
       try {
         const ws = new WebSocket(wsUrl);

@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ShoppingBag, Minus, Plus, Trash2, AlertTriangle, Tag, CheckCircle2 } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
 import { api } from "@/lib/api";
+import { useAuth } from "@/context/auth-context";
 import { useCart } from "@/context/cart-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability } from "@/lib/deliverability";
@@ -44,6 +45,7 @@ export function CartContent() {
     total,
     itemCount,
   } = useCart();
+  const { isAuthenticated, isGuest } = useAuth();
   const { displayLocation, activeAddress } = useLocation();
   const [couponInput, setCouponInput] = useState("");
   const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
@@ -63,7 +65,7 @@ export function CartContent() {
       api.get<any[]>(
         `/coupons/available${vendorIdsKey ? `?vendor_ids=${encodeURIComponent(vendorIdsKey)}` : ""}`,
       ),
-    enabled: items.length > 0,
+    enabled: isAuthenticated && !isGuest && items.length > 0,
   });
   const availableOffers = Array.isArray(offersRes?.data) ? offersRes.data : [];
 

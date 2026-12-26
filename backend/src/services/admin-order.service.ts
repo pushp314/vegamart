@@ -1033,8 +1033,11 @@ export const adminOrderService = {
       pagination: {
         page,
         per_page: perPage,
+        total,
         total_items: total,
         total_pages: Math.ceil(total / perPage),
+        has_next: page * perPage < total,
+        has_prev: page > 1,
       },
       stats: {
         pending_count: pendingCount,

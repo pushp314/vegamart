@@ -350,26 +350,18 @@ export function AdminDelivery({
               })}
               {deliveryList.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="px-8 py-16 text-center">
+                  <td colSpan={5} className="px-8 py-16 text-center">
                     <div className="flex flex-col items-center justify-center">
                       <Bike className="h-12 w-12 text-muted-foreground/40 mb-4" />
-                      <p className="text-foreground font-medium">No delivery boys found.</p>
+                      <p className="text-foreground font-medium">
+                        {search !== "" ? "No riders match your search." : "No delivery boys found."}
+                      </p>
                       <button
                         onClick={() => setShowCreateModal(true)}
                         className="mt-4 inline-flex items-center gap-2 rounded-2xl bg-sky-600 px-5 py-3 font-bold text-xs text-white hover:bg-sky-500 transition-all"
                       >
                         <UserPlus className="h-4 w-4" /> Create your first delivery boy
                       </button>
-                    </div>
-                  </td>
-                </tr>
-              )}
-              {deliveryList.length > 0 && search !== "" && statusFilter === "all" && (
-                <tr>
-                  <td colSpan={4} className="px-8 py-16 text-center">
-                    <div className="flex flex-col items-center justify-center">
-                      <Search className="h-12 w-12 text-muted-foreground/40 mb-4" />
-                      <p className="text-foreground font-medium">No riders match your search.</p>
                     </div>
                   </td>
                 </tr>

@@ -4,6 +4,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import log from "../config/logger";
 import { verifyAccessToken } from "../services/token.service";
 import { consumeRealtimeTicket } from "../services/realtime-ticket.service";
+import { findActiveById as findActiveSessionById } from "../repositories/session.repository";
+import { GUEST_USER_ID } from "../constants";
 import prisma from "../database/prisma";
 import type { JwtAccessPayload } from "../types";
 
@@ -146,11 +148,13 @@ async function authenticateWs(req: IncomingMessage, room: string): Promise<boole
   if (!requiresAuth) return true;
 
   let payload: JwtAccessPayload | null = null;
+  let fromTicket = false;
 
-  // 1. Try short-lived single-use WS ticket first (preferred for live tracking)
+  // 1. Try short-lived single-use WS ticket first (preferred for live tracking & alerts)
   const ticket = getQueryParam(req, "ticket");
   if (ticket) {
     payload = await consumeRealtimeTicket(ticket);
+    if (payload) fromTicket = true;
   }
 
   // 2. Fall back to JWT in query string for backward compatibility
@@ -162,6 +166,19 @@ async function authenticateWs(req: IncomingMessage, room: string): Promise<boole
       } catch {
         payload = null;
       }
+    }
+  }
+
+  // Enforce session revocation (F-08) for non-guest authenticated WebSocket connections.
+  if (payload && payload.sub !== GUEST_USER_ID && payload.sub !== "anonymous" && String(payload.role || "").toLowerCase() !== "guest") {
+    if (payload.session_id) {
+      const activeSession = await findActiveSessionById(payload.session_id);
+      if (!activeSession) {
+        payload = null;
+      }
+    } else if (!fromTicket) {
+      // Raw JWTs without session_id are rejected consistently with HTTP auth middleware.
+      payload = null;
     }
   }
 
@@ -247,8 +264,13 @@ export function initRealtime(httpServer: http.Server): WebSocketServer {
         return;
       }
       const room = resolveRoom(parsed.segments);
-      const allowed = await authenticateWs(req, room ?? "");
-      if (room && !allowed) {
+      if (!room) {
+        socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      const allowed = await authenticateWs(req, room);
+      if (!allowed) {
         socket.write(
           "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nWWW-Authenticate: Bearer\r\n\r\n"
         );

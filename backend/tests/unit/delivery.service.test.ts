@@ -496,17 +496,26 @@ describe("delivery service - delivery completion", () => {
   });
 
   describe("listDeliveryRequests", () => {
-    it("handles an order with a missing address without crashing", async () => {
-      db.order.findMany.mockResolvedValue([
+    it("handles a master order with a missing address without crashing and redacts customer PII", async () => {
+      db.masterOrder.findMany.mockResolvedValue([
         {
           id: "o1",
           order_number: "VM-1",
           delivery_fee: new Prisma.Decimal(20),
-          total: new Prisma.Decimal(100),
+          total_amount: new Prisma.Decimal(100),
           created_at: new Date(),
-          vendor: { business_name: "Sharma Store", address: "x", city: "Bengaluru" },
-          customer: { id: "u1", name: "A", phone: "1" },
+          customer: { id: "u1", name: "A", phone: "1234567890" },
           address: null,
+          orders: [
+            {
+              id: "sub-1",
+              order_number: "VM-1",
+              vendor_id: "v1",
+              delivery_note: "VegaMart Delivery Partner",
+              vendor: { business_name: "Sharma Store", address: "x", city: "Bengaluru" },
+              items: [],
+            },
+          ],
         },
       ]);
 
@@ -515,20 +524,30 @@ describe("delivery service - delivery completion", () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ id: "o1", order_number: "VM-1" });
       expect(rows[0]!.address).toBeNull();
+      expect(rows[0]!.customer).toEqual(expect.objectContaining({ name: "Customer", phone: null }));
       expect(rows[0]!.vendor).toEqual(expect.objectContaining({ business_name: "Sharma Store" }));
     });
 
-    it("returns null vendor/customer for orders without a vendor or customer relation", async () => {
-      db.order.findMany.mockResolvedValue([
+    it("returns null vendor/customer and minimizes address to city/state/pincode for unassigned riders", async () => {
+      db.masterOrder.findMany.mockResolvedValue([
         {
           id: "o2",
           order_number: "VM-2",
           delivery_fee: new Prisma.Decimal(15),
-          total: new Prisma.Decimal(80),
+          total_amount: new Prisma.Decimal(80),
           created_at: new Date(),
-          vendor: null,
           customer: null,
           address: { full_address: "12 MG Road", city: "Bengaluru", state: "KA", pincode: "560001" },
+          orders: [
+            {
+              id: "sub-2",
+              order_number: "VM-2",
+              vendor_id: "v2",
+              delivery_note: "VegaMart Delivery Partner",
+              vendor: null,
+              items: [],
+            },
+          ],
         },
       ]);
 
@@ -537,45 +556,68 @@ describe("delivery service - delivery completion", () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]!.vendor).toBeNull();
       expect(rows[0]!.user).toBeNull();
-      expect(rows[0]!.address).toEqual(
-        expect.objectContaining({ full_address: "12 MG Road", city: "Bengaluru" }),
-      );
+      expect(rows[0]!.address).toEqual({ city: "Bengaluru", state: "KA", pincode: "560001" });
+      expect((rows[0]!.address as any).full_address).toBeUndefined();
     });
 
     it("excludes Self Pickup, Booking, and Shop Delivery orders from delivery requests", async () => {
-      db.order.findMany.mockResolvedValue([
+      db.masterOrder.findMany.mockResolvedValue([
         {
           id: "o-partner",
           order_number: "VM-PARTNER",
           delivery_fee: new Prisma.Decimal(25),
-          total: new Prisma.Decimal(250),
-          delivery_note: "VegaMart Delivery Partner",
+          total_amount: new Prisma.Decimal(250),
           created_at: new Date(),
-          vendor: { business_name: "Fresh Veggies", address: "Market", city: "Delhi" },
           customer: { id: "u1", name: "Rahul", phone: "9876543210" },
           address: { full_address: "10 Connaught Place", city: "Delhi", state: "DL", pincode: "110001" },
+          orders: [
+            {
+              id: "sub-p",
+              order_number: "VM-PARTNER",
+              vendor_id: "v1",
+              delivery_note: "VegaMart Delivery Partner",
+              vendor: { business_name: "Fresh Veggies", address: "Market", city: "Delhi" },
+              items: [],
+            },
+          ],
         },
         {
           id: "o-pickup",
           order_number: "VM-PICKUP",
           delivery_fee: new Prisma.Decimal(0),
-          total: new Prisma.Decimal(150),
-          delivery_note: "Self Pickup",
+          total_amount: new Prisma.Decimal(150),
           created_at: new Date(),
-          vendor: { business_name: "Fresh Veggies", address: "Market", city: "Delhi" },
           customer: { id: "u2", name: "Amit", phone: "9876543211" },
           address: null,
+          orders: [
+            {
+              id: "sub-pu",
+              order_number: "VM-PICKUP",
+              vendor_id: "v1",
+              delivery_note: "Self Pickup",
+              vendor: { business_name: "Fresh Veggies", address: "Market", city: "Delhi" },
+              items: [],
+            },
+          ],
         },
         {
           id: "o-shop",
           order_number: "VM-SHOP",
           delivery_fee: new Prisma.Decimal(20),
-          total: new Prisma.Decimal(300),
-          delivery_note: "Shop direct delivery",
+          total_amount: new Prisma.Decimal(300),
           created_at: new Date(),
-          vendor: { business_name: "Fresh Veggies", address: "Market", city: "Delhi" },
           customer: { id: "u3", name: "Suresh", phone: "9876543212" },
           address: null,
+          orders: [
+            {
+              id: "sub-sh",
+              order_number: "VM-SHOP",
+              vendor_id: "v1",
+              delivery_note: "Shop direct delivery",
+              vendor: { business_name: "Fresh Veggies", address: "Market", city: "Delhi" },
+              items: [],
+            },
+          ],
         },
       ]);
 

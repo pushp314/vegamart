@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import { useAuth } from "@/context/auth-context";
@@ -6,29 +6,65 @@ import { consumePendingAuthRedirect } from "@/context/storefront-context";
 import { homePathForRole, getSafeRedirect } from "@/lib/utils";
 import { toast } from "sonner";
 
+const OAUTH_STATE_STORAGE_KEY = "vegamart_oauth_state";
+const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+
+function readAndClearStoredOAuthState(): { state: string; createdAt: number } | null {
+  if (typeof window === "undefined") return null;
+  const raw = sessionStorage.getItem(OAUTH_STATE_STORAGE_KEY);
+  sessionStorage.removeItem(OAUTH_STATE_STORAGE_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { state?: unknown; createdAt?: unknown };
+    if (typeof parsed.state === "string" && typeof parsed.createdAt === "number") {
+      return { state: parsed.state, createdAt: parsed.createdAt };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export const Route = createFileRoute("/auth/callback")({
   head: () => ({ meta: [{ title: "Authenticating with Google — Vegamart" }] }),
   component: AuthCallback,
 });
 
-let isProcessingAuth = false;
-
 function AuthCallback() {
   const navigate = useNavigate();
-  const search = useSearch({ from: "/auth/callback" }) as { code?: string; error?: string };
+  const search = useSearch({ from: "/auth/callback" }) as {
+    code?: string;
+    state?: string;
+    error?: string;
+    error_description?: string;
+  };
   const { googleLogin } = useAuth();
+  const processedCodeRef = useRef<string | null>(null);
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
   const [errorMsg, setErrorMsg] = useState("");
 
   useEffect(() => {
-    if (isProcessingAuth) return;
-    isProcessingAuth = true;
+    const dedupeKey = search?.error ? `err:${search.error}` : search?.code || "";
+    if (!dedupeKey && !search?.error) {
+      readAndClearStoredOAuthState();
+      setStatus("error");
+      setErrorMsg("No authorization code received from Google.");
+      return;
+    }
+    if (processedCodeRef.current === dedupeKey) return;
+    processedCodeRef.current = dedupeKey;
 
     const handleGoogleAuth = async () => {
+      const storedState = readAndClearStoredOAuthState();
+
       if (search?.error) {
         setStatus("error");
-        setErrorMsg("Google authorization was denied or failed.");
-        toast.error("Google authentication failed");
+        setErrorMsg(
+          search.error === "access_denied"
+            ? "Google sign-in was cancelled."
+            : search.error_description || "Google authorization was denied or failed.",
+        );
+        toast.error(search.error === "access_denied" ? "Google sign-in cancelled" : "Google authentication failed");
         return;
       }
 
@@ -38,8 +74,22 @@ function AuthCallback() {
         return;
       }
 
+      // Validate CSRF state on the client before contacting the backend
+      if (!search?.state || !storedState || storedState.state !== search.state) {
+        setStatus("error");
+        setErrorMsg("Sign-in session check failed (invalid or missing OAuth state). Please try signing in again.");
+        toast.error("OAuth state verification failed");
+        return;
+      }
+      if (Date.now() - storedState.createdAt > OAUTH_STATE_TTL_MS) {
+        setStatus("error");
+        setErrorMsg("Google sign-in session expired. Please try signing in again.");
+        toast.error("Google sign-in expired");
+        return;
+      }
+
       try {
-        const res = await googleLogin(search.code);
+        const res = await googleLogin(search.code, search.state);
         if (res.success) {
           setStatus("success");
           toast.success("Signed in with Google successfully!");
@@ -52,18 +102,16 @@ function AuthCallback() {
           setStatus("error");
           setErrorMsg(res.message || "Failed to authenticate with Google.");
           toast.error(res.message || "Google sign in failed");
-          isProcessingAuth = false; // Reset on failure so they can try again if they navigate back
         }
-      } catch (err) {
+      } catch {
         setStatus("error");
         setErrorMsg("Unexpected authentication error occurred.");
-        isProcessingAuth = false; // Reset on failure
       }
     };
 
     handleGoogleAuth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search.code, search.error]);
+  }, [search.code, search.state, search.error]);
 
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-5">

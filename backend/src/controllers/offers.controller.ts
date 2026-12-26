@@ -6,8 +6,11 @@ import asyncHandler from "../utils/asyncHandler";
 
 export const getOffers = asyncHandler(async (_req: Request, res: Response) => {
   const rows = await couponRepo.listAvailableForCustomer(new Date());
-  
-  const offers = rows.map((coupon, i) => {
+  // Only expose platform-wide coupons on the public marketplace homepage offers strip;
+  // vendor-exclusive coupons must only appear inside their own store.
+  const globalRows = rows.filter((c) => !c.created_by_vendor_id && !c.applies_to_vendor_ids?.trim());
+
+  const offers = globalRows.map((coupon, i) => {
     let title = coupon.code;
     if (coupon.type === "PERCENTAGE") {
       title = `${Number(coupon.value)}% OFF`;

@@ -11,11 +11,12 @@ export type ExportFormat = "csv" | "xlsx" | "pdf";
 export function toCsv(columns: ExportColumn[], rows: Array<Record<string, unknown>>): string {
   const escape = (value: unknown): string => {
     if (value === null || value === undefined) return "";
-    const str = String(value);
-    if (/[",\r\n]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
+    const raw = String(value);
+    const neutralized = /^\s*[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    if (/[",\r\n]/.test(neutralized) || neutralized !== raw) {
+      return `"${neutralized.replace(/"/g, '""')}"`;
     }
-    return str;
+    return neutralized;
   };
 
   const header = columns.map((c) => escape(c.header)).join(",");
@@ -102,5 +103,6 @@ export async function toPdf(
 
 export function contentDisposition(filename: string, format: ExportFormat): string {
   const ext = format === "xlsx" ? "xlsx" : format;
-  return `attachment; filename="${filename}.${ext}"`;
+  const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "report";
+  return `attachment; filename="${safeName}.${ext}"`;
 }

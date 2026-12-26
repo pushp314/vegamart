@@ -388,7 +388,14 @@ export const googleAuthUrl = asyncHandler(async (_req: Request, res: Response) =
   }
   const { url, state } = buildGoogleAuthUrl();
   // Store single-use expiring state token for CSRF verification (F-12)
-  await cacheService.set("oauth_state", state, true, 600).catch(() => {});
+  try {
+    await cacheService.set("oauth_state", state, true, 600);
+  } catch (err) {
+    console.error("[auth][F-12] Failed to persist Google OAuth state:", err instanceof Error ? err.message : String(err));
+    throw new ApiError(HttpStatus.SERVICE_UNAVAILABLE, "Unable to initiate Google sign-in right now. Please retry.", {
+      code: "OAUTH_STATE_STORE_FAILED",
+    });
+  }
   return sendSuccess(res, { url, state });
 });
 
@@ -416,15 +423,19 @@ export const googleAuthUrl = asyncHandler(async (_req: Request, res: Response) =
 export const googleCallback = asyncHandler(async (req: Request, res: Response) => {
   const { code, state } = req.body as GoogleCallbackBody;
   if (state) {
-    const validState = await cacheService.get<boolean>("oauth_state", state);
+    // Atomic single-use read+delete prevents concurrent state replay (F-12).
+    const validState = await cacheService.consume<boolean>("oauth_state", state);
     if (!validState) {
       throw new ApiError(HttpStatus.UNAUTHORIZED, "Invalid or expired OAuth state. Please try signing in again.", {
         code: "INVALID_OAUTH_STATE",
       });
     }
-    await cacheService.delete("oauth_state", state).catch(() => {});
+  } else if (isGoogleOAuthConfigured() && process.env.OAUTH_STATE_REQUIRED !== "false") {
+    throw new ApiError(HttpStatus.UNAUTHORIZED, "Missing OAuth state. Please restart Google sign-in.", {
+      code: "INVALID_OAUTH_STATE",
+    });
   } else {
-    console.warn("[auth][F-12] Google OAuth callback missing state parameter (legacy client)");
+    console.warn("[auth][F-12] Google OAuth callback missing state parameter");
   }
   const session = await authService.googleLogin(code, req);
   return respondWithSession(res, session);

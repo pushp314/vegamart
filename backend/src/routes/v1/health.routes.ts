@@ -19,9 +19,9 @@ const router = Router();
 // Public minimal liveness check (kept open for deploy scripts & load balancers).
 router.get("/health", healthCheck);
 
-// M-04: Restrict detailed diagnostic endpoints to admins in production.
+// M-04: Restrict detailed diagnostic endpoints to admins outside local dev/test (incl. staging & production).
 const diagnosticGuard =
-  process.env.NODE_ENV === "production"
+  process.env.NODE_ENV !== "development" && process.env.NODE_ENV !== "test"
     ? [authenticate, requireRole(ROLES.ADMIN, ROLES.SUPER_ADMIN)]
     : [];
 

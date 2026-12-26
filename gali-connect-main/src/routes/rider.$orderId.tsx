@@ -92,19 +92,25 @@ function RiderOrderTaskPage() {
 
     const sendLocation = (pos: GeolocationPosition) => {
       const payload = {
-        latitude: pos.coords.latitude,
-        longitude: pos.coords.longitude,
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
         heading: pos.coords.heading ?? undefined,
         speed: pos.coords.speed ? Math.round(pos.coords.speed * 3.6) : undefined,
       };
 
       api
         .post(`/delivery/order/${orderId}/location${tokenQuery}`, payload)
-        .then(() => {
-          setGpsActive(true);
-          setLastPingTime(new Date());
+        .then((res) => {
+          if (res.success) {
+            setGpsActive(true);
+            setLastPingTime(new Date());
+          } else {
+            setGpsActive(false);
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          setGpsActive(false);
+        });
     };
 
     navigator.geolocation.getCurrentPosition(sendLocation, undefined, {
@@ -124,8 +130,13 @@ function RiderOrderTaskPage() {
 
   // OTP Verification Mutation
   const completeOrderMutation = useMutation({
-    mutationFn: (otp: string) =>
-      api.post(`/delivery/order/${orderId}/complete-otp${tokenQuery}`, { otp }),
+    mutationFn: async (otp: string) => {
+      const res = await api.post(`/delivery/order/${orderId}/complete-otp${tokenQuery}`, { otp });
+      if (!res.success) {
+        throw new Error(res.error?.message || "Invalid OTP code. Please ask customer.");
+      }
+      return res;
+    },
     onSuccess: () => {
       toast.success("Order marked as Delivered! 🎉");
       setIsCompleted(true);
