@@ -1,4 +1,4 @@
-﻿import type { Request } from "express";
+import type { Request } from "express";
 
 import { AUDIT_ACTIONS } from "../constants/auth";
 import { auditService } from "./audit.service";
