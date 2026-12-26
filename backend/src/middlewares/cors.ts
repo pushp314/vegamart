@@ -5,10 +5,15 @@ import { HttpStatus } from "../utils/httpStatus";
 
 const configuredOrigins = [
   env.CLIENT_URL,
-  "http://localhost:3000",
-  "http://localhost:5173",
-  "http://127.0.0.1:3000",
-  "http://localhost:8080",
+  // M-06: Only allow localhost/loopback dev origins outside production.
+  ...(env.NODE_ENV === "production"
+    ? []
+    : [
+        "http://localhost:3000",
+        "http://localhost:5173",
+        "http://127.0.0.1:3000",
+        "http://localhost:8080",
+      ]),
 ].filter(Boolean);
 
 if (env.CLIENT_URL) {

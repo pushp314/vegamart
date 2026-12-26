@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 
 import { authService, AuthSessionResult } from "../services/auth.service";
 import { buildGoogleAuthUrl, isGoogleOAuthConfigured } from "../services/google-oauth.service";
+import { cacheService } from "../database/cache";
 import { sendNoContent, sendSuccess } from "../utils/ApiResponse";
 import { ApiError } from "../utils/ApiError";
 import asyncHandler from "../utils/asyncHandler";
@@ -385,8 +386,10 @@ export const googleAuthUrl = asyncHandler(async (_req: Request, res: Response) =
       code: "GOOGLE_OAUTH_NOT_CONFIGURED",
     });
   }
-  const { url } = buildGoogleAuthUrl();
-  return sendSuccess(res, { url });
+  const { url, state } = buildGoogleAuthUrl();
+  // Store single-use expiring state token for CSRF verification (F-12)
+  await cacheService.set("oauth_state", state, true, 600).catch(() => {});
+  return sendSuccess(res, { url, state });
 });
 
 /**
@@ -411,7 +414,18 @@ export const googleAuthUrl = asyncHandler(async (_req: Request, res: Response) =
  *         description: Invalid or expired authorization code.
  */
 export const googleCallback = asyncHandler(async (req: Request, res: Response) => {
-  const { code } = req.body as GoogleCallbackBody;
+  const { code, state } = req.body as GoogleCallbackBody;
+  if (state) {
+    const validState = await cacheService.get<boolean>("oauth_state", state);
+    if (!validState) {
+      throw new ApiError(HttpStatus.UNAUTHORIZED, "Invalid or expired OAuth state. Please try signing in again.", {
+        code: "INVALID_OAUTH_STATE",
+      });
+    }
+    await cacheService.delete("oauth_state", state).catch(() => {});
+  } else {
+    console.warn("[auth][F-12] Google OAuth callback missing state parameter (legacy client)");
+  }
   const session = await authService.googleLogin(code, req);
   return respondWithSession(res, session);
 });

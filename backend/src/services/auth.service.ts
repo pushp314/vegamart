@@ -329,35 +329,21 @@ export const authService = {
 
   async googleLogin(code: string, req: Request): Promise<AuthSessionResult> {
     const profile = await exchangeGoogleCode(code);
-    if (!profile.email) {
+    // F-12: Require Google-verified email before linking or signing into any account.
+    if (!profile.email || profile.email_verified !== true) {
       throw new UnauthorizedError("Google account has no verified email address.");
     }
 
     let user = await findByEmail(profile.email);
 
+    // F-12: Never silently resurrect a soft-deleted account (especially with its prior role!).
     if (user && user.deleted_at) {
-      // Resurrect a soft-deleted account when they sign back in via Google instead of
-      // failing on the unique email constraint.
-      await revokeAllSessionsForUser(user.id);
-      await revokeAllTokensForUser(user.id);
-      user = await updateUserRepo(user.id, {
-        name: profile.name || profile.email.split("@")[0] || "Google User",
-        is_verified: profile.email_verified,
-        email_verified_at: profile.email_verified ? new Date() : null,
-        avatar_url: profile.picture,
-        password_hash: generateOpaqueToken(32),
-        provider: "google",
-        provider_id: profile.sub,
-        deleted_at: null,
-        status: "ACTIVE",
-        failed_login_attempts: 0,
-        locked_until: null,
-      });
-      await auditService.record(
-        { userId: user.id, action: AUDIT_ACTIONS.USER_REGISTERED, entityType: "user", entityId: user.id, newValues: { email: profile.email, role: "customer", provider: "google" } },
-        req
+      securityEventFromReq("GOOGLE_LOGIN_DELETED_ACCOUNT", req, { email: profile.email });
+      throw new ApiError(
+        HttpStatus.FORBIDDEN,
+        "This account has been deactivated. Please contact support to restore access.",
+        { code: "ACCOUNT_DEACTIVATED" }
       );
-      return createSessionAndTokens(user.id, req);
     }
 
     if (!user) {

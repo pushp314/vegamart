@@ -60,10 +60,20 @@ function isLoopbackAddress(remoteAddress: string): boolean {
   return LOOPBACK_ADDRESSES.has(remoteAddress);
 }
 
+function hasProxyHeaders(req: Request): boolean {
+  const headers = req.headers ?? {};
+  return Boolean(
+    headers["x-forwarded-for"] ||
+      headers["x-real-ip"] ||
+      headers["forwarded"]
+  );
+}
+
 export function requireToggleAccess(req: Request, res: Response, next: NextFunction): void {
-  if (config.toggleToken) {
+  const activeToken = process.env.MAINTENANCE_TOGGLE_TOKEN || config.toggleToken;
+  if (activeToken) {
     const provided = typeof req.query.token === "string" ? req.query.token : "";
-    if (provided && safeEqual(provided, config.toggleToken)) {
+    if (provided && safeEqual(provided, activeToken)) {
       next();
       return;
     }
@@ -77,7 +87,8 @@ export function requireToggleAccess(req: Request, res: Response, next: NextFunct
     return;
   }
   const remoteAddress = req.socket?.remoteAddress ?? "";
-  if (isLoopbackAddress(remoteAddress)) {
+  // F-04: Never trust loopback remoteAddress behind a reverse proxy when no token is configured.
+  if (isLoopbackAddress(remoteAddress) && !hasProxyHeaders(req)) {
     next();
     return;
   }
@@ -85,7 +96,7 @@ export function requireToggleAccess(req: Request, res: Response, next: NextFunct
     success: false,
     error: {
       code: "FORBIDDEN",
-      message: "This endpoint is only reachable from the server (localhost) unless a toggle token is configured.",
+      message: "This endpoint is only reachable directly from the server (localhost) unless MAINTENANCE_TOGGLE_TOKEN is configured.",
     },
   });
 }

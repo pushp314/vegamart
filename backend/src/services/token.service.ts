@@ -74,6 +74,22 @@ export function verifyAccessToken(token: string): JwtAccessPayload {
     if (error instanceof jwt.TokenExpiredError) {
       throw new ApiError(HttpStatus.UNAUTHORIZED, "Access token expired.", { code: "TOKEN_EXPIRED" });
     }
+    // M-07: Support seamless rotation via JWT_ACCESS_SECRET_PREVIOUS when configured.
+    if (env.JWT_ACCESS_SECRET_PREVIOUS && env.JWT_ACCESS_SECRET_PREVIOUS.length >= 32) {
+      try {
+        const prevDecoded = jwt.verify(token, env.JWT_ACCESS_SECRET_PREVIOUS, options);
+        if (typeof prevDecoded !== "string") {
+          const prevPayload = prevDecoded as JwtAccessPayload;
+          if (prevPayload.type === ACCESS_TOKEN_TYPE) {
+            return prevPayload;
+          }
+        }
+      } catch (prevErr) {
+        if (prevErr instanceof jwt.TokenExpiredError) {
+          throw new ApiError(HttpStatus.UNAUTHORIZED, "Access token expired.", { code: "TOKEN_EXPIRED" });
+        }
+      }
+    }
     throw new ApiError(HttpStatus.UNAUTHORIZED, "Invalid or malformed access token.", {
       code: "INVALID_TOKEN",
     });

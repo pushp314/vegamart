@@ -166,26 +166,30 @@ async function authenticateWs(req: IncomingMessage, room: string): Promise<boole
   }
 
   if (room.startsWith("order:") || room.startsWith("tracking:order:")) {
-    if (payload) {
-      const orderId = room.startsWith("order:")
-        ? room.slice("order:".length)
-        : room.slice("tracking:order:".length);
-      return canJoinOrderRoom(payload, orderId);
-    }
-    // Live tracking fallback: allow client to stream active delivery updates if the order exists
-    const rawOrderId = room.startsWith("order:")
+    const orderId = room.startsWith("order:")
       ? room.slice("order:".length)
       : room.slice("tracking:order:".length);
+    if (payload) {
+      return canJoinOrderRoom(payload, orderId);
+    }
+    // F-13: Require credentials when WS_ORDER_AUTH_REQUIRED=true.
+    // Default false preserves legacy installed PWAs during rollout while logging a loud warning.
+    if (process.env.WS_ORDER_AUTH_REQUIRED === "true") {
+      return false;
+    }
     const orderExists =
       (await prisma.masterOrder.findUnique({
-        where: { id: rawOrderId },
+        where: { id: orderId },
         select: { id: true },
       })) ||
       (await prisma.order.findUnique({
-        where: { id: rawOrderId },
+        where: { id: orderId },
         select: { id: true },
       }));
-    if (orderExists) return true;
+    if (orderExists) {
+      console.warn("[realtime][F-13] Unauthenticated order tracking WS connection permitted (set WS_ORDER_AUTH_REQUIRED=true after client rollout)");
+      return true;
+    }
   }
 
   if (!payload) return false;
@@ -233,24 +237,25 @@ function attach(client: Client): void {
 export function initRealtime(httpServer: http.Server): WebSocketServer {
   if (server) return server;
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
   httpServer.on("upgrade", async (req, socket, head) => {
-    const parsed = parseUrl(req);
-    if (!parsed) {
-      socket.destroy();
-      return;
-    }
-    const room = resolveRoom(parsed.segments);
-    const allowed = await authenticateWs(req, room ?? "");
-    if (room && !allowed) {
-      socket.write(
-        "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nWWW-Authenticate: Bearer\r\n\r\n"
-      );
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(req, socket, head, async (ws) => {
+    try {
+      const parsed = parseUrl(req);
+      if (!parsed) {
+        socket.destroy();
+        return;
+      }
+      const room = resolveRoom(parsed.segments);
+      const allowed = await authenticateWs(req, room ?? "");
+      if (room && !allowed) {
+        socket.write(
+          "HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nWWW-Authenticate: Bearer\r\n\r\n"
+        );
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, async (ws) => {
       const client = ws as Client;
       client.isAlive = true;
       client.rooms = new Set<string>();
@@ -309,6 +314,15 @@ export function initRealtime(httpServer: http.Server): WebSocketServer {
 
       wss.emit("connection", client, req);
     });
+    } catch (err) {
+      log.error("WebSocket upgrade handler error", { context: "realtime", error: String(err) });
+      try {
+        socket.write("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
+      } catch {
+        // ignore write errors on broken sockets
+      }
+      socket.destroy();
+    }
   });
 
   wss.on("connection", (client: Client) => {

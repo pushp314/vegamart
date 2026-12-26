@@ -28,6 +28,35 @@ export interface RoamingVendor {
   slug?: string | null;
 }
 
+/** Escapes dynamic text before insertion into Leaflet HTML strings (F-07 XSS fix). */
+export function escapeHtml(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** Allows only http(s) or relative asset URLs inside popup/marker <img> tags. */
+function sanitizeImageUrl(raw: unknown): string {
+  const url = String(raw ?? "").trim();
+  if (!url) return "";
+  if (url.startsWith("/") && !url.startsWith("//")) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Strips unsafe characters from telephone links so javascript:/attribute breakouts are impossible. */
+function sanitizePhone(raw: unknown): string {
+  const cleaned = String(raw ?? "").replace(/[^\d+\-\s()]/g, "").trim();
+  return /\d/.test(cleaned) ? cleaned : "";
+}
+
 type LeafletModule = typeof import("leaflet");
 type LatLngExpression = [number, number] | { lat: number; lng: number } | [number, number, number];
 type LatLngTuple = [number, number];
@@ -528,8 +557,8 @@ export function StreetVendorMap() {
           " class="hover:scale-110">
             ${
               hasLogo
-                ? `<img src="${vendor.logo_url}" alt="${vendor.name}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div style="display:none;width:100%;height:100%;border-radius:50%;background:${cat.bg};align-items:center;justify-content:center;font-size:22px;">${cat.emoji}</div>`
-                : `<span style="font-size:22px;line-height:1;">${cat.emoji}</span>`
+                ? `<img src="${escapeHtml(sanitizeImageUrl(vendor.logo_url))}" alt="${escapeHtml(vendor.name)}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" /><div style="display:none;width:100%;height:100%;border-radius:50%;background:${escapeHtml(cat.bg)};align-items:center;justify-content:center;font-size:22px;">${escapeHtml(cat.emoji)}</div>`
+                : `<span style="font-size:22px;line-height:1;">${escapeHtml(cat.emoji)}</span>`
             }
             <span style="
               position:absolute;top:-3px;right:-3px;width:13px;height:13px;
@@ -545,23 +574,32 @@ export function StreetVendorMap() {
 
   const buildPopupCardHtml = useCallback((vendor: RoamingVendor): string => {
     const cat = getCategoryMeta(vendor.category);
-    const shopUrl = `/vendors/${vendor.id}`;
-    const phone = (vendor.phone || "").trim();
+    const safeShopId = encodeURIComponent(String(vendor.id || ""));
+    const safeShopUrl = `/vendors/${safeShopId}`;
+    const safePhone = sanitizePhone(vendor.phone || "");
+    const safeName = escapeHtml(vendor.name || "Shop");
+    const safeAddress = escapeHtml(vendor.address || "Location on Map");
+    const safeRating = escapeHtml(vendor.rating ? String(vendor.rating) : "4.8");
+    const safeCatLabel = escapeHtml(cat.label);
+    const safeCatEmoji = escapeHtml(cat.emoji);
+    const safeBg = escapeHtml(cat.bg);
+    const safeRing = escapeHtml(cat.ring);
 
+    // F-07: Strictly escape all dynamic strings and avoid inline JS handler interpolation.
     return `
       <div style="width:240px;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;background:#ffffff;border-radius:18px;">
         <!-- Card Top Banner -->
-        <div style="background:linear-gradient(135deg, ${cat.bg}, ${cat.ring});padding:14px 14px 12px;color:#ffffff;position:relative;">
+        <div style="background:linear-gradient(135deg, ${safeBg}, ${safeRing});padding:14px 14px 12px;color:#ffffff;position:relative;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
             <span style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.04em;background:rgba(0,0,0,0.25);padding:3px 8px;border-radius:999px;backdrop-filter:blur(4px);">
-              ${cat.emoji} ${cat.label}
+              ${safeCatEmoji} ${safeCatLabel}
             </span>
             <span style="font-size:10px;font-weight:700;background:#22c55e;color:#ffffff;padding:2px 7px;border-radius:999px;box-shadow:0 1px 4px rgba(0,0,0,0.2);">
               ● ${vendor.isMoving ? "Live & Moving" : "Open Store"}
             </span>
           </div>
           <div style="font-size:15px;font-weight:800;margin-top:7px;line-height:1.25;color:#ffffff;text-shadow:0 1px 2px rgba(0,0,0,0.3);">
-            ${vendor.name}
+            ${safeName}
           </div>
         </div>
 
@@ -569,36 +607,33 @@ export function StreetVendorMap() {
         <div style="padding:12px 14px 14px;background:#ffffff;color:#1e293b;">
           <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#64748b;margin-bottom:12px;">
             <span style="font-weight:700;color:#f59e0b;display:inline-flex;align-items:center;gap:3px;background:#fef3c7;padding:2px 6px;border-radius:6px;">
-              ★ ${vendor.rating || "4.8"}
+              ★ ${safeRating}
             </span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:140px;font-weight:500;">
-              📍 ${vendor.address || "Location on Map"}
+              📍 ${safeAddress}
             </span>
           </div>
 
           <!-- Action Buttons -->
           <div style="display:grid;grid-template-columns:1fr auto;gap:8px;">
             <button
-              onclick="window.__vegamart_nav('${shopUrl}')"
+              type="button"
+              data-vegamart-nav="${escapeHtml(safeShopUrl)}"
               style="background:#10b981;color:#ffffff;border:none;border-radius:12px;padding:9px 12px;font-size:12px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:4px;box-shadow:0 3px 8px rgba(16,185,129,0.35);transition:background 0.2s;"
-              onmouseover="this.style.background='#059669'"
-              onmouseout="this.style.background='#10b981'"
             >
               <span>Visit Shop</span>
               <span>→</span>
             </button>
             ${
-              phone
+              safePhone
                 ? `<a
-                    href="tel:${phone}"
-                    onclick="event.stopPropagation();"
+                    href="tel:${escapeHtml(safePhone)}"
                     style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:12px;padding:9px 11px;font-size:13px;font-weight:700;text-decoration:none;display:flex;align-items:center;justify-content:center;"
                     title="Call Vendor"
                   >
                     📞
                   </a>`
                 : `<span
-                    onclick="event.stopPropagation();"
                     style="background:#f8fafc;color:#94a3b8;border:1px solid #e2e8f0;border-radius:12px;padding:9px 11px;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:not-allowed;"
                     title="No phone number provided"
                   >
@@ -639,6 +674,20 @@ export function StreetVendorMap() {
             maxWidth: 260,
             className: "vegamart-custom-popup",
           });
+
+        marker.on("popupopen", (ev: any) => {
+          const el: HTMLElement | undefined = ev?.popup?.getElement?.();
+          const btn = el?.querySelector?.("[data-vegamart-nav]") as HTMLButtonElement | null;
+          if (btn && !btn.dataset.bound) {
+            btn.dataset.bound = "1";
+            btn.addEventListener("click", () => {
+              const target = btn.getAttribute("data-vegamart-nav") || "";
+              if (target.startsWith("/vendors/") && typeof (window as any).__vegamart_nav === "function") {
+                (window as any).__vegamart_nav(target);
+              }
+            });
+          }
+        });
 
         vendorMarkersRef.current[vendor.id] = marker;
       }

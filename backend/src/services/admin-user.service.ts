@@ -17,6 +17,23 @@ function sanitizeUser(user: Record<string, unknown>): Record<string, unknown> {
   return safe;
 }
 
+const PRIVILEGED_ROLES: ReadonlySet<string> = new Set([ROLES.ADMIN, ROLES.SUPER_ADMIN]);
+
+async function assertCanManageTarget(adminUserId: string, targetUser: { id: string; role?: { slug?: string } | null }): Promise<void> {
+  const targetSlug = targetUser.role?.slug;
+  if (!targetSlug || !PRIVILEGED_ROLES.has(targetSlug)) {
+    return;
+  }
+  const actor = await userRepo.findById(adminUserId, { role: true });
+  if (actor?.role?.slug !== ROLES.SUPER_ADMIN) {
+    throw new ApiError(
+      HttpStatus.FORBIDDEN,
+      "Only a super admin can modify, suspend, reset, or force-logout privileged admin accounts.",
+      { code: "INSUFFICIENT_PERMISSION" }
+    );
+  }
+}
+
 export const adminUserService = {
   async list(query: {
     page?: number;
@@ -59,13 +76,14 @@ export const adminUserService = {
   },
 
   async suspend(adminUserId: string, targetUserId: string, reason: string | null, req: Request) {
-    const user = await userRepo.findById(targetUserId);
+    const user = await userRepo.findById(targetUserId, { role: true });
     if (!user) {
       throw new ApiError(HttpStatus.NOT_FOUND, "User not found.", { code: "NOT_FOUND" });
     }
     if (user.id === adminUserId) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "You cannot suspend your own account.", { code: "SELF_ACTION" });
     }
+    await assertCanManageTarget(adminUserId, user as any);
     const updated = await userRepo.updateStatus(targetUserId, "SUSPENDED");
     await sessionRepo.revokeAllForUser(targetUserId);
     await refreshTokenRepo.revokeAllForUser(targetUserId);
@@ -90,13 +108,14 @@ export const adminUserService = {
   },
 
   async remove(adminUserId: string, targetUserId: string, req: Request) {
-    const user = await userRepo.findById(targetUserId);
+    const user = await userRepo.findById(targetUserId, { role: true });
     if (!user) {
       throw new ApiError(HttpStatus.NOT_FOUND, "User not found.", { code: "NOT_FOUND" });
     }
     if (user.id === adminUserId) {
       throw new ApiError(HttpStatus.BAD_REQUEST, "You cannot delete your own account.", { code: "SELF_ACTION" });
     }
+    await assertCanManageTarget(adminUserId, user as any);
     await userRepo.softDelete(targetUserId);
     await sessionRepo.revokeAllForUser(targetUserId);
     await refreshTokenRepo.revokeAllForUser(targetUserId);
@@ -117,10 +136,11 @@ export const adminUserService = {
   },
 
   async resetPassword(adminUserId: string, targetUserId: string, newPassword: string, req: Request) {
-    const user = await userRepo.findById(targetUserId);
+    const user = await userRepo.findById(targetUserId, { role: true });
     if (!user) {
       throw new ApiError(HttpStatus.NOT_FOUND, "User not found.", { code: "NOT_FOUND" });
     }
+    await assertCanManageTarget(adminUserId, user as any);
     const passwordHash = await hashPassword(newPassword);
     const { history } = await enforcePasswordPolicy(
       user.password_hash,
@@ -139,10 +159,11 @@ export const adminUserService = {
   },
 
   async forceLogout(adminUserId: string, targetUserId: string, req: Request) {
-    const user = await userRepo.findById(targetUserId);
+    const user = await userRepo.findById(targetUserId, { role: true });
     if (!user) {
       throw new ApiError(HttpStatus.NOT_FOUND, "User not found.", { code: "NOT_FOUND" });
     }
+    await assertCanManageTarget(adminUserId, user as any);
     await sessionRepo.revokeAllForUser(targetUserId);
     await refreshTokenRepo.revokeAllForUser(targetUserId);
     await auditService.record(

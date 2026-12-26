@@ -53,6 +53,7 @@ export const forgotPasswordSchema = z.object({
 
 export const googleCallbackSchema = z.object({
   code: z.string().trim().min(1, "code is required.").max(5000),
+  state: z.string().trim().min(1).max(200).optional(),
 }).strict();
 
 export type GoogleCallbackBody = z.infer<typeof googleCallbackSchema>;

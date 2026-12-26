@@ -65,14 +65,14 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
       return next();
     }
 
-    // Real-user access tokens always embed a session_id. If that session was
-    // revoked (logout, password change, admin suspension/deletion), the token is
-    // dead on arrival instead of remaining usable until it expires.
-    if (claims.session_id) {
-      const activeSession = await findActiveSessionById(claims.session_id);
-      if (!activeSession) {
-        return next(new UnauthorizedError("Your session has expired. Please sign in again."));
-      }
+    // F-08: Real-user access tokens MUST embed a session_id so revoked sessions
+    // and forged tokens signed with a compromised secret cannot bypass session checks.
+    if (!claims.session_id) {
+      return next(new UnauthorizedError("Your session is invalid or missing. Please sign in again."));
+    }
+    const activeSession = await findActiveSessionById(claims.session_id);
+    if (!activeSession) {
+      return next(new UnauthorizedError("Your session has expired. Please sign in again."));
     }
 
     req.user = {
