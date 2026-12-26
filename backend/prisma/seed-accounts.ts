@@ -5,6 +5,9 @@ import { ROLES } from "../src/constants/roles";
 const prisma = new PrismaClient();
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("seed-accounts.ts is strictly disabled in production (F-10).");
+  }
   console.log("🌱 Seeding requested users (Admin, Vendor, Customer)...");
 
   // Ensure base roles exist
@@ -45,7 +48,6 @@ async function main() {
   const admin = await prisma.user.upsert({
     where: { email: adminEmail },
     update: {
-      password_hash: adminPasswordHash,
       role_id: adminRole.id,
       status: UserStatus.ACTIVE,
       is_verified: true,
@@ -70,7 +72,6 @@ async function main() {
   const vendorUser = await prisma.user.upsert({
     where: { email: vendorEmail },
     update: {
-      password_hash: vendorPasswordHash,
       role_id: vendorRole.id,
       status: UserStatus.ACTIVE,
       is_verified: true,
@@ -123,7 +124,6 @@ async function main() {
   const customer = await prisma.user.upsert({
     where: { email: customerEmail },
     update: {
-      password_hash: customerPasswordHash,
       role_id: customerRole.id,
       status: UserStatus.ACTIVE,
       is_verified: true,

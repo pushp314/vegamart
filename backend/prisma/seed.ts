@@ -108,7 +108,13 @@ async function seedSuperAdmin(): Promise<void> {
   }
 
   const email = process.env.SEED_ADMIN_EMAIL ?? "admin@galiconnect.local";
-  const password = process.env.SEED_ADMIN_PASSWORD ?? "Admin@12345";
+  const password = process.env.SEED_ADMIN_PASSWORD;
+  if (!password) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("SEED_ADMIN_PASSWORD must be provided via environment variable in production (F-10).");
+    }
+  }
+  const effectivePassword = password ?? "Admin@12345";
 
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) {
@@ -116,7 +122,7 @@ async function seedSuperAdmin(): Promise<void> {
     return;
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
+  const passwordHash = await bcrypt.hash(effectivePassword, 12);
 
   await prisma.user.create({
     data: {
@@ -131,10 +137,12 @@ async function seedSuperAdmin(): Promise<void> {
   });
 
   logger.info(`✔ Seeded admin user: ${email}`);
-  logger.info(`  Default password: ${password}`);
-  logger.info("  ⚠ Change this password immediately after first login!");
+  logger.info("  ⚠ Ensure SEED_ADMIN_PASSWORD is rotated immediately after initial setup.");
 }
 
+if (process.env.NODE_ENV === "production" && !process.env.SEED_VENDOR_PASSWORD) {
+  throw new Error("SEED_VENDOR_PASSWORD must be provided via environment variable in production (F-10).");
+}
 const SEED_VENDOR_PASSWORD = process.env.SEED_VENDOR_PASSWORD ?? "Vendor@12345";
 
 const VENDOR_SEEDS = [
@@ -365,7 +373,7 @@ async function seedVendorsAndProducts(): Promise<void> {
   }
 
   logger.info("✔ Seeded 2 vendors and 6 products.");
-  logger.info(`  Vendor password: ${SEED_VENDOR_PASSWORD}`);
+  logger.info("  Vendor seed accounts created (passwords not logged for security).");
 }
 
 const DEFAULT_MEMBERSHIP_PLANS = [

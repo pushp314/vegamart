@@ -1822,6 +1822,7 @@ export const deliveryService = {
     
     const userRole = (user?.role || "").toUpperCase();
     let canSeeDriverInfo = false;
+    let isUnassignedRider = false;
     if (userRole === "ADMIN" || userRole === "SUPER_ADMIN") {
        canSeeDriverInfo = true;
     } else if (userRole === "SHOP_RIDER") {
@@ -1845,6 +1846,7 @@ export const deliveryService = {
          canSeeDriverInfo = true;
        } else if (partner && !masterOrder.delivery_partner_id && ACCEPTABLE_DELIVERY_ASSIGNMENT_STATUSES.includes(masterOrder.status as any)) {
          canSeeDriverInfo = false;
+         isUnassignedRider = true;
        } else {
          throw new ForbiddenError("You are not assigned to this delivery.");
        }
@@ -1863,7 +1865,8 @@ export const deliveryService = {
           select: { name: true, phone: true },
         }).catch(() => null)
       : null;
-    const customerPhone = address?.phone || customer?.phone || null;
+    // M-09: Never expose customer phone numbers to unassigned delivery partners.
+    const customerPhone = isUnassignedRider ? null : (address?.phone || customer?.phone || null);
     const customerName = customer?.name || "Customer";
     
     const firstOrder = masterOrder.orders[0];
