@@ -161,6 +161,8 @@ import {
   membershipPlanIdParamsSchema,
   maintenanceTaskParamsSchema,
   updateMaintenanceContactSchema,
+  processPayoutRequestSchema,
+  disbursePayoutBodySchema,
 } from "../../validators/admin.validators";
 
 import { productIdParamsSchema } from "../../validators/product.validators";
@@ -221,8 +223,8 @@ router.get("/vendors/:vendor_id/earnings", validate({ params: vendorIdParamsSche
 router.get("/payouts/summary", getPayoutSummary);
 router.get("/payouts/vendors", getVendorsWithPendingPayouts);
 router.get("/payouts/requests", listPayoutRequests);
-router.post("/payouts/requests/:id/process", processPayoutRequest);
-router.post("/payouts/disburse/:vendor_id", validate({ params: vendorIdParamsSchema }), disburseVendorPayout);
+router.post("/payouts/requests/:id/process", validate({ body: processPayoutRequestSchema }), processPayoutRequest);
+router.post("/payouts/disburse/:vendor_id", validate({ params: vendorIdParamsSchema, body: disbursePayoutBodySchema }), disburseVendorPayout);
 router.post("/payouts/disburse-all", disburseAllPendingPayouts);
 router.get("/payouts/export-csv", exportPayoutsCsv);
 

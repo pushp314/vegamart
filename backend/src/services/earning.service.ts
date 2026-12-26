@@ -119,9 +119,10 @@ export async function createOrderEarnings(order: OrderEarningInput, db: DbClient
           {
             vendor_id: order.vendor_id,
             order_id: order.id,
-            type: "REFUND", // Acts as negative deduction from vendor's pending/settled balance
+            type: "REFUND", // Acts as negative deduction from vendor's settled balance
             amount: -round2(commission),
-            status: "PENDING",
+            status: "SETTLED",
+            settled_at: new Date(),
             reference_id: `commission-deduction-COD`,
           },
         ],

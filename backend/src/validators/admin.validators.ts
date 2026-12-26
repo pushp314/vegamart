@@ -462,3 +462,19 @@ export const updateMaintenanceContactSchema = z.object({
   contact_email: z.string().email().optional().nullable(),
   contact_phone: z.string().trim().max(30).optional().nullable(),
 }).strict();
+
+export const processPayoutRequestSchema = z
+  .object({
+    action: z.enum(["APPROVE", "REJECT"]),
+    utr_reference: z.string().trim().max(120).optional().nullable(),
+    admin_notes: z.string().trim().max(500).optional().nullable(),
+  })
+  .strict();
+
+export const disbursePayoutBodySchema = z
+  .object({
+    mode: z.enum(["DIRECT_TRANSFER", "MANUAL_SETTLE"]).optional(),
+    reference: z.string().trim().max(120).optional(),
+    settle_only: z.boolean().optional(),
+  })
+  .strict();

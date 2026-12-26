@@ -4,6 +4,15 @@ import { razorpayGateway } from "../payments/razorpay.gateway";
 import { settingsService } from "./settings.service";
 import { SETTING_KEYS } from "../constants/settings";
 import { notificationService } from "./notification.service";
+import { ApiError } from "../utils/ApiError";
+import { HttpStatus } from "../utils/httpStatus";
+
+/** Neutralizes spreadsheet formula injection (=, +, -, @, tab, CR) and quotes CSV cells safely (M-05). */
+function sanitizeCsvCell(value: unknown): string {
+  const raw = String(value ?? "");
+  const trimmedLeading = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${trimmedLeading.replace(/"/g, '""')}"`;
+}
 
 export interface VendorBankInput {
   bank_account_number?: string | null;
@@ -215,61 +224,144 @@ export const payoutService = {
       mode?: "DIRECT_TRANSFER" | "MANUAL_SETTLE";
       reference?: string;
       adminUserId?: string;
+      settle_only?: boolean;
     }
   ) {
     const mode = options?.mode || "MANUAL_SETTLE";
-    const ref = options?.reference || `PAYOUT-${Date.now()}-${vendorId.slice(0, 6).toUpperCase()}`;
+    const settleOnly = Boolean(options?.settle_only);
+    const trimmedRef = (options?.reference || "").trim();
+
+    if (!settleOnly && !trimmedRef) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        "A real bank/UTR reference is required to record a completed vendor disbursement. Never fabricate a payout reference.",
+        { code: "PAYOUT_REFERENCE_REQUIRED" }
+      );
+    }
 
     const vendor = await prisma.vendorProfile.findUnique({
       where: { id: vendorId },
     });
 
     if (!vendor) {
-      throw new Error("Vendor not found");
+      throw new ApiError(HttpStatus.NOT_FOUND, "Vendor not found.", { code: "NOT_FOUND" });
     }
 
-    // FLAW 5 FIX: Respect the 24h escrow hold — only settle earnings older than 24h
+    // FLAW 5 + VEGAMART-021 F-05 FIX:
+    // Lock vendor row, settle eligible earnings past 24h escrow, and (when recording a real
+    // completed bank payment) atomically insert a COMPLETED payoutRequest capped by the
+    // vendor's net balance after refunds/deficits and in-flight withdrawals so money cannot
+    // be withdrawn a second time.
     const escrowCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const pendingEarnings = await prisma.vendorEarning.findMany({
-      where: {
-        vendor_id: vendorId,
-        status: "PENDING",
-        type: { not: "REFUND" },
-        created_at: { lte: escrowCutoff },
-      },
+    const outcome = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT id FROM vendor_profiles WHERE id = ${vendorId}::uuid FOR UPDATE
+      `;
+
+      const pendingEarnings = await tx.vendorEarning.findMany({
+        where: {
+          vendor_id: vendorId,
+          status: "PENDING",
+          type: { not: "REFUND" },
+          created_at: { lte: escrowCutoff },
+        },
+      });
+
+      if (pendingEarnings.length === 0) {
+        return { settledCount: 0, settledTotal: 0, disbursedAmount: 0, payoutRequestId: null as string | null };
+      }
+
+      const eligibleIds = pendingEarnings.map((e) => e.id);
+      const settledTotal = Math.round(
+        pendingEarnings.reduce((sum, e) => sum + Number(e.amount), 0) * 100
+      ) / 100;
+
+      await tx.vendorEarning.updateMany({
+        where: {
+          id: { in: eligibleIds },
+          status: "PENDING",
+        },
+        data: {
+          status: "SETTLED",
+          settled_at: new Date(),
+        },
+      });
+
+      if (settleOnly) {
+        return { settledCount: pendingEarnings.length, settledTotal, disbursedAmount: 0, payoutRequestId: null as string | null };
+      }
+
+      const settledAgg = await tx.vendorEarning.aggregate({
+        where: { vendor_id: vendorId, status: "SETTLED" },
+        _sum: { amount: true },
+      });
+      const completedAgg = await (tx as any).payoutRequest.aggregate({
+        where: { vendor_id: vendorId, status: "COMPLETED" },
+        _sum: { amount: true },
+      });
+      const inFlightAgg = await (tx as any).payoutRequest.aggregate({
+        where: { vendor_id: vendorId, status: { in: ["PENDING", "PROCESSING"] } },
+        _sum: { amount: true },
+      });
+
+      const netAvailable = Math.max(
+        0,
+        Math.round(
+          (Number(settledAgg._sum.amount ?? 0) -
+            Number(completedAgg._sum.amount ?? 0) -
+            Number(inFlightAgg._sum.amount ?? 0)) * 100
+        ) / 100
+      );
+      const disbursedAmount = Math.min(settledTotal, netAvailable);
+
+      let payoutRequestId: string | null = null;
+      if (disbursedAmount > 0) {
+        const pr = await (tx as any).payoutRequest.create({
+          data: {
+            vendor_id: vendorId,
+            amount: disbursedAmount,
+            payout_mode: vendor.bank_account_number && vendor.bank_ifsc ? "BANK_TRANSFER" : "UPI",
+            account_number: vendor.bank_account_number || null,
+            ifsc_code: vendor.bank_ifsc || null,
+            account_holder: vendor.bank_account_holder_name || vendor.owner_name || vendor.business_name,
+            bank_name: vendor.bank_name || null,
+            upi_id: vendor.upi_id || null,
+            status: "COMPLETED",
+            utr_reference: trimmedRef,
+            notes: `Recorded via admin ${mode} disbursement`,
+            processed_by: options?.adminUserId ?? null,
+            processed_at: new Date(),
+          },
+        });
+        payoutRequestId = pr?.id ?? null;
+      }
+
+      return {
+        settledCount: pendingEarnings.length,
+        settledTotal,
+        disbursedAmount,
+        payoutRequestId,
+      };
     });
 
-    if (pendingEarnings.length === 0) {
+    if (outcome.settledCount === 0) {
       return { success: true, settled_count: 0, total_amount: 0, message: "No eligible earnings past escrow hold period." };
     }
 
-    const totalAmount = pendingEarnings.reduce((sum, e) => sum + Number(e.amount), 0);
-    const roundedTotal = Math.round(totalAmount * 100) / 100;
-
-    // Execute atomic settlement — only for earnings past escrow
-    await prisma.vendorEarning.updateMany({
-      where: {
-        vendor_id: vendorId,
-        status: "PENDING",
-        type: { not: "REFUND" },
-        created_at: { lte: escrowCutoff },
-      },
-      data: {
-        status: "SETTLED",
-        settled_at: new Date(),
-      },
-    });
-
-    log.info(`[payout] Admin disbursed ₹${roundedTotal} to vendor ${vendorId} via ${mode} (Ref: ${ref})`);
+    log.info(
+      `[payout] Admin disbursed ₹${outcome.disbursedAmount} (settled ₹${outcome.settledTotal}) to vendor ${vendorId} via ${mode} (Ref: ${trimmedRef || "settle_only"})`
+    );
 
     return {
       success: true,
       vendor_id: vendorId,
       vendor_name: vendor.business_name,
-      settled_count: pendingEarnings.length,
-      total_amount: roundedTotal,
-      reference: ref,
+      settled_count: outcome.settledCount,
+      settled_amount: outcome.settledTotal,
+      total_amount: outcome.disbursedAmount,
+      payout_request_id: outcome.payoutRequestId,
+      reference: trimmedRef || null,
       mode,
     };
   },
@@ -321,15 +413,15 @@ export const payoutService = {
     ];
 
     const rows = vendors.map((v) => [
-      `"${(v.business_name || "").replace(/"/g, '""')}"`,
-      `"${(v.bank_account_holder_name || v.owner_name || "").replace(/"/g, '""')}"`,
-      `"${(v.bank_account_number || "").replace(/"/g, '""')}"`,
-      `"${(v.bank_ifsc || "").replace(/"/g, '""')}"`,
-      `"${(v.bank_name || "").replace(/"/g, '""')}"`,
-      `"${(v.upi_id || "").replace(/"/g, '""')}"`,
+      sanitizeCsvCell(v.business_name),
+      sanitizeCsvCell(v.bank_account_holder_name || v.owner_name),
+      sanitizeCsvCell(v.bank_account_number),
+      sanitizeCsvCell(v.bank_ifsc),
+      sanitizeCsvCell(v.bank_name),
+      sanitizeCsvCell(v.upi_id),
       v.pending_amount.toFixed(2),
       v.unsettled_orders_count,
-      `"${v.vendor_id}"`,
+      sanitizeCsvCell(v.vendor_id),
     ]);
 
     return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
@@ -555,50 +647,16 @@ export const payoutService = {
       );
     }
 
-    // Auto-disburse if Razorpay Route Linked Account exists and Admin auto-payout is on
+    // F-20: Do NOT call transferToLinkedAccount("direct_payout", ...): that endpoint requires
+    // a real Razorpay payment ID (`pay_...`), so synthetic IDs can never succeed. Keep withdrawal
+    // requests in PENDING state for reviewed manual disbursement / RazorpayX integration.
     const settings = await settingsService.getAllSettings();
     const isWalletEnabled = settings[SETTING_KEYS.VENDOR_WALLET_ENABLED] !== false;
-    const payoutMode = (settings[SETTING_KEYS.VENDOR_PAYOUT_MODE] as string) || "razorpay_route";
-
-    if (isWalletEnabled && payoutMode === "razorpay_route" && vendor.razorpay_account_id && razorpayGateway.isConfigured()) {
-      try {
-        const transferRes = await razorpayGateway.transferToLinkedAccount("direct_payout", {
-          accountId: vendor.razorpay_account_id,
-          amountPaise: Math.round(requestedAmount * 100),
-          currency: "INR",
-          notes: {
-            payout_request_id: request.id,
-            vendor_id: vendorId,
-          },
-        });
-
-        const updated = await (prisma as any).payoutRequest.update({
-          where: { id: request.id },
-          data: {
-            status: "COMPLETED",
-            utr_reference: (transferRes as any)?.id || (transferRes as any)?.items?.[0]?.id || `ROUTE-${Date.now()}`,
-            processed_at: new Date(),
-          },
-        });
-
-        if (vendor.user_id) {
-          await notificationService.vendor(
-            vendor.user_id,
-            "Payout Disbursed to Bank 🎉",
-            `₹${requestedAmount.toFixed(2)} has been credited to your linked account via Razorpay Route.`,
-            { payout_request_id: request.id, amount: requestedAmount }
-          );
-        }
-
-        return {
-          success: true,
-          request: updated,
-          auto_settled: true,
-          message: "Payout automatically transferred via Razorpay Route!",
-        };
-      } catch (err: any) {
-        log.warn(`[payout] Auto-transfer via Route skipped for withdrawal ${request.id}: ${err.message}`);
-      }
+    const payoutMode = (settings[SETTING_KEYS.VENDOR_PAYOUT_MODE] as string) || "manual";
+    if (isWalletEnabled && payoutMode === "razorpay_route" && vendor.razorpay_account_id) {
+      log.warn(
+        `[payout] Skipping auto-transfer for withdrawal ${request.id}: direct transfer requires a real source payment_id or RazorpayX payout configuration (F-20). Leaving PENDING for admin review.`
+      );
     }
 
     return {
@@ -610,13 +668,29 @@ export const payoutService = {
   },
 
   /**
-   * Admin approves or rejects a vendor payout request.
+   * Admin approves or rejects a vendor payout request atomically (F-05).
    */
   async adminProcessPayoutRequest(
     requestId: string,
     adminUserId: string,
     input: { action: "APPROVE" | "REJECT"; utr_reference?: string; admin_notes?: string }
   ) {
+    if (input?.action !== "APPROVE" && input?.action !== "REJECT") {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Invalid action. Must be APPROVE or REJECT.", {
+        code: "INVALID_ACTION",
+      });
+    }
+
+    const isApprove = input.action === "APPROVE";
+    const ref = (input.utr_reference || "").trim();
+    if (isApprove && !ref) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        "A real bank/UTR reference is required to approve a completed payout.",
+        { code: "UTR_REFERENCE_REQUIRED" }
+      );
+    }
+
     const request = await (prisma as any).payoutRequest.findUnique({
       where: { id: requestId },
       include: {
@@ -627,19 +701,22 @@ export const payoutService = {
     });
 
     if (!request) {
-      throw new Error("Payout request not found");
+      throw new ApiError(HttpStatus.NOT_FOUND, "Payout request not found.", { code: "NOT_FOUND" });
     }
 
     if (request.status === "COMPLETED" || request.status === "REJECTED") {
-      throw new Error(`This request has already been ${request.status.toLowerCase()}.`);
+      throw new ApiError(
+        HttpStatus.CONFLICT,
+        `This request has already been ${request.status.toLowerCase()}.`,
+        { code: "PAYOUT_ALREADY_PROCESSED" }
+      );
     }
 
-    const vendor = (request as any).vendor;
-    const isApprove = input.action === "APPROVE";
-    const ref = input.utr_reference || `BANK-UTR-${Date.now()}`;
-
-    const updated = await (prisma as any).payoutRequest.update({
-      where: { id: requestId },
+    const claimed = await (prisma as any).payoutRequest.updateMany({
+      where: {
+        id: requestId,
+        status: { in: ["PENDING", "PROCESSING"] },
+      },
       data: {
         status: isApprove ? "COMPLETED" : "REJECTED",
         utr_reference: isApprove ? ref : null,
@@ -649,21 +726,43 @@ export const payoutService = {
       },
     });
 
+    if (!claimed || claimed.count === 0) {
+      throw new ApiError(
+        HttpStatus.CONFLICT,
+        "This payout request was already processed by another action.",
+        { code: "PAYOUT_ALREADY_PROCESSED" }
+      );
+    }
+
+    const updated = {
+      ...request,
+      status: isApprove ? "COMPLETED" : "REJECTED",
+      utr_reference: isApprove ? ref : null,
+      admin_notes: input.admin_notes || null,
+      processed_by: adminUserId,
+      processed_at: new Date(),
+    };
+    const vendor = (request as any).vendor;
+
     if (vendor?.user_id) {
       if (isApprove) {
-        await notificationService.vendor(
-          vendor.user_id,
-          "Payout Credited to Your Bank! 💸",
-          `₹${Number(request.amount).toFixed(2)} has been transferred to your account (${request.payout_mode}) with UTR Ref: ${ref}.`,
-          { payout_request_id: request.id, amount: Number(request.amount), utr: ref }
-        );
+        await notificationService
+          .vendor(
+            vendor.user_id,
+            "Payout Credited to Your Bank! 💸",
+            `₹${Number(request.amount).toFixed(2)} has been transferred to your account (${request.payout_mode}) with UTR Ref: ${ref}.`,
+            { payout_request_id: request.id, amount: Number(request.amount), utr: ref }
+          )
+          .catch(() => {});
       } else {
-        await notificationService.vendor(
-          vendor.user_id,
-          "Withdrawal Request Declined ⚠️",
-          `Your withdrawal request for ₹${Number(request.amount).toFixed(2)} was declined. Reason: ${input.admin_notes || "Please verify your bank details."}`,
-          { payout_request_id: request.id, amount: Number(request.amount) }
-        );
+        await notificationService
+          .vendor(
+            vendor.user_id,
+            "Withdrawal Request Declined ⚠️",
+            `Your withdrawal request for ₹${Number(request.amount).toFixed(2)} was declined. Reason: ${input.admin_notes || "Please verify your bank details."}`,
+            { payout_request_id: request.id, amount: Number(request.amount) }
+          )
+          .catch(() => {});
       }
     }
 
@@ -733,13 +832,13 @@ export const payoutService = {
 
     const headers = ["Date", "Order Number", "Transaction Type", "Order Value (INR)", "Net Earning (INR)", "Status", "Reference"];
     const rows = earnings.map((e) => [
-      `"${new Date(e.created_at).toISOString()}"`,
-      `"${e.order?.order_number || ""}"`,
-      `"${e.type}"`,
+      sanitizeCsvCell(new Date(e.created_at).toISOString()),
+      sanitizeCsvCell(e.order?.order_number),
+      sanitizeCsvCell(e.type),
       e.order ? Number(e.order.total).toFixed(2) : "0.00",
       Number(e.amount).toFixed(2),
-      `"${e.status}"`,
-      `"${e.reference_id || ""}"`,
+      sanitizeCsvCell(e.status),
+      sanitizeCsvCell(e.reference_id),
     ]);
 
     return [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
