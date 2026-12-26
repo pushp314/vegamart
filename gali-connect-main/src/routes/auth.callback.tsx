@@ -11,10 +11,10 @@ const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 function readAndClearStoredOAuthState(): { state: string; createdAt: number } | null {
   if (typeof window === "undefined") return null;
-  const raw = sessionStorage.getItem(OAUTH_STATE_STORAGE_KEY);
-  sessionStorage.removeItem(OAUTH_STATE_STORAGE_KEY);
-  if (!raw) return null;
   try {
+    const raw = sessionStorage.getItem(OAUTH_STATE_STORAGE_KEY);
+    sessionStorage.removeItem(OAUTH_STATE_STORAGE_KEY);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as { state?: unknown; createdAt?: unknown };
     if (typeof parsed.state === "string" && typeof parsed.createdAt === "number") {
       return { state: parsed.state, createdAt: parsed.createdAt };

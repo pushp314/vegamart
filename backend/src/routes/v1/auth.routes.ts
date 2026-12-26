@@ -53,6 +53,6 @@ router.post("/auth/otp/send", authIpLimiter, authLimiter, otpLimiter, validate({
 router.post("/auth/otp/verify", authIpLimiter, authLimiter, otpLimiter, validate({ body: verifyOtpSchema }), verifyOtpHandler);
 router.post("/auth/guest", guestLimiter, createGuestSession);
 router.get("/auth/google/url", googleAuthUrl);
-router.post("/auth/google/callback", authIpLimiter, authLimiter, validate({ body: googleCallbackSchema }), googleCallback);
+router.post("/auth/google/callback", authIpLimiter, validate({ body: googleCallbackSchema }), googleCallback);
 
 export default router;

@@ -214,10 +214,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const res = await api.get<{ url: string; state?: string }>("/auth/google/url");
     if (res.success && res.data?.url) {
       if (typeof window !== "undefined" && res.data.state) {
-        sessionStorage.setItem(
-          "vegamart_oauth_state",
-          JSON.stringify({ state: res.data.state, createdAt: Date.now() }),
-        );
+        try {
+          sessionStorage.setItem(
+            "vegamart_oauth_state",
+            JSON.stringify({ state: res.data.state, createdAt: Date.now() }),
+          );
+        } catch {
+          return null;
+        }
       }
       return res.data.url;
     }
