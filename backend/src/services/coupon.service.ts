@@ -25,7 +25,7 @@ export interface CouponValidationResult {
 }
 
 export const couponService = {
-  async listAdmin(query: { page?: number; per_page?: number; is_active?: string; q?: string; type?: string }) {
+  async listAdmin(query: { page?: number; per_page?: number; is_active?: string; q?: string; type?: string; scope?: "all" | "platform" | "vendor" }) {
     const page = Math.max(1, query.page ?? 1);
     const perPage = Math.min(100, Math.max(1, query.per_page ?? 20));
     const { rows, total } = await couponRepo.listCoupons(
@@ -33,6 +33,7 @@ export const couponService = {
         isActive: query.is_active === "true" ? true : query.is_active === "false" ? false : undefined,
         q: query.q,
         type: query.type,
+        scope: query.scope,
       },
       (page - 1) * perPage,
       perPage
@@ -136,6 +137,8 @@ export const couponService = {
     if (input.is_active !== undefined) data.is_active = input.is_active;
     if (input.applies_to_product_ids !== undefined) data.applies_to_product_ids = input.applies_to_product_ids?.length ? input.applies_to_product_ids.join(",") : null;
     if (input.applies_to_category_ids !== undefined) data.applies_to_category_ids = input.applies_to_category_ids?.length ? input.applies_to_category_ids.join(",") : null;
+    // Vendor coupons must ALWAYS stay locked to the owning vendor store.
+    data.applies_to_vendor_ids = vendorId;
 
     const updated = await couponRepo.updateCoupon(id, data as never);
     await auditService.record(
@@ -225,6 +228,10 @@ export const couponService = {
     if (input.applies_to_vendor_ids !== undefined) data.applies_to_vendor_ids = input.applies_to_vendor_ids?.length ? input.applies_to_vendor_ids.join(",") : null;
     if (input.applies_to_product_ids !== undefined) data.applies_to_product_ids = input.applies_to_product_ids?.length ? input.applies_to_product_ids.join(",") : null;
     if (input.applies_to_category_ids !== undefined) data.applies_to_category_ids = input.applies_to_category_ids?.length ? input.applies_to_category_ids.join(",") : null;
+    // Vendor-created coupons must stay locked to the owning vendor store.
+    if (existing.created_by_vendor_id) {
+      data.applies_to_vendor_ids = existing.created_by_vendor_id;
+    }
 
     const updated = await couponRepo.updateCoupon(id, data as never);
     await auditService.record(
@@ -289,12 +296,21 @@ export const couponService = {
       throw new ApiError(HttpStatus.BAD_REQUEST, `Minimum order value for this coupon is ₹${coupon.min_order_value.toFixed(2)}.`, { code: "MIN_ORDER_VALUE" });
     }
 
+    const hasVendorRestriction =
+      Boolean(coupon.created_by_vendor_id) ||
+      parseCsv(coupon.applies_to_vendor_ids).length > 0;
     const hasRestriction =
-      parseCsv(coupon.applies_to_vendor_ids).length > 0 ||
+      hasVendorRestriction ||
       parseCsv(coupon.applies_to_product_ids).length > 0 ||
       parseCsv(coupon.applies_to_category_ids).length > 0;
     if (hasRestriction && eligibleSubtotal === 0) {
-      throw new ApiError(HttpStatus.BAD_REQUEST, "Coupon is not applicable to the items in your cart.", { code: "COUPON_NOT_APPLICABLE" });
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        hasVendorRestriction
+          ? "This coupon is only valid for products from its issuing store."
+          : "Coupon is not applicable to the items in your cart.",
+        { code: "COUPON_NOT_APPLICABLE" },
+      );
     }
 
     const discount = this.computeDiscount(coupon, eligibleSubtotal);
@@ -314,7 +330,12 @@ export const couponService = {
     eligibleSubtotal: number;
     vendorSubtotals: Map<string, number>;
   } {
-    const vendorList = parseCsv(coupon.applies_to_vendor_ids);
+    const rawVendorList = parseCsv(coupon.applies_to_vendor_ids);
+    const vendorList = coupon.created_by_vendor_id
+      ? Array.from(new Set([coupon.created_by_vendor_id, ...rawVendorList])).filter(
+          (id) => id === coupon.created_by_vendor_id,
+        )
+      : rawVendorList;
     const productList = parseCsv(coupon.applies_to_product_ids);
     const categoryList = parseCsv(coupon.applies_to_category_ids);
 

@@ -80,6 +80,7 @@ function formatDateTimeLocal(dateString?: string | null): string {
 export function AdminCoupons() {
   const queryClient = useQueryClient();
   const [query, setQuery] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<"all" | "platform" | "vendor">("all");
   const [page, setPage] = useState(1);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
@@ -98,6 +99,7 @@ export function AdminCoupons() {
   const [formExpiresAt, setFormExpiresAt] = useState("");
   const [formUsageLimit, setFormUsageLimit] = useState("");
   const [formPerUserLimit, setFormPerUserLimit] = useState("1");
+  const [formVendorId, setFormVendorId] = useState("");
   const [showGuide, setShowGuide] = useState(false);
 
   // Edit Coupon Modal Form State
@@ -111,6 +113,7 @@ export function AdminCoupons() {
   const [editExpiresAt, setEditExpiresAt] = useState("");
   const [editUsageLimit, setEditUsageLimit] = useState("");
   const [editPerUserLimit, setEditPerUserLimit] = useState("1");
+  const [editVendorId, setEditVendorId] = useState("");
   const [editIsActive, setEditIsActive] = useState(true);
 
   const resetCreateForm = () => {
@@ -122,6 +125,7 @@ export function AdminCoupons() {
     setFormExpiresAt("");
     setFormUsageLimit("");
     setFormPerUserLimit("1");
+    setFormVendorId("");
     setShowGuide(false);
   };
 
@@ -147,13 +151,27 @@ export function AdminCoupons() {
     }
   };
 
+  const { data: vendorsListRes } = useQuery({
+    queryKey: ["adminVendorsCompact"],
+    queryFn: () => api.get<any>("/admin/vendors?status=APPROVED&per_page=200"),
+    staleTime: 60_000,
+  });
+  const approvedVendors: Array<{ id: string; business_name: string }> = Array.isArray(
+    vendorsListRes?.data?.data,
+  )
+    ? vendorsListRes.data.data
+    : Array.isArray(vendorsListRes?.data)
+      ? vendorsListRes.data
+      : [];
+
   const { data: couponsRes, isLoading } = useQuery({
-    queryKey: ["adminCoupons", query, page],
+    queryKey: ["adminCoupons", query, scopeFilter, page],
     queryFn: () => {
       const params = new URLSearchParams();
       params.set("page", String(page));
       params.set("per_page", "20");
       if (query.trim()) params.set("q", query.trim());
+      if (scopeFilter !== "all") params.set("scope", scopeFilter);
       return api.get<any>(`/coupons?${params.toString()}`);
     },
   });
@@ -176,6 +194,7 @@ export function AdminCoupons() {
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["adminCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       const createdCode = variables.code;
       toast.success(`Coupon ${createdCode} created successfully!`, {
         action: {
@@ -201,6 +220,7 @@ export function AdminCoupons() {
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["adminCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       const updatedCode = variables.data.code || editingCoupon?.code || "Coupon";
       toast.success(`Coupon ${updatedCode} updated successfully!`, {
         action: {
@@ -226,6 +246,7 @@ export function AdminCoupons() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       toast.success("Coupon deleted successfully");
     },
     onError: (err: any) => toast.error(err?.message || "Failed to delete coupon"),
@@ -241,6 +262,7 @@ export function AdminCoupons() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       toast.success("Coupon status updated");
     },
     onError: (err: any) => toast.error(err?.message || "Failed to update coupon"),
@@ -303,6 +325,11 @@ export function AdminCoupons() {
     setEditExpiresAt(formatDateTimeLocal(coupon.valid_until));
     setEditUsageLimit(coupon.usage_limit && coupon.usage_limit > 0 ? String(coupon.usage_limit) : "");
     setEditPerUserLimit(coupon.per_user_limit != null ? String(coupon.per_user_limit) : "1");
+    const restricted = String((coupon as any).applies_to_vendor_ids || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setEditVendorId((coupon as any).created_by_vendor_id || restricted[0] || "");
     setEditIsActive(coupon.is_active ?? true);
     setIsEditModalOpen(true);
   };
@@ -351,6 +378,7 @@ export function AdminCoupons() {
       usage_limit: formUsageLimit ? Number(formUsageLimit) : 0,
       per_user_limit: formPerUserLimit !== "" ? Number(formPerUserLimit) : 1,
       valid_from: new Date(Date.now() - 60000).toISOString(),
+      applies_to_vendor_ids: formVendorId ? [formVendorId] : null,
     };
 
     if (formExpiresAt) {
@@ -412,6 +440,11 @@ export function AdminCoupons() {
       usage_limit: editUsageLimit ? Number(editUsageLimit) : 0,
       per_user_limit: editPerUserLimit !== "" ? Number(editPerUserLimit) : 1,
       is_active: editIsActive,
+      applies_to_vendor_ids: (editingCoupon as any).created_by_vendor_id
+        ? [(editingCoupon as any).created_by_vendor_id]
+        : editVendorId
+          ? [editVendorId]
+          : null,
     };
 
     if (editExpiresAt) {
@@ -454,7 +487,7 @@ export function AdminCoupons() {
         </div>
       </div>
 
-      <div className="flex items-center gap-4 bg-card border border-border p-3 rounded-2xl shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3 bg-card border border-border p-3 rounded-2xl shadow-sm">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
@@ -463,6 +496,31 @@ export function AdminCoupons() {
             value={query}
             onChange={(e) => handleQueryChange(e.target.value)}
           />
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "platform", label: "Platform (Admin)" },
+              { id: "vendor", label: "Vendor Stores" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setScopeFilter(tab.id);
+                setPage(1);
+              }}
+              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-colors border ${
+                scopeFilter === tab.id
+                  ? "bg-primary text-primary-foreground border-primary"
+                  : "bg-muted/40 text-muted-foreground border-border hover:text-foreground"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -499,7 +557,30 @@ export function AdminCoupons() {
                 </span>
               </div>
 
-              <div className="mb-3">
+              <div className="mb-3 space-y-1.5">
+                {(() => {
+                  const vendorIdCreator = (coupon as any).created_by_vendor_id;
+                  const restricted = String((coupon as any).applies_to_vendor_ids || "").trim();
+                  const isVendorOnly = Boolean(vendorIdCreator) || Boolean(restricted);
+                  const vName = (coupon as any).vendor_name;
+                  return (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                        vendorIdCreator
+                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                          : isVendorOnly
+                            ? "bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30"
+                            : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                      }`}
+                    >
+                      {vendorIdCreator
+                        ? `Vendor Coupon · ${vName || "Store Only"}`
+                        : isVendorOnly
+                          ? `Store Restricted · ${vName || "Specific Store"}`
+                          : "Platform-Wide (All Stores)"}
+                    </span>
+                  );
+                })()}
                 <p className="text-base font-bold text-foreground flex items-center gap-1.5">
                   {coupon.type === "PERCENTAGE" ? (
                     `${coupon.value}% OFF Products`
@@ -1201,6 +1282,28 @@ export function AdminCoupons() {
               </div>
             </div>
 
+            {/* Store Scope Selector */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Applicable Store Scope
+              </label>
+              <select
+                value={formVendorId}
+                onChange={(e) => setFormVendorId(e.target.value)}
+                className="w-full h-10 rounded-md border border-border bg-background px-3 text-xs font-medium"
+              >
+                <option value="">All Stores (Platform-Wide VegaMart Offer)</option>
+                {approvedVendors.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.business_name} only
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-muted-foreground">
+                If restricted to a store, customers will only see and apply this coupon when ordering from that store.
+              </p>
+            </div>
+
             {/* Live Preview Card */}
             <div className="p-3.5 rounded-2xl bg-gradient-to-r from-primary/5 via-muted/40 to-primary/5 border border-primary/20 space-y-1.5">
               <div className="flex items-center justify-between">
@@ -1569,6 +1672,31 @@ export function AdminCoupons() {
               >
                 {editIsActive ? "✓ Active (Enabled)" : "✕ Inactive (Disabled)"}
               </Button>
+            </div>
+
+            {/* Store Scope Selector */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Applicable Store Scope
+              </label>
+              <select
+                value={editVendorId}
+                disabled={Boolean((editingCoupon as any)?.created_by_vendor_id)}
+                onChange={(e) => setEditVendorId(e.target.value)}
+                className="w-full h-10 rounded-md border border-border bg-background px-3 text-xs font-medium disabled:opacity-60"
+              >
+                <option value="">All Stores (Platform-Wide VegaMart Offer)</option>
+                {approvedVendors.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.business_name} only
+                  </option>
+                ))}
+              </select>
+              {(editingCoupon as any)?.created_by_vendor_id && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Vendor-created coupons are permanently locked to their issuing store.
+                </p>
+              )}
             </div>
 
             {/* Live Customer Preview */}

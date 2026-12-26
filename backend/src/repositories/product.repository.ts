@@ -222,6 +222,36 @@ export async function countForVendor(vendorId: string): Promise<number> {
   });
 }
 
+const BRAND_KEYWORD_MAP: Record<string, string[]> = {
+  apple: ["apple", "iphone", "ipad", "airpods", "macbook", "mac mini", "imac"],
+  samsung: ["samsung", "galaxy"],
+  oneplus: ["oneplus", "one plus"],
+  xiaomi: ["xiaomi", "redmi", "xiaomi mi", "mi note", "mi 1"],
+  redmi: ["redmi", "xiaomi"],
+  realme: ["realme"],
+  vivo: ["vivo"],
+  oppo: ["oppo"],
+  motorola: ["motorola", "moto "],
+  google: ["google pixel", "pixel"],
+  nothing: ["nothing"],
+  poco: ["poco"],
+  iqoo: ["iqoo"],
+  honor: ["honor"],
+  nokia: ["nokia"],
+  infinix: ["infinix"],
+  tecno: ["tecno"],
+  asus: ["asus", "rog phone", "zenfone"],
+  sony: ["sony", "xperia"],
+};
+
+function resolveBrandKeywords(rawBrand: string): string[] {
+  const normalized = rawBrand.trim().toLowerCase();
+  if (!normalized || normalized === "all") return [];
+  const mapped = BRAND_KEYWORD_MAP[normalized];
+  if (mapped && mapped.length > 0) return mapped;
+  return [rawBrand.trim()];
+}
+
 export interface ProductListFilter {
   q?: string;
   city?: string;
@@ -235,6 +265,7 @@ export interface ProductListFilter {
   vendorCategory?: string;
   minPrice?: number;
   maxPrice?: number;
+  brand?: string;
   isVegetarian?: boolean;
   isAvailable?: boolean;
   isActive?: boolean;
@@ -374,6 +405,19 @@ export async function listProducts(
       ...(filter.minPrice !== undefined ? { gte: filter.minPrice } : {}),
       ...(filter.maxPrice !== undefined ? { lte: filter.maxPrice } : {}),
     };
+  }
+  if (filter.brand) {
+    const brandKeywords = resolveBrandKeywords(filter.brand);
+    if (brandKeywords.length > 0) {
+      andConditions.push({
+        OR: brandKeywords.flatMap((kw) => [
+          { name: { contains: kw, mode: "insensitive" } },
+          { slug: { contains: kw, mode: "insensitive" } },
+          { tag: { contains: kw, mode: "insensitive" } },
+          { description: { contains: kw, mode: "insensitive" } },
+        ]),
+      });
+    }
   }
   if (filter.q) {
     const qClean = filter.q.trim();

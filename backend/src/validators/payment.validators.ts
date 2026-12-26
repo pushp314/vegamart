@@ -11,8 +11,23 @@ export const orderIdParamsSchema = z.object({
 }).strict();
 
 export const refundPaymentSchema = z.object({
-  amount: z.coerce.number().positive().optional(),
-  reason: z.string().trim().max(255).optional(),
+  amount: z.coerce
+    .number()
+    .finite("Refund amount must be a valid number.")
+    .positive("Refund amount must be greater than ₹0.")
+    .optional(),
+  confirm_amount: z.coerce
+    .number()
+    .finite("Confirmed refund amount must be a valid number.")
+    .positive("Confirmed refund amount must be greater than ₹0.")
+    .optional(),
+  reason: z
+    .string()
+    .trim()
+    .min(3, "Refund reason must be at least 3 characters.")
+    .max(255, "Refund reason must be 255 characters or fewer.")
+    .optional(),
+  idempotency_key: z.string().trim().min(8).max(128).optional(),
 }).strict();
 
 export const initiateCheckoutPaymentSchema = z.object({

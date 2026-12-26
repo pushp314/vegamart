@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ShoppingBag, Minus, Plus, Trash2, AlertTriangle, Tag, CheckCircle2 } from "lucide-react";
 import { AppHeader } from "@/components/layout/app-header";
+import { api } from "@/lib/api";
 import { useCart } from "@/context/cart-context";
 import { useLocation } from "@/hooks/use-location";
 import { checkProductDeliverability } from "@/lib/deliverability";
@@ -44,6 +46,26 @@ export function CartContent() {
   } = useCart();
   const { displayLocation, activeAddress } = useLocation();
   const [couponInput, setCouponInput] = useState("");
+  const [isApplyingCoupon, setIsApplyingCoupon] = useState(false);
+
+  const cartVendorIds = useMemo(() => {
+    const ids = items
+      .map((i) => i.product.vendor_id || (i.product as any)?.vendorId)
+      .filter((id): id is string => Boolean(id));
+    if (storefront?.vendor?.id) ids.push(storefront.vendor.id);
+    return Array.from(new Set(ids)).sort();
+  }, [items, storefront?.vendor?.id]);
+  const vendorIdsKey = cartVendorIds.join(",");
+
+  const { data: offersRes } = useQuery({
+    queryKey: ["availableOffers", storefront?.vendor?.id ?? "marketplace", vendorIdsKey],
+    queryFn: () =>
+      api.get<any[]>(
+        `/coupons/available${vendorIdsKey ? `?vendor_ids=${encodeURIComponent(vendorIdsKey)}` : ""}`,
+      ),
+    enabled: items.length > 0,
+  });
+  const availableOffers = Array.isArray(offersRes?.data) ? offersRes.data : [];
 
   const undeliverableItems = useMemo(() => {
     return items.filter((i) => {
@@ -221,20 +243,92 @@ export function CartContent() {
                     className="min-w-0 flex-1 h-10 rounded-xl border px-3 text-xs uppercase font-bold tracking-wider outline-none focus:border-primary bg-background"
                   />
                   <button
+                    disabled={isApplyingCoupon}
                     onClick={async () => {
-                      if (!couponInput.trim()) return;
-                      const res = await applyCoupon(couponInput.trim());
-                      if (res.success) {
-                        toast.success(res.message);
-                        setCouponInput("");
-                      } else {
-                        toast.error(res.message);
+                      if (!couponInput.trim() || isApplyingCoupon) return;
+                      setIsApplyingCoupon(true);
+                      try {
+                        const res = await applyCoupon(couponInput.trim());
+                        if (res.success) {
+                          toast.success(res.message);
+                          setCouponInput("");
+                        } else {
+                          toast.error(res.message);
+                        }
+                      } finally {
+                        setIsApplyingCoupon(false);
                       }
                     }}
-                    className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 transition-all shrink-0"
+                    className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 transition-all shrink-0 disabled:opacity-50"
                   >
-                    Apply
+                    {isApplyingCoupon ? "..." : "Apply"}
                   </button>
+                </div>
+              )}
+
+              {!appliedCoupon && availableOffers.length > 0 && (
+                <div className="mt-3 pt-3 border-t border-border/60 space-y-2">
+                  <div className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground">
+                    Available Offers for Your Cart
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                    {availableOffers.map((offer: any) => {
+                      const minOrder = Number(offer.min_order_value || 0);
+                      const isEligible = minOrder === 0 || subtotal >= minOrder;
+                      const isStoreOffer = offer.scope === "vendor";
+                      return (
+                        <div
+                          key={offer.id || offer.code}
+                          className={`shrink-0 w-40 rounded-xl border border-dashed p-2.5 flex flex-col justify-between gap-1.5 ${
+                            isEligible
+                              ? "border-emerald-500/60 bg-emerald-50/60 dark:bg-emerald-950/30"
+                              : "border-border bg-muted/30 opacity-80"
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-mono font-black text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
+                                {offer.code}
+                              </span>
+                            </div>
+                            <span
+                              className={`inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                isStoreOffer
+                                  ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                  : "bg-primary/10 text-primary"
+                              }`}
+                            >
+                              {isStoreOffer ? offer.vendor_name || "Store Offer" : "VegaMart Offer"}
+                            </span>
+                            <div className="text-[10.5px] font-semibold text-foreground leading-tight">
+                              {offer.desc}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isApplyingCoupon || !isEligible}
+                            onClick={async () => {
+                              setIsApplyingCoupon(true);
+                              try {
+                                const res = await applyCoupon(offer.code);
+                                if (res.success) toast.success(res.message);
+                                else toast.error(res.message);
+                              } finally {
+                                setIsApplyingCoupon(false);
+                              }
+                            }}
+                            className={`w-full rounded-lg py-1 text-[10px] font-bold transition-colors ${
+                              isEligible
+                                ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                : "bg-muted text-muted-foreground"
+                            }`}
+                          >
+                            {isEligible ? "Apply" : `Min ₹${minOrder}`}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>

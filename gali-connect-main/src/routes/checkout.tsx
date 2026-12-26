@@ -389,11 +389,23 @@ export function CheckoutContent() {
     }
   }, [selectedOptionObj]);
 
+  const checkoutVendorIds = useMemo(() => {
+    const ids = items
+      .map((i) => i.product.vendor_id || (i.product as any)?.vendorId)
+      .filter((id): id is string => Boolean(id));
+    if (storefront?.vendor?.id) ids.push(storefront.vendor.id);
+    return Array.from(new Set(ids)).sort();
+  }, [items, storefront?.vendor?.id]);
+  const checkoutVendorIdsKey = checkoutVendorIds.join(",");
+
   const { data: offersRes } = useQuery({
-    queryKey: ["availableOffers"],
-    queryFn: () => api.get<any>("/coupons/available"),
+    queryKey: ["availableOffers", storefront?.vendor?.id ?? "marketplace", checkoutVendorIdsKey],
+    queryFn: () =>
+      api.get<any>(
+        `/coupons/available${checkoutVendorIdsKey ? `?vendor_ids=${encodeURIComponent(checkoutVendorIdsKey)}` : ""}`,
+      ),
   });
-  const AVAILABLE_OFFERS = offersRes?.data || [];
+  const AVAILABLE_OFFERS = Array.isArray(offersRes?.data) ? offersRes.data : [];
 
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
@@ -1653,6 +1665,19 @@ export function CheckoutContent() {
                             <div className="space-y-1">
                               <div className="font-mono font-black text-emerald-700 dark:text-emerald-300 text-xs bg-emerald-100 dark:bg-emerald-900/60 px-2 py-0.5 rounded-lg inline-block">
                                 {offer.code}
+                              </div>
+                              <div>
+                                <span
+                                  className={`inline-block rounded-full px-1.5 py-0.5 text-[9px] font-bold ${
+                                    offer.scope === "vendor"
+                                      ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                      : "bg-primary/10 text-primary"
+                                  }`}
+                                >
+                                  {offer.scope === "vendor"
+                                    ? offer.vendor_name || "Store Offer"
+                                    : "VegaMart Offer"}
+                                </span>
                               </div>
                               <div className="text-[11px] font-bold text-foreground leading-tight">
                                 {displayDesc}

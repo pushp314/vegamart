@@ -42,10 +42,10 @@ import { VendorBannerCarousel } from "@/components/marketplace/vendor-banner-car
 import { InstallShopModal } from "@/components/marketplace/InstallShopModal";
 import {
   ActiveFilterSummary,
-  BudgetFilter,
-  SortFilter,
+  FilterToolbar,
   VisualCategoryFilter,
   getSortOptionLabel,
+  isMobileOrElectronicsContext,
 } from "@/components/marketplace/filters";
 import { usePwaInstall } from "@/hooks/use-pwa-install";
 import { SocialLinksBar } from "@/components/marketplace/SocialLinksBar";
@@ -220,7 +220,9 @@ export function VendorStorefrontContent({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedCustomCategoryId, setSelectedCustomCategoryId] = useState<string>("all");
   const [selectedProductCategoryId, setSelectedProductCategoryId] = useState<string | null>(null);
+  const [minPrice, setMinPrice] = useState<number | null>(null);
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const [sortOrder, setSortOrder] = useState<string>("relevance");
   const [vegOnly, setVegOnly] = useState<boolean>(false);
   const PAGE_SIZE = 100;
@@ -228,7 +230,9 @@ export function VendorStorefrontContent({
   useEffect(() => {
     setSelectedCustomCategoryId("all");
     setSelectedProductCategoryId(null);
+    setMinPrice(null);
     setMaxPrice(null);
+    setSelectedBrand(null);
     setSortOrder("relevance");
     setVegOnly(false);
     setPage(1);
@@ -317,8 +321,15 @@ export function VendorStorefrontContent({
     }
   };
 
-  const handleBudgetChange = (nextMax: number | null) => {
+  const handlePriceRangeChange = (nextMin: number | null, nextMax: number | null) => {
+    setMinPrice(nextMin);
     setMaxPrice(nextMax);
+    setPage(1);
+    setAllProducts([]);
+  };
+
+  const handleBrandChange = (nextBrand: string | null) => {
+    setSelectedBrand(nextBrand);
     setPage(1);
     setAllProducts([]);
   };
@@ -340,7 +351,9 @@ export function VendorStorefrontContent({
     setDebouncedSearch("");
     setSelectedCustomCategoryId("all");
     setSelectedProductCategoryId(null);
+    setMinPrice(null);
     setMaxPrice(null);
+    setSelectedBrand(null);
     setSortOrder("relevance");
     setVegOnly(false);
     setPage(1);
@@ -359,7 +372,9 @@ export function VendorStorefrontContent({
         q: debouncedSearch,
         vendor_custom_category_id: usingCustomCategories ? selectedCustomCategoryId : "all",
         category_id: !usingCustomCategories ? selectedProductCategoryId ?? "all" : "all",
+        min_price: minPrice ?? "any",
         max_price: maxPrice ?? "any",
+        brand: selectedBrand || "all",
         sort: sortOrder,
         veg_only: vegOnly,
       },
@@ -378,8 +393,14 @@ export function VendorStorefrontContent({
       } else if (!usingCustomCategories && selectedProductCategoryId) {
         params.set("category_id", selectedProductCategoryId);
       }
+      if (minPrice !== null) {
+        params.set("min_price", String(minPrice));
+      }
       if (maxPrice !== null) {
         params.set("max_price", String(maxPrice));
+      }
+      if (selectedBrand) {
+        params.set("brand", selectedBrand);
       }
       if (sortOrder !== "relevance") {
         params.set("sort", sortOrder);
@@ -430,6 +451,33 @@ export function VendorStorefrontContent({
   }, [isLoadingMore, isLoading, hasMore]);
 
   const rawShowcase = allProducts;
+
+  const activeStoreCategoryName = usingCustomCategories
+    ? customCategories.find((c) => c.id === selectedCustomCategoryId)?.name ?? null
+    : fallbackCategories.find((c) => c.id === selectedProductCategoryId)?.name ?? null;
+
+  const isElectronicsStoreMode = useMemo(
+    () =>
+      isMobileOrElectronicsContext({
+        vendorCategoryName:
+          (vendor as any).vendor_category?.name || profile.category || (vendor as any).category,
+        categoryName: activeStoreCategoryName,
+        searchQuery: debouncedSearch,
+        activeBrand: selectedBrand,
+        productNames: rawShowcase.map((p) => p.name),
+      }),
+    [vendor, profile.category, activeStoreCategoryName, debouncedSearch, selectedBrand, rawShowcase],
+  );
+
+  const hasActiveStoreFilters =
+    Boolean(debouncedSearch) ||
+    selectedCustomCategoryId !== "all" ||
+    selectedProductCategoryId !== null ||
+    minPrice !== null ||
+    maxPrice !== null ||
+    Boolean(selectedBrand) ||
+    sortOrder !== "relevance" ||
+    vegOnly;
 
   const showcase = useMemo(() => {
     if (!pinnedProductId) return rawShowcase;
@@ -962,24 +1010,30 @@ export function VendorStorefrontContent({
             onSeeAll={() => handleSelectStoreCategory(null)}
           />
 
-          <BudgetFilter maxPrice={maxPrice} onChange={handleBudgetChange} />
-
-          <SortFilter
+          <FilterToolbar
+            minPrice={minPrice}
+            maxPrice={maxPrice}
+            onPriceRangeChange={handlePriceRangeChange}
+            showBrandFilter={isElectronicsStoreMode}
+            brand={selectedBrand}
+            onBrandChange={handleBrandChange}
             sort={sortOrder}
             onSortChange={handleSortChange}
             vegOnly={vegOnly}
             onVegOnlyChange={handleVegOnlyChange}
+            isElectronicsMode={isElectronicsStoreMode}
+            hasActiveFilters={hasActiveStoreFilters}
+            onClearAll={clearAllStoreFilters}
           />
 
           <ActiveFilterSummary
-            categoryName={
-              usingCustomCategories
-                ? customCategories.find((c) => c.id === selectedCustomCategoryId)?.name
-                : fallbackCategories.find((c) => c.id === selectedProductCategoryId)?.name
-            }
+            categoryName={activeStoreCategoryName}
             onClearCategory={() => handleSelectStoreCategory(null)}
+            brand={selectedBrand}
+            onClearBrand={() => handleBrandChange(null)}
+            minPrice={minPrice}
             maxPrice={maxPrice}
-            onClearBudget={() => handleBudgetChange(null)}
+            onClearBudget={() => handlePriceRangeChange(null, null)}
             sortLabel={getSortOptionLabel(sortOrder)}
             onClearSort={() => handleSortChange("relevance")}
             vegOnly={vegOnly}
@@ -1007,13 +1061,7 @@ export function VendorStorefrontContent({
             <div className="rounded-3xl border bg-card p-12 text-center text-sm font-semibold text-muted-foreground">
               Loading store items...
             </div>
-          ) : (debouncedSearch ||
-              selectedCustomCategoryId !== "all" ||
-              selectedProductCategoryId !== null ||
-              maxPrice !== null ||
-              sortOrder !== "relevance" ||
-              vegOnly) &&
-            showcase.length === 0 ? (
+          ) : hasActiveStoreFilters && showcase.length === 0 ? (
             <div className="rounded-3xl border bg-card p-10 text-center space-y-3">
               <Search className="h-10 w-10 text-muted-foreground mx-auto opacity-40" />
               <h3 className="font-bold text-base text-foreground">

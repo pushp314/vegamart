@@ -45,27 +45,48 @@ export const listCoupons = asyncHandler(async (req: Request, res: Response) => {
     is_active: query.is_active,
     q: query.q,
     type: query.type,
+    scope: query.scope as "all" | "platform" | "vendor" | undefined,
   });
   return sendSuccess(res, result.rows, {
     pagination: buildPaginationMeta({ page: result.page, per_page: result.perPage }, result.total),
   });
 });
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
  * @swagger
  * /coupons/available:
  *   get:
- *     summary: List available active coupons (customer)
+ *     summary: List available active coupons scoped to the active store/cart (customer)
  *     security:
  *       - bearerAuth: []
  *     tags: [Coupons]
  */
 export const listAvailableCoupons = asyncHandler(async (req: Request, res: Response) => {
-  const rows = await couponRepo.listAvailableForCustomer(new Date(), req.user?.id);
+  const query = req.query as Record<string, string | undefined>;
+  const rawIds: string[] = [];
+  if (query.vendor_id && UUID_REGEX.test(query.vendor_id.trim())) {
+    rawIds.push(query.vendor_id.trim());
+  }
+  if (query.vendor_ids) {
+    for (const part of query.vendor_ids.split(",")) {
+      const trimmed = part.trim();
+      if (UUID_REGEX.test(trimmed)) rawIds.push(trimmed);
+    }
+  }
+  const activeVendorIds = Array.from(new Set(rawIds));
+  const rows = await couponRepo.listAvailableForCustomer(new Date(), req.user?.id, activeVendorIds);
   return sendSuccess(res, rows.map(c => {
     const type = String(c.type || "").toUpperCase();
     const val = Number(c.value || 0);
     const maxDisc = c.max_discount ? Number(c.max_discount) : null;
+    const restrictedVendors = (c.applies_to_vendor_ids || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const isVendorScoped = Boolean(c.created_by_vendor_id) || restrictedVendors.length > 0;
+    const scopedVendorId = c.created_by_vendor_id ?? (restrictedVendors.length === 1 ? restrictedVendors[0] : null);
     let desc = "Special Offer";
     if (type === "PERCENTAGE") {
       desc = `${val}% OFF${maxDisc ? ` (up to ₹${maxDisc})` : ""}`;
@@ -82,6 +103,11 @@ export const listAvailableCoupons = asyncHandler(async (req: Request, res: Respo
       min_order_value: c.min_order_value ? Number(c.min_order_value) : null,
       max_discount: maxDisc,
       desc,
+      scope: isVendorScoped ? "vendor" : "platform",
+      vendor_id: scopedVendorId,
+      vendor_name: c.vendor_name ?? null,
+      created_by_vendor_id: c.created_by_vendor_id ?? null,
+      applies_to_vendor_ids: restrictedVendors.length > 0 ? restrictedVendors : null,
     };
   }));
 });

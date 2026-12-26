@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { api, formatErrorMessage } from "@/lib/api";
 import {
   AlertCircle,
   Banknote,
@@ -72,6 +72,53 @@ interface DisputeItem {
   } | null;
 }
 
+const REFUND_REASONS = [
+  "Order Cancelled",
+  "Item Missing",
+  "Damaged / Quality Issue",
+  "Wrong Item Delivered",
+  "Delivery Delayed / Failed",
+  "Pricing / Overcharge Error",
+  "Other",
+] as const;
+
+interface RefundLookupResult {
+  match_type: "order_id" | "order_number" | "invoice_number" | "master_order" | null;
+  is_multi_sub_order: boolean;
+  sibling_orders: Array<{
+    id: string;
+    order_number: string;
+    invoice_number: string | null;
+    total: number;
+    status: string;
+  }>;
+  eligible: boolean;
+  ineligibility_reason: string | null;
+  order: {
+    id: string;
+    order_number: string;
+    invoice_number: string | null;
+    status: string;
+    payment_status: string;
+    payment_method: string;
+    total: number;
+    created_at: string;
+    user: { id: string; name: string; email: string; phone: string | null } | null;
+    vendor: { id: string; business_name: string; phone: string | null } | null;
+  };
+  payment: {
+    id: string;
+    status: string;
+    method: string;
+    amount: number;
+    refund_amount: number;
+    remaining_refundable: number;
+    refund_status: string | null;
+    refund_id: string | null;
+    has_gateway_payment_id: boolean;
+  } | null;
+}
+
 export function AdminRefunds() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -81,12 +128,18 @@ export function AdminRefunds() {
   const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
   const [refundType, setRefundType] = useState<"FULL" | "PARTIAL">("FULL");
   const [customRefundAmount, setCustomRefundAmount] = useState("");
+  const [refundReasonCategory, setRefundReasonCategory] = useState<string>("Order Cancelled");
   const [refundReason, setRefundReason] = useState("");
 
-  // Manual ad-hoc search
-  const [manualOrderId, setManualOrderId] = useState("");
+  // Verified Manual Refund workflow state
+  const [manualQuery, setManualQuery] = useState("");
+  const [manualLookupLoading, setManualLookupLoading] = useState(false);
+  const [manualLookupError, setManualLookupError] = useState<string | null>(null);
+  const [manualLookupResult, setManualLookupResult] = useState<RefundLookupResult | null>(null);
   const [manualAmount, setManualAmount] = useState("");
-  const [manualReason, setManualReason] = useState("");
+  const [manualReasonCategory, setManualReasonCategory] = useState<string>("Order Cancelled");
+  const [manualReasonNote, setManualReasonNote] = useState("");
+  const [isManualConfirmOpen, setIsManualConfirmOpen] = useState(false);
   const [isManualProcessing, setIsManualProcessing] = useState(false);
 
   // Fetch disputes queue
@@ -109,15 +162,25 @@ export function AdminRefunds() {
 
   // Process refund mutation
   const refundMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       orderId,
       amount,
       reason,
     }: {
       orderId: string;
-      amount?: number;
-      reason?: string;
-    }) => api.post(`/payments/${orderId}/refund`, { amount, reason }),
+      amount: number;
+      reason: string;
+    }) => {
+      const res = await api.post(`/payments/${encodeURIComponent(orderId)}/refund`, {
+        amount,
+        confirm_amount: amount,
+        reason,
+      });
+      if (!res.success) {
+        throw new Error(formatErrorMessage(res.error, "Failed to process refund"));
+      }
+      return res.data;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminDisputes"] });
       toast.success("Refund processed successfully via Razorpay gateway!");
@@ -136,32 +199,96 @@ export function AdminRefunds() {
     setRefundType(type);
     const paidAmt = Number(dispute.payment?.amount || dispute.total || 0);
     const alreadyRefunded = Number(dispute.payment?.refund_amount || 0);
-    const maxRefund = Math.max(0, paidAmt - alreadyRefunded);
+    const maxRefund = Math.max(0, Math.round((paidAmt - alreadyRefunded) * 100) / 100);
 
-    setCustomRefundAmount(type === "FULL" ? maxRefund.toString() : "");
-    setRefundReason(dispute.refund_reason || "Customer dispute resolved by admin");
+    setCustomRefundAmount(type === "FULL" ? maxRefund.toFixed(2) : "");
+    setRefundReasonCategory("Order Cancelled");
+    setRefundReason(dispute.refund_reason || "");
     setIsRefundModalOpen(true);
   };
 
-  const handleManualRefund = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!manualOrderId || !manualAmount) return;
+  const runManualLookup = async (rawQuery?: string) => {
+    const q = (rawQuery ?? manualQuery).trim();
+    if (!q) {
+      setManualLookupError("Enter an Order UUID, Order # (VM-...), or Invoice # (INV-...).");
+      return;
+    }
+    setManualLookupLoading(true);
+    setManualLookupError(null);
+    setManualLookupResult(null);
+    try {
+      const res = await api.get<RefundLookupResult>(
+        `/admin/refunds/lookup?q=${encodeURIComponent(q)}`,
+      );
+      if (!res.success || !res.data) {
+        setManualLookupError(formatErrorMessage(res.error, "Order not found."));
+        return;
+      }
+      setManualLookupResult(res.data);
+      const rem = res.data.payment?.remaining_refundable ?? 0;
+      setManualAmount(res.data.eligible && rem > 0 ? rem.toFixed(2) : "");
+    } catch (err: any) {
+      setManualLookupError(err?.message || "Failed to look up order.");
+    } finally {
+      setManualLookupLoading(false);
+    }
+  };
 
+  const resolvedManualReason = [manualReasonCategory, manualReasonNote.trim()]
+    .filter(Boolean)
+    .join(" — ");
+
+  const manualAmountNum = Number(manualAmount);
+  const manualMaxRemaining = manualLookupResult?.payment?.remaining_refundable ?? 0;
+  const manualAmountValid =
+    Boolean(manualLookupResult?.eligible) &&
+    Number.isFinite(manualAmountNum) &&
+    manualAmountNum >= 0.01 &&
+    Math.round(manualAmountNum * 100) <= Math.round(manualMaxRemaining * 100);
+
+  const handleOpenManualConfirm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualLookupResult?.eligible) {
+      toast.error(manualLookupResult?.ineligibility_reason || "Please verify an eligible order first.");
+      return;
+    }
+    if (!manualAmountValid) {
+      toast.error(`Enter a valid amount between ₹0.01 and ₹${manualMaxRemaining.toFixed(2)}.`);
+      return;
+    }
+    if (resolvedManualReason.length < 3) {
+      toast.error("Please select or enter a valid refund reason.");
+      return;
+    }
+    setIsManualConfirmOpen(true);
+  };
+
+  const executeManualRefund = async () => {
+    if (!manualLookupResult?.eligible || !manualAmountValid) return;
+    const roundedAmount = Math.round(manualAmountNum * 100) / 100;
     try {
       setIsManualProcessing(true);
-      const res = await api.post<any>(`/payments/${manualOrderId.trim()}/refund`, {
-        amount: parseFloat(manualAmount),
-        reason: manualReason || "Admin manual refund",
-      });
+      const res = await api.post<any>(
+        `/payments/${encodeURIComponent(manualLookupResult.order.id)}/refund`,
+        {
+          amount: roundedAmount,
+          confirm_amount: roundedAmount,
+          reason: resolvedManualReason,
+        },
+      );
 
       if (res.success) {
-        toast.success("Manual refund processed successfully!");
-        setManualOrderId("");
+        toast.success(
+          `Refund of ₹${roundedAmount.toFixed(2)} processed for #${manualLookupResult.order.order_number}!`,
+        );
+        setIsManualConfirmOpen(false);
+        setManualLookupResult(null);
+        setManualQuery("");
         setManualAmount("");
-        setManualReason("");
+        setManualReasonNote("");
         queryClient.invalidateQueries({ queryKey: ["adminDisputes"] });
       } else {
-        toast.error(res.error?.message || "Failed to process refund");
+        toast.error(formatErrorMessage(res.error, "Failed to process refund"));
       }
     } catch (err: any) {
       toast.error(err?.message || "Error processing refund");
@@ -435,77 +562,314 @@ export function AdminRefunds() {
         )}
       </div>
 
-      {/* Manual Order Refund Card (for Ad-hoc refunds) */}
-      <div className="rounded-3xl border border-border bg-card p-6 shadow-sm max-w-xl space-y-4">
+      {/* Verified Manual Order Refund Card */}
+      <div className="rounded-3xl border border-border bg-card p-6 shadow-sm max-w-2xl space-y-5">
         <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-2xl bg-muted flex items-center justify-center">
-            <Receipt className="h-5 w-5 text-muted-foreground" />
+          <div className="h-10 w-10 rounded-2xl bg-rose-500/10 text-rose-600 flex items-center justify-center">
+            <Receipt className="h-5 w-5" />
           </div>
           <div>
             <h3 className="font-bold text-base text-foreground">Manual Order Refund Tool</h3>
             <p className="text-xs text-muted-foreground">
-              Directly issue a refund for any Order UUID not listed in the disputes queue.
+              Verify an order by UUID, Order # (VM-...), or Invoice # (INV-...) before issuing a guarded gateway refund.
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleManualRefund} className="space-y-3">
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-1">
-              Order UUID
-            </label>
+        {/* Step 1: Lookup & Verify */}
+        <div className="space-y-2">
+          <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block">
+            Step 1 — Order UUID, Order #, or Invoice #
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
             <Input
-              placeholder="e.g. 123e4567-e89b-12d3-a456-426614174000"
-              value={manualOrderId}
-              onChange={(e) => setManualOrderId(e.target.value)}
-              required
-              className="rounded-xl"
+              placeholder="e.g. INV-E8B8021U3B, VM-..., or Order UUID"
+              value={manualQuery}
+              onChange={(e) => {
+                setManualQuery(e.target.value);
+                if (manualLookupError) setManualLookupError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  runManualLookup();
+                }
+              }}
+              className="rounded-xl flex-1"
             />
+            <Button
+              type="button"
+              variant="outline"
+              disabled={manualLookupLoading || !manualQuery.trim()}
+              onClick={() => runManualLookup()}
+              className="rounded-xl font-bold shrink-0"
+            >
+              {manualLookupLoading ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> Checking...
+                </>
+              ) : (
+                <>
+                  <Search className="h-4 w-4 mr-1.5" /> Look Up Order
+                </>
+              )}
+            </Button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-1">
-                Refund Amount (₹)
-              </label>
-              <Input
-                type="number"
-                step="0.01"
-                placeholder="0.00"
-                value={manualAmount}
-                onChange={(e) => setManualAmount(e.target.value)}
-                required
-                className="rounded-xl"
-              />
+          {manualLookupError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{manualLookupError}</span>
             </div>
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-1">
-                Reason (Optional)
-              </label>
-              <Input
-                placeholder="e.g. Item missing"
-                value={manualReason}
-                onChange={(e) => setManualReason(e.target.value)}
-                className="rounded-xl"
-              />
-            </div>
-          </div>
+          )}
+        </div>
 
-          <Button
-            type="submit"
-            disabled={isManualProcessing}
-            className="w-full rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm"
-          >
-            {isManualProcessing ? (
-              <>
-                <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Processing Refund...
-              </>
-            ) : (
-              "Process Manual Refund"
+        {/* Verified Order Snapshot */}
+        {manualLookupResult && (
+          <div className="space-y-4">
+            <div
+              className={`rounded-2xl border p-4 space-y-3 text-xs ${
+                manualLookupResult.eligible
+                  ? "border-emerald-500/30 bg-emerald-500/5"
+                  : "border-amber-500/30 bg-amber-500/5"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-sm text-foreground flex items-center gap-2">
+                  <span>Order #{manualLookupResult.order.order_number}</span>
+                  {manualLookupResult.order.invoice_number && (
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {manualLookupResult.order.invoice_number}
+                    </Badge>
+                  )}
+                </div>
+                <Badge
+                  className={
+                    manualLookupResult.eligible
+                      ? "bg-emerald-600 text-white"
+                      : "bg-amber-600 text-white"
+                  }
+                >
+                  {manualLookupResult.eligible ? "Eligible for Refund" : "Not Eligible"}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-muted-foreground">
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider">Customer</span>
+                  <span className="font-semibold text-foreground">
+                    {manualLookupResult.order.user?.name || "—"}
+                  </span>{" "}
+                  <span>({manualLookupResult.order.user?.phone || manualLookupResult.order.user?.email || "—"})</span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider">Store</span>
+                  <span className="font-semibold text-foreground">
+                    {manualLookupResult.order.vendor?.business_name || "—"}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider">Payment Method / Status</span>
+                  <span className="font-semibold text-foreground">
+                    {manualLookupResult.payment?.method || manualLookupResult.order.payment_method} •{" "}
+                    {manualLookupResult.payment?.status || manualLookupResult.order.payment_status}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-bold uppercase tracking-wider">Order Status</span>
+                  <span className="font-semibold text-foreground">{manualLookupResult.order.status}</span>
+                </div>
+              </div>
+
+              {manualLookupResult.payment && (
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/60">
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-muted-foreground">Paid</span>
+                    <span className="font-black text-sm text-foreground">
+                      ₹{manualLookupResult.payment.amount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-muted-foreground">Refunded</span>
+                    <span className="font-black text-sm text-rose-600">
+                      ₹{manualLookupResult.payment.refund_amount.toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="block text-[10px] font-bold uppercase text-muted-foreground">Remaining</span>
+                    <span className="font-black text-sm text-emerald-600">
+                      ₹{manualLookupResult.payment.remaining_refundable.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {!manualLookupResult.eligible && manualLookupResult.ineligibility_reason && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3 py-2 text-amber-900 dark:text-amber-200 font-semibold flex items-start gap-2">
+                  <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>{manualLookupResult.ineligibility_reason}</span>
+                </div>
+              )}
+
+              {manualLookupResult.is_multi_sub_order && manualLookupResult.sibling_orders.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {manualLookupResult.sibling_orders.map((sub) => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => {
+                        setManualQuery(sub.order_number);
+                        runManualLookup(sub.order_number);
+                      }}
+                      className="rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-bold hover:border-primary"
+                    >
+                      Select #{sub.order_number} (₹{sub.total.toFixed(2)})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Step 2: Refund Details */}
+            {manualLookupResult.eligible && (
+              <form onSubmit={handleOpenManualConfirm} className="space-y-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                        Refund Amount (₹)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setManualAmount(manualMaxRemaining.toFixed(2))}
+                        className="text-[11px] font-bold text-emerald-600 hover:underline"
+                      >
+                        Use Max (₹{manualMaxRemaining.toFixed(2)})
+                      </button>
+                    </div>
+                    <Input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={manualMaxRemaining}
+                      placeholder="0.00"
+                      value={manualAmount}
+                      onChange={(e) => setManualAmount(e.target.value)}
+                      required
+                      className="rounded-xl font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-1">
+                      Refund Reason *
+                    </label>
+                    <select
+                      value={manualReasonCategory}
+                      onChange={(e) => setManualReasonCategory(e.target.value)}
+                      className="w-full h-10 rounded-xl border border-input bg-background px-3 text-xs font-semibold"
+                    >
+                      {REFUND_REASONS.map((reason) => (
+                        <option key={reason} value={reason}>
+                          {reason}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground block mb-1">
+                    Audit Note (Optional)
+                  </label>
+                  <Input
+                    placeholder="Additional details for audit log (e.g. customer confirmed via call)"
+                    value={manualReasonNote}
+                    onChange={(e) => setManualReasonNote(e.target.value)}
+                    maxLength={180}
+                    className="rounded-xl"
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  disabled={!manualAmountValid || isManualProcessing}
+                  className="w-full rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm"
+                >
+                  Review &amp; Confirm Refund
+                  {manualAmountValid ? ` (₹${manualAmountNum.toFixed(2)})` : ""}
+                </Button>
+              </form>
             )}
-          </Button>
-        </form>
+          </div>
+        )}
       </div>
+
+      {/* Step 3: Manual Refund Confirmation Dialog */}
+      <Dialog open={isManualConfirmOpen} onOpenChange={setIsManualConfirmOpen}>
+        <DialogContent className="sm:max-w-md rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 font-display text-xl font-bold text-rose-600">
+              <ShieldAlert className="h-6 w-6" /> Confirm Manual Refund
+            </DialogTitle>
+            <DialogDescription>
+              Gateway refunds are permanent and logged in the audit trail. Verify all details before confirming.
+            </DialogDescription>
+          </DialogHeader>
+          {manualLookupResult && (
+            <div className="space-y-3 text-sm py-2">
+              <div className="rounded-2xl border border-border bg-muted/40 p-4 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Order #:</span>
+                  <span className="font-mono font-bold">#{manualLookupResult.order.order_number}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Customer:</span>
+                  <span className="font-bold">{manualLookupResult.order.user?.name || "—"}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Refund Amount:</span>
+                  <span className="font-black text-rose-600">₹{manualAmountNum.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Remaining After Refund:</span>
+                  <span className="font-bold text-foreground">
+                    ₹{Math.max(0, manualMaxRemaining - manualAmountNum).toFixed(2)}
+                  </span>
+                </div>
+                <div className="pt-2 border-t border-border/60 text-xs">
+                  <span className="text-muted-foreground font-semibold block">Audit Reason:</span>
+                  <span className="font-bold text-foreground">{resolvedManualReason}</span>
+                </div>
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isManualProcessing}
+              onClick={() => setIsManualConfirmOpen(false)}
+              className="rounded-xl"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              disabled={isManualProcessing || !manualAmountValid}
+              onClick={executeManualRefund}
+              className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold"
+            >
+              {isManualProcessing ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" /> Processing...
+                </>
+              ) : (
+                `Issue Refund (₹${manualAmountNum.toFixed(2)})`
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 1-Click / Partial Refund Modal */}
       <Dialog open={isRefundModalOpen} onOpenChange={setIsRefundModalOpen}>
@@ -564,7 +928,24 @@ export function AdminRefunds() {
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                  Refund Note / Reason
+                  Refund Reason Category *
+                </label>
+                <select
+                  value={refundReasonCategory}
+                  onChange={(e) => setRefundReasonCategory(e.target.value)}
+                  className="w-full h-10 rounded-xl border border-input bg-background px-3 text-xs font-semibold"
+                >
+                  {REFUND_REASONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Refund Note (Optional)
                 </label>
                 <Input
                   value={refundReason}
@@ -588,13 +969,23 @@ export function AdminRefunds() {
             <Button
               type="button"
               onClick={() => {
-                if (selectedDispute) {
-                  refundMutation.mutate({
-                    orderId: selectedDispute.id,
-                    amount: parseFloat(customRefundAmount),
-                    reason: refundReason,
-                  });
+                if (!selectedDispute) return;
+                const amt = parseFloat(customRefundAmount);
+                const paid = Number(selectedDispute.payment?.amount || selectedDispute.total || 0);
+                const prevRef = Number(selectedDispute.payment?.refund_amount || 0);
+                const rem = Math.max(0, Math.round((paid - prevRef) * 100) / 100);
+                if (!Number.isFinite(amt) || amt <= 0 || Math.round(amt * 100) > Math.round(rem * 100)) {
+                  toast.error(`Enter a valid refund amount between ₹0.01 and ₹${rem.toFixed(2)}.`);
+                  return;
                 }
+                const combinedReason = [refundReasonCategory, refundReason.trim()]
+                  .filter(Boolean)
+                  .join(" — ");
+                refundMutation.mutate({
+                  orderId: selectedDispute.id,
+                  amount: Math.round(amt * 100) / 100,
+                  reason: combinedReason,
+                });
               }}
               disabled={!customRefundAmount || refundMutation.isPending}
               className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold"

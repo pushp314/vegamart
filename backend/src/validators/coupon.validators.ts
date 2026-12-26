@@ -128,6 +128,12 @@ export const listCouponsQuerySchema = z.object({
   is_active: z.enum(["true", "false"]).optional(),
   q: z.string().trim().max(160).optional(),
   type: couponTypeEnum.optional(),
+  scope: z.enum(["all", "platform", "vendor"]).optional(),
+}).strict();
+
+export const availableCouponsQuerySchema = z.object({
+  vendor_id: z.string().uuid("vendor_id must be a valid UUID.").optional(),
+  vendor_ids: z.string().trim().max(2000).optional(),
 }).strict();
 
 export const validateCouponSchema = z.object({

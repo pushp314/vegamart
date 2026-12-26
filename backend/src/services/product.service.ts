@@ -369,6 +369,7 @@ export const productService = {
     vendor_category?: string;
     min_price?: number;
     max_price?: number;
+    brand?: string;
     is_vegetarian?: string;
     is_available?: string;
     tag?: string;
@@ -413,6 +414,7 @@ export const productService = {
           ...(query.vendor_category !== undefined ? { vendorCategory: query.vendor_category } : {}),
           minPrice: query.min_price,
           maxPrice: query.max_price,
+          ...(query.brand?.trim() ? { brand: query.brand.trim() } : {}),
           isVegetarian:
             query.is_vegetarian === "true"
               ? true

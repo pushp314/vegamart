@@ -386,7 +386,13 @@ export interface CheckoutSummary {
   tax: number;
   total: number;
   tax_rate: number;
-  coupon: { id: string; code: string; type: string; discount: number } | null;
+  coupon: {
+    id: string;
+    code: string;
+    type: string;
+    discount: number;
+    eligible_vendor_ids?: string[] | null;
+  } | null;
   /** Per-vendor eligible coupon discount; used only downstream when orders are created. */
   group_discounts: Record<string, number>;
   currency: string;
@@ -682,14 +688,50 @@ export const checkoutService = {
       const result = await couponService.validateForCart(input.coupon_code, cart, userId);
       discount = Math.round(result.discount * 100) / 100;
       groupDiscounts = result.group_discounts ?? {};
+      const restrictedVendors = Array.from(
+        new Set([
+          ...(result.coupon.created_by_vendor_id ? [result.coupon.created_by_vendor_id] : []),
+          ...(result.coupon.applies_to_vendor_ids || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ]),
+      );
+      const eligibleVendorIds =
+        result.coupon.created_by_vendor_id
+          ? [result.coupon.created_by_vendor_id]
+          : restrictedVendors.length > 0
+            ? restrictedVendors
+            : null;
       const freeDelivery = result.coupon.type === "FREE_DELIVERY";
       if (freeDelivery) {
-        deliveryFee = 0;
-        for (const g of summaryGroups) {
-          g.delivery_fee = 0;
+        if (!eligibleVendorIds) {
+          deliveryFee = 0;
+          for (const g of summaryGroups) {
+            g.delivery_fee = 0;
+          }
+        } else {
+          let remainingFee = 0;
+          for (const g of summaryGroups) {
+            if (eligibleVendorIds.includes(g.vendor_id)) {
+              g.delivery_fee = 0;
+            }
+            remainingFee += Number(g.delivery_fee || 0);
+          }
+          if (!isConsolidatedDelivery) {
+            deliveryFee = Math.round(remainingFee * 100) / 100;
+          } else if (summaryGroups.every((g) => eligibleVendorIds.includes(g.vendor_id))) {
+            deliveryFee = 0;
+          }
         }
       }
-      couponInfo = { id: result.coupon.id, code: result.coupon.code, type: result.coupon.type, discount };
+      couponInfo = {
+        id: result.coupon.id,
+        code: result.coupon.code,
+        type: result.coupon.type,
+        discount,
+        eligible_vendor_ids: eligibleVendorIds,
+      };
     }
 
     const rawTaxSetting = settings[SETTING_KEYS.TAX_RATE_PERCENT];
@@ -1022,9 +1064,12 @@ export const checkoutService = {
         const itemEffectiveTax = item.tax_rate ?? summary.tax_rate ?? TAX_RATE_PERCENT;
         groupTaxRaw += (itemTaxable * (itemEffectiveTax ?? 0)) / 100;
       }
-      // When consolidated delivery, assign the full delivery fee to first order only
-      const isFreeDelivery = summary.coupon?.type === "FREE_DELIVERY";
-      const effectiveDeliveryFee = isFreeDelivery
+      // When free delivery coupon is applied, only waive delivery for eligible vendors
+      const isFreeDeliveryForGroup =
+        summary.coupon?.type === "FREE_DELIVERY" &&
+        (!summary.coupon.eligible_vendor_ids ||
+          summary.coupon.eligible_vendor_ids.includes(group.vendor_id));
+      const effectiveDeliveryFee = isFreeDeliveryForGroup
         ? 0
         : summary.is_consolidated_delivery
           ? (idx === 0 ? summary.delivery_fee : 0)
@@ -1569,9 +1614,12 @@ export const checkoutService = {
         const itemEffectiveTax = item.tax_rate ?? summary.tax_rate ?? TAX_RATE_PERCENT;
         groupTaxRaw += (itemTaxable * (itemEffectiveTax ?? 0)) / 100;
       }
-      // When free delivery coupon is applied, delivery fee is zeroed for all suborders
-      const isFreeDelivery = summary.coupon?.type === "FREE_DELIVERY";
-      const effectiveDeliveryFee = isFreeDelivery
+      // When free delivery coupon is applied, only waive delivery for eligible vendors
+      const isFreeDeliveryForGroup =
+        summary.coupon?.type === "FREE_DELIVERY" &&
+        (!summary.coupon.eligible_vendor_ids ||
+          summary.coupon.eligible_vendor_ids.includes(group.vendor_id));
+      const effectiveDeliveryFee = isFreeDeliveryForGroup
         ? 0
         : summary.is_consolidated_delivery
           ? (idx === 0 ? summary.delivery_fee : 0)

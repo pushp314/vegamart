@@ -91,16 +91,13 @@ export const razorpayWebhook = asyncHandler(async (req: Request, res: Response) 
 export const refundPayment = asyncHandler(async (req: Request, res: Response) => {
   const body = req.body as RefundPaymentBody;
   const result = (await paymentService.refund(req.user!.id, req.params.order_id as string, body, req)) as {
+    order_id?: string;
     payment?: { status?: string };
   };
 
-  // A full refund must propagate to the order so its state (and any reserved
-  // inventory) stays consistent with the money movement. The lifecycle re-reads
-  // the payment and treats an already-completed refund as success, so it only
-  // claims the terminal status and releases inventory. Partial refunds only
-  // touch the payment record.
   if (result?.payment?.status === "REFUNDED") {
-    const order = await orderRepo.findById(req.params.order_id as string);
+    const resolvedOrderId = result.order_id || (req.params.order_id as string);
+    const order = await orderRepo.findById(resolvedOrderId);
     if (order) {
       if (order.status === "DELIVERED") {
         await refundOrderLifecycle({

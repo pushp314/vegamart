@@ -52,6 +52,7 @@ import {
   disburseAllPendingPayouts,
   exportPayoutsCsv,
   getDisputesQueue,
+  lookupRefundOrder,
   getStorageHealthMetrics,
   listPayoutRequests,
   processPayoutRequest,
@@ -113,10 +114,10 @@ import {
   updateDeliveryCashLimitSchema,
 } from "../../validators/integration.validators";
 import { authenticate } from "../../middlewares/auth.middleware";
-import { requireRole } from "../../middlewares/rbac.middleware";
+import { requirePermission, requireRole } from "../../middlewares/rbac.middleware";
 import { validate } from "../../middlewares/validate";
 import { apiLimiter, adminLimiter } from "../../middlewares/rate-limit.middleware";
-import { ROLES } from "../../constants/roles";
+import { PERMISSIONS, ROLES } from "../../constants/roles";
 import {
   adminOrderIdParamsSchema,
   adminOrderQuerySchema,
@@ -237,6 +238,7 @@ router.post("/razorpay/settlement/instant", triggerRazorpaySettlement);
 
 // Customer Disputes & Refunds Hub
 router.get("/disputes", getDisputesQueue);
+router.get("/refunds/lookup", requirePermission(PERMISSIONS.PAYMENTS_REFUND), lookupRefundOrder);
 
 // Delivery partner management
 router.post(

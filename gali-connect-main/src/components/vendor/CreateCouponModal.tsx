@@ -78,6 +78,7 @@ export function CreateCouponModal({ open, onOpenChange, coupon }: CreateCouponMo
     onSuccess: () => {
       toast.success(isEditing ? "Coupon updated successfully" : "Coupon created successfully");
       queryClient.invalidateQueries({ queryKey: ["vendorCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       setForm(defaultForm);
       onOpenChange(false);
     },

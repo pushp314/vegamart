@@ -19,6 +19,7 @@ import { requirePlan } from "../../middlewares/subscription.middleware";
 import { validate } from "../../middlewares/validate";
 import { PERMISSIONS, ROLES } from "../../constants/roles";
 import {
+  availableCouponsQuerySchema,
   couponIdParamsSchema,
   createCouponSchema,
   listCouponsQuerySchema,
@@ -29,8 +30,8 @@ import {
 
 const router = Router();
 
-// Customer & Admin: view available active coupons
-router.get("/coupons/available", authenticate, blockGuest, requireRole(ROLES.CUSTOMER, ROLES.ADMIN, ROLES.SUPER_ADMIN), listAvailableCoupons);
+// Customer & Admin: view available active coupons (strictly scoped to active store/cart vendors)
+router.get("/coupons/available", authenticate, blockGuest, requireRole(ROLES.CUSTOMER, ROLES.ADMIN, ROLES.SUPER_ADMIN), validate({ query: availableCouponsQuerySchema }), listAvailableCoupons);
 
 // Customer & Admin: validate a code against the cart
 router.post("/coupons/validate", authenticate, blockGuest, requireRole(ROLES.CUSTOMER, ROLES.ADMIN, ROLES.SUPER_ADMIN), validate({ body: validateCouponSchema }), validateCoupon);

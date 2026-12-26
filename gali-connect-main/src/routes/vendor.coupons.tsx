@@ -22,7 +22,7 @@ function VendorCouponsPage() {
   });
 
   const dashboard = dashboardRes?.data?.data ?? dashboardRes?.data ?? {};
-  const currentTier = dashboard?.membership?.tier || "basic";
+  const currentTier = String(dashboard?.membership?.tier || "basic").toLowerCase();
   const hasBusinessPlan = currentTier === "business";
 
   const { data: couponsRes, isLoading: isCouponsLoading } = useQuery({
@@ -35,6 +35,7 @@ function VendorCouponsPage() {
     mutationFn: (id: string) => api.delete(`/vendors/me/coupons/${id}`),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["vendorCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       toast.success("Coupon deleted successfully");
     },
     onError: (err: any) => toast.error(err?.message || "Failed to delete coupon"),
@@ -45,6 +46,7 @@ function VendorCouponsPage() {
       api.patch(`/vendors/me/coupons/${id}`, { is_active }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["vendorCoupons"] });
+      queryClient.invalidateQueries({ queryKey: ["availableOffers"] });
       toast.success("Coupon status updated");
     },
     onError: (err: any) => toast.error(err?.message || "Failed to update coupon"),

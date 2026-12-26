@@ -1,8 +1,13 @@
 import { X } from "lucide-react";
+import { formatPriceRangeLabel } from "./BudgetFilter";
+import { getBrandOptionLabel } from "./BrandFilter";
 
 export interface ActiveFilterSummaryProps {
   categoryName?: string | null;
   onClearCategory?: () => void;
+  brand?: string | null;
+  onClearBrand?: () => void;
+  minPrice?: number | null;
   maxPrice?: number | null;
   onClearBudget?: () => void;
   sortLabel?: string | null;
@@ -22,6 +27,9 @@ export interface ActiveFilterSummaryProps {
 export function ActiveFilterSummary({
   categoryName,
   onClearCategory,
+  brand,
+  onClearBrand,
+  minPrice,
   maxPrice,
   onClearBudget,
   sortLabel,
@@ -38,13 +46,17 @@ export function ActiveFilterSummary({
   className = "",
 }: ActiveFilterSummaryProps) {
   const trimmedQuery = searchQuery?.trim() || "";
+  const brandLabel = getBrandOptionLabel(brand);
+  const priceLabel = formatPriceRangeLabel(minPrice, maxPrice);
   const hasCategory = Boolean(categoryName);
-  const hasBudget = maxPrice !== null && maxPrice !== undefined;
+  const hasBrand = Boolean(brandLabel);
+  const hasBudget = Boolean(priceLabel);
   const hasSort = Boolean(sortLabel);
   const hasVegOnly = Boolean(vegOnly);
   const hasOpenOnly = Boolean(openOnly);
   const hasSearch = Boolean(trimmedQuery);
-  const hasAnyFilter = hasCategory || hasBudget || hasSort || hasVegOnly || hasOpenOnly || hasSearch;
+  const hasAnyFilter =
+    hasCategory || hasBrand || hasBudget || hasSort || hasVegOnly || hasOpenOnly || hasSearch;
 
   if (!hasAnyFilter && resultCount === undefined) {
     return null;
@@ -78,14 +90,30 @@ export function ActiveFilterSummary({
           </span>
         )}
 
+        {hasBrand && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
+            Brand: {brandLabel}
+            {onClearBrand && (
+              <button
+                type="button"
+                onClick={onClearBrand}
+                aria-label={`Remove brand filter ${brandLabel}`}
+                className="rounded-full p-0.5 hover:bg-emerald-600/20"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </span>
+        )}
+
         {hasBudget && (
           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 text-[11px] font-bold">
-            Under ₹{maxPrice}
+            Price: {priceLabel}
             {onClearBudget && (
               <button
                 type="button"
                 onClick={onClearBudget}
-                aria-label="Remove budget filter"
+                aria-label="Remove price range filter"
                 className="rounded-full p-0.5 hover:bg-emerald-600/20"
               >
                 <X className="h-3 w-3" />

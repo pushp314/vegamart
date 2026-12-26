@@ -93,17 +93,24 @@ export interface CouponListFilter {
   isActive?: boolean;
   q?: string;
   type?: string;
+  scope?: "all" | "platform" | "vendor";
+}
+
+export interface CouponWithVendorRow extends CouponRow {
+  vendor_name?: string | null;
 }
 
 export async function listCoupons(
   filter: CouponListFilter,
   skip: number,
   take: number
-): Promise<{ rows: CouponRow[]; total: number }> {
+): Promise<{ rows: CouponWithVendorRow[]; total: number }> {
   const where: Prisma.CouponWhereInput = { deleted_at: null };
   if (filter.isActive !== undefined) where.is_active = filter.isActive;
   if (filter.type) where.type = filter.type as Prisma.CouponWhereInput["type"];
   if (filter.q) where.code = { contains: filter.q, mode: "insensitive" };
+  if (filter.scope === "platform") where.created_by_vendor_id = null;
+  if (filter.scope === "vendor") where.created_by_vendor_id = { not: null };
 
   const [rows, total] = await Promise.all([
     prisma.coupon.findMany({
@@ -115,7 +122,51 @@ export async function listCoupons(
     }),
     prisma.coupon.count({ where }),
   ]);
-  return { rows: rows.map(mapRow), total };
+  const mapped = rows.map(mapRow);
+  const vendorIds = Array.from(
+    new Set(
+      mapped.flatMap((c) => {
+        const ids: string[] = [];
+        if (c.created_by_vendor_id) ids.push(c.created_by_vendor_id);
+        if (c.applies_to_vendor_ids) {
+          ids.push(
+            ...c.applies_to_vendor_ids
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean),
+          );
+        }
+        return ids;
+      }),
+    ),
+  );
+  const vendorNameMap = new Map<string, string>();
+  if (vendorIds.length > 0 && prisma.vendorProfile?.findMany) {
+    const vendors = await prisma.vendorProfile.findMany({
+      where: { id: { in: vendorIds } },
+      select: { id: true, business_name: true },
+    });
+    for (const v of vendors) {
+      vendorNameMap.set(v.id, v.business_name);
+    }
+  }
+  return {
+    rows: mapped.map((c) => {
+      const targetVendorId =
+        c.created_by_vendor_id ||
+        (c.applies_to_vendor_ids
+          ? c.applies_to_vendor_ids
+              .split(",")
+              .map((s) => s.trim())
+              .find(Boolean)
+          : undefined);
+      return {
+        ...c,
+        vendor_name: targetVendorId ? vendorNameMap.get(targetVendorId) ?? null : null,
+      };
+    }),
+    total,
+  };
 }
 
 export async function listByVendor(
@@ -163,7 +214,11 @@ export async function listActiveBetween(from: Date, until: Date): Promise<Coupon
  * `claimUsage` lock remains the authoritative guard against over-consumption;
  * this is a best-effort, up-to-date listing for the checkout coupon picker.
  */
-export async function listAvailableForCustomer(now: Date, userId?: string): Promise<CouponRow[]> {
+export async function listAvailableForCustomer(
+  now: Date,
+  userId?: string,
+  vendorIds?: string[]
+): Promise<CouponWithVendorRow[]> {
   const rows = await prisma.$queryRaw<Array<Record<string, unknown>>>`
     SELECT id, code, type, value, max_discount, min_order_value, usage_limit, per_user_limit,
            used_count, valid_from, valid_until, is_active, applies_to_vendor_ids,
@@ -176,33 +231,81 @@ export async function listAvailableForCustomer(now: Date, userId?: string): Prom
       AND valid_until >= ${now}
       AND (usage_limit = 0 OR used_count < usage_limit)
     ORDER BY valid_until ASC
-    LIMIT 20
+    LIMIT 100
   `;
-  const mapped = rows.map(mapRow);
-  if (!userId) {
-    return mapped;
+  let mapped: CouponWithVendorRow[] = rows.map(mapRow);
+
+  if (vendorIds !== undefined) {
+    const activeVendorSet = new Set(vendorIds.map((id) => id.trim()).filter(Boolean));
+    mapped = mapped.filter((c) => {
+      if (c.created_by_vendor_id) {
+        return activeVendorSet.size > 0 && activeVendorSet.has(c.created_by_vendor_id);
+      }
+      const restrictedVendors = (c.applies_to_vendor_ids || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (restrictedVendors.length > 0) {
+        return activeVendorSet.size > 0 && restrictedVendors.some((id) => activeVendorSet.has(id));
+      }
+      return true;
+    });
   }
-  const couponIds = mapped.filter((c) => c.per_user_limit > 0).map((c) => c.id);
-  if (couponIds.length === 0) {
-    return mapped;
+
+  if (userId) {
+    const couponIds = mapped.filter((c) => c.per_user_limit > 0).map((c) => c.id);
+    if (couponIds.length > 0 && prisma.couponUsage?.groupBy) {
+      const usages = await prisma.couponUsage.groupBy({
+        by: ["coupon_id"],
+        where: {
+          user_id: userId,
+          coupon_id: { in: couponIds },
+        },
+        _count: { _all: true },
+      });
+      const usageMap = new Map<string, number>();
+      for (const u of usages) {
+        usageMap.set(u.coupon_id, u._count._all);
+      }
+      mapped = mapped.filter((c) => {
+        if (c.per_user_limit <= 0) return true;
+        const userUsed = usageMap.get(c.id) ?? 0;
+        return userUsed < c.per_user_limit;
+      });
+    }
   }
-  const usages = await prisma.couponUsage.groupBy({
-    by: ["coupon_id"],
-    where: {
-      user_id: userId,
-      coupon_id: { in: couponIds },
-    },
-    _count: { _all: true },
-  });
-  const usageMap = new Map<string, number>();
-  for (const u of usages) {
-    usageMap.set(u.coupon_id, u._count._all);
+
+  const targetVendorIds = Array.from(
+    new Set(
+      mapped
+        .map((c) => {
+          if (c.created_by_vendor_id) return c.created_by_vendor_id;
+          const restricted = (c.applies_to_vendor_ids || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          return restricted.length === 1 ? restricted[0] : null;
+        })
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+  if (targetVendorIds.length > 0 && prisma.vendorProfile?.findMany) {
+    const vendors = await prisma.vendorProfile.findMany({
+      where: { id: { in: targetVendorIds } },
+      select: { id: true, business_name: true },
+    });
+    const vendorMap = new Map(vendors.map((v) => [v.id, v.business_name]));
+    mapped = mapped.map((c) => {
+      const restricted = (c.applies_to_vendor_ids || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const vid = c.created_by_vendor_id ?? (restricted.length === 1 ? restricted[0] : null);
+      return { ...c, vendor_name: vid ? vendorMap.get(vid) ?? null : null };
+    });
   }
-  return mapped.filter((c) => {
-    if (c.per_user_limit <= 0) return true;
-    const userUsed = usageMap.get(c.id) ?? 0;
-    return userUsed < c.per_user_limit;
-  });
+
+  return mapped;
 }
 
 export async function countUsages(couponId: string): Promise<number> {

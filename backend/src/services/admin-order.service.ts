@@ -1043,4 +1043,108 @@ export const adminOrderService = {
       },
     };
   },
+
+  async lookupOrderForRefund(rawQuery: string) {
+    const trimmed = String(rawQuery || "").trim().replace(/^#/, "");
+    if (!trimmed) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Enter an Order UUID, Order #, or Invoice #.");
+    }
+
+    const resolved = await orderRepo.findByIdentifier(trimmed);
+    if (!resolved.order) {
+      throw new NotFoundError(
+        `No order found matching "${trimmed}". Check the UUID, Order # (e.g. VM-...), or Invoice # (e.g. INV-...).`,
+      );
+    }
+
+    const order = resolved.order;
+    const isMultiSubOrder =
+      resolved.matchType === "master_order" && resolved.siblingOrders.length > 1;
+
+    const payment = await prisma.payment.findFirst({
+      where: {
+        OR: [
+          { order_id: order.id },
+          ...(order.master_order_id ? [{ master_order_id: order.master_order_id }] : []),
+        ],
+      },
+      orderBy: { created_at: "desc" },
+    });
+
+    const [customer, vendor] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: order.user_id },
+        select: { id: true, name: true, email: true, phone: true },
+      }),
+      prisma.vendorProfile.findUnique({
+        where: { id: order.vendor_id },
+        select: { id: true, business_name: true, phone: true },
+      }),
+    ]);
+
+    const paidPaise = payment ? Math.round(Number(payment.amount) * 100) : 0;
+    const refundedPaise = payment?.refund_amount
+      ? Math.round(Number(payment.refund_amount) * 100)
+      : 0;
+    const remainingPaise = Math.max(0, paidPaise - refundedPaise);
+
+    let eligible = true;
+    let ineligibilityReason: string | null = null;
+    if (isMultiSubOrder) {
+      eligible = false;
+      ineligibilityReason =
+        "This invoice covers multiple store orders. Select one of the sub-orders below.";
+    } else if (!payment) {
+      eligible = false;
+      ineligibilityReason = "No payment record exists for this order.";
+    } else if (payment.status === "REFUNDED" || remainingPaise <= 0) {
+      eligible = false;
+      ineligibilityReason = "This payment has already been fully refunded.";
+    } else if (payment.refund_status === "INITIATED") {
+      eligible = false;
+      ineligibilityReason = "A refund for this payment is currently in progress.";
+    } else if (payment.status !== "PAID" && payment.status !== "PARTIALLY_REFUNDED") {
+      eligible = false;
+      ineligibilityReason = `Only paid orders can be refunded (current payment status: ${payment.status}).`;
+    } else if (String(payment.method || "").toUpperCase() === "COD" && !payment.razorpay_payment_id) {
+      eligible = false;
+      ineligibilityReason = "Cash on Delivery orders cannot be refunded via Razorpay.";
+    } else if (!payment.razorpay_payment_id) {
+      eligible = false;
+      ineligibilityReason = "Missing Razorpay payment ID; gateway refund cannot be issued.";
+    }
+
+    return {
+      match_type: resolved.matchType,
+      is_multi_sub_order: isMultiSubOrder,
+      sibling_orders: resolved.siblingOrders,
+      eligible,
+      ineligibility_reason: ineligibilityReason,
+      order: {
+        id: order.id,
+        order_number: order.order_number,
+        invoice_number: order.invoice_number,
+        status: order.status,
+        payment_status: order.payment_status,
+        payment_method: order.payment_method,
+        total: Number(order.total),
+        created_at: order.created_at,
+        user: customer,
+        vendor,
+      },
+      payment: payment
+        ? {
+            id: payment.id,
+            status: payment.status,
+            method: payment.method,
+            amount: paidPaise / 100,
+            refund_amount: refundedPaise / 100,
+            remaining_refundable: remainingPaise / 100,
+            refund_status: payment.refund_status,
+            refund_id: payment.refund_id,
+            has_gateway_payment_id: Boolean(payment.razorpay_payment_id),
+          }
+        : null,
+    };
+  },
 };

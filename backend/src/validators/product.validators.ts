@@ -79,6 +79,7 @@ export const listProductsQuerySchema = z.object({
   vendor_category: z.string().trim().max(120).optional(),
   min_price: z.coerce.number().min(0).optional(),
   max_price: z.coerce.number().min(0).optional(),
+  brand: z.string().trim().max(80).optional(),
   is_vegetarian: z.enum(["true", "false"]).optional(),
   is_available: z.enum(["true", "false"]).optional(),
   tag: z.string().trim().max(60).optional(),

@@ -1,160 +1,321 @@
-import { useEffect, useState } from "react";
-import { Check, IndianRupee, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, IndianRupee, X } from "lucide-react";
 
 export const DEFAULT_BUDGET_PRESETS = [100, 200, 300, 500, 1000] as const;
 
+interface PricePresetRange {
+  label: string;
+  min: number | null;
+  max: number | null;
+}
+
+const STANDARD_PRICE_PRESETS: readonly PricePresetRange[] = [
+  { label: "Under ₹100", min: null, max: 100 },
+  { label: "₹100 – ₹300", min: 100, max: 300 },
+  { label: "₹300 – ₹500", min: 300, max: 500 },
+  { label: "Under ₹1,000", min: null, max: 1000 },
+  { label: "₹1,000+", min: 1000, max: null },
+];
+
+const ELECTRONICS_PRICE_PRESETS: readonly PricePresetRange[] = [
+  { label: "Under ₹10,000", min: null, max: 10000 },
+  { label: "₹10k – ₹25k", min: 10000, max: 25000 },
+  { label: "₹25k – ₹50k", min: 25000, max: 50000 },
+  { label: "₹50k – ₹80k", min: 50000, max: 80000 },
+  { label: "₹80,000+", min: 80000, max: null },
+];
+
+export function formatPriceRangeLabel(
+  minPrice?: number | null,
+  maxPrice?: number | null,
+): string | null {
+  const hasMin = minPrice !== null && minPrice !== undefined && Number.isFinite(minPrice);
+  const hasMax = maxPrice !== null && maxPrice !== undefined && Number.isFinite(maxPrice);
+  if (hasMin && hasMax) {
+    return `₹${Number(minPrice).toLocaleString("en-IN")} – ₹${Number(maxPrice).toLocaleString("en-IN")}`;
+  }
+  if (hasMin) return `From ₹${Number(minPrice).toLocaleString("en-IN")}`;
+  if (hasMax) return `Under ₹${Number(maxPrice).toLocaleString("en-IN")}`;
+  return null;
+}
+
 export interface BudgetFilterProps {
   title?: string;
+  minPrice?: number | null;
   maxPrice: number | null;
-  onChange: (nextMaxPrice: number | null) => void;
+  onChange?: (nextMaxPrice: number | null) => void;
+  onRangeChange?: (nextMin: number | null, nextMax: number | null) => void;
   presets?: readonly number[];
+  isElectronicsMode?: boolean;
   className?: string;
 }
 
 export function BudgetFilter({
-  title = "Budget Filter",
+  title = "Price Range",
+  minPrice = null,
   maxPrice,
   onChange,
-  presets = DEFAULT_BUDGET_PRESETS,
+  onRangeChange,
+  presets,
+  isElectronicsMode = false,
   className = "",
 }: BudgetFilterProps) {
-  const isCustomActive = maxPrice !== null && !presets.includes(maxPrice);
-  const [customInput, setCustomInput] = useState(
-    isCustomActive && maxPrice !== null ? String(maxPrice) : "",
-  );
-  const [showCustomInput, setShowCustomInput] = useState(isCustomActive);
+  const [open, setOpen] = useState(false);
+  const [minDraft, setMinDraft] = useState(minPrice !== null && minPrice !== undefined ? String(minPrice) : "");
+  const [maxDraft, setMaxDraft] = useState(maxPrice !== null && maxPrice !== undefined ? String(maxPrice) : "");
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (maxPrice !== null && !presets.includes(maxPrice)) {
-      setCustomInput(String(maxPrice));
-      setShowCustomInput(true);
-    } else if (maxPrice === null) {
-      setCustomInput("");
-    }
-  }, [maxPrice, presets]);
+    setMinDraft(minPrice !== null && minPrice !== undefined ? String(minPrice) : "");
+    setMaxDraft(maxPrice !== null && maxPrice !== undefined ? String(maxPrice) : "");
+    setValidationError(null);
+  }, [minPrice, maxPrice, open]);
 
-  const applyCustomBudget = (e: React.FormEvent) => {
-    e.preventDefault();
-    const numeric = Number(customInput.trim());
-    if (!Number.isFinite(numeric) || numeric <= 0) {
-      return;
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("touchstart", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("touchstart", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const commitRange = (nextMin: number | null, nextMax: number | null) => {
+    if (onRangeChange) {
+      onRangeChange(nextMin, nextMax);
+    } else if (onChange) {
+      onChange(nextMax);
     }
-    onChange(Math.round(numeric));
   };
 
+  const handleApply = (e: React.FormEvent) => {
+    e.preventDefault();
+    const minTrim = minDraft.trim();
+    const maxTrim = maxDraft.trim();
+
+    let nextMin: number | null = null;
+    let nextMax: number | null = null;
+
+    if (minTrim !== "") {
+      const parsedMin = Number(minTrim);
+      if (!Number.isFinite(parsedMin) || parsedMin < 0) {
+        setValidationError("Minimum price must be ₹0 or more.");
+        return;
+      }
+      nextMin = Math.round(parsedMin);
+    }
+
+    if (maxTrim !== "") {
+      const parsedMax = Number(maxTrim);
+      if (!Number.isFinite(parsedMax) || parsedMax <= 0) {
+        setValidationError("Maximum price must be greater than ₹0.");
+        return;
+      }
+      nextMax = Math.round(parsedMax);
+    }
+
+    if (nextMin !== null && nextMax !== null && nextMin > nextMax) {
+      setValidationError("Min price cannot be greater than Max price.");
+      return;
+    }
+
+    setValidationError(null);
+    commitRange(nextMin, nextMax);
+    setOpen(false);
+  };
+
+  const handleClear = () => {
+    setMinDraft("");
+    setMaxDraft("");
+    setValidationError(null);
+    commitRange(null, null);
+    setOpen(false);
+  };
+
+  const rangeLabel = formatPriceRangeLabel(minPrice, maxPrice);
+  const isActive = rangeLabel !== null;
+  const quickRanges: readonly PricePresetRange[] = presets
+    ? presets.map((p) => ({ label: `Under ₹${p.toLocaleString("en-IN")}`, min: null, max: p }))
+    : isElectronicsMode
+      ? ELECTRONICS_PRICE_PRESETS
+      : STANDARD_PRICE_PRESETS;
+
   return (
-    <section aria-label={title} className={`space-y-2.5 ${className}`}>
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="font-display text-sm sm:text-base font-bold tracking-tight text-foreground flex items-center gap-1.5">
-          <IndianRupee className="h-4 w-4 text-emerald-600" />
-          {title}
-        </h3>
-        {maxPrice !== null && (
-          <button
-            type="button"
-            onClick={() => {
-              setCustomInput("");
-              setShowCustomInput(false);
-              onChange(null);
-            }}
-            className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+    <div ref={containerRef} className={`relative inline-block ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        data-testid="price-filter-trigger"
+        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-xs transition-all whitespace-nowrap ${
+          isActive
+            ? "border-emerald-600 bg-emerald-600/10 text-emerald-800 dark:text-emerald-300"
+            : "border-border bg-card text-foreground hover:border-emerald-500/60"
+        }`}
+      >
+        <IndianRupee className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+        <span>{rangeLabel ? rangeLabel : title}</span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`}
+        />
+      </button>
+
+      {open && (
+        <>
+          <div
+            className="fixed inset-0 z-40 bg-black/25 backdrop-blur-[1px] sm:hidden"
+            onClick={() => setOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-label="Filter by price range"
+            className="fixed inset-x-3 bottom-20 z-50 rounded-2xl border border-border bg-popover p-4 shadow-xl sm:absolute sm:inset-auto sm:left-0 sm:top-full sm:mt-2 sm:w-80 sm:z-50"
           >
-            Clear Budget
-          </button>
-        )}
-      </div>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-bold text-foreground">Price Range (₹)</h4>
+                <p className="text-[11px] text-muted-foreground">
+                  Enter custom minimum and maximum amounts
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                aria-label="Close price filter"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted sm:hidden"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            setCustomInput("");
-            onChange(null);
-          }}
-          aria-pressed={maxPrice === null}
-          className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-bold shadow-xs transition-all border ${
-            maxPrice === null
-              ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-              : "bg-card text-foreground border-border hover:border-emerald-500/60"
-          }`}
-        >
-          {maxPrice === null && <Check className="h-3 w-3 stroke-[3]" />}
-          Any
-        </button>
+            <form onSubmit={handleApply} className="space-y-3">
+              <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-2">
+                {onRangeChange ? (
+                  <div>
+                    <label
+                      htmlFor="filter-min-price"
+                      className="mb-1 block text-[11px] font-semibold text-muted-foreground"
+                    >
+                      Min (₹)
+                    </label>
+                    <input
+                      id="filter-min-price"
+                      type="number"
+                      min={0}
+                      step="1"
+                      inputMode="numeric"
+                      value={minDraft}
+                      onChange={(e) => {
+                        setMinDraft(e.target.value);
+                        setValidationError(null);
+                      }}
+                      placeholder="0"
+                      aria-label="Minimum price in rupees"
+                      className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-muted-foreground pb-2">Up to</div>
+                )}
 
-        {presets.map((amount) => {
-          const isSelected = maxPrice === amount;
-          return (
-            <button
-              key={amount}
-              type="button"
-              onClick={() => onChange(isSelected ? null : amount)}
-              aria-pressed={isSelected}
-              className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-bold shadow-xs transition-all border ${
-                isSelected
-                  ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-                  : "bg-card text-foreground border-border hover:border-emerald-500/60"
-              }`}
-            >
-              {isSelected && <Check className="h-3 w-3 stroke-[3]" />}
-              Under ₹{amount}
-            </button>
-          );
-        })}
+                <span className="pb-2 text-xs font-bold text-muted-foreground">–</span>
 
-        <button
-          type="button"
-          onClick={() => setShowCustomInput((v) => !v)}
-          aria-expanded={showCustomInput}
-          className={`inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-xs font-bold shadow-xs transition-all border ${
-            isCustomActive
-              ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-              : "bg-card text-foreground border-border hover:border-emerald-500/60"
-          }`}
-        >
-          {isCustomActive ? `Custom: ≤ ₹${maxPrice}` : "Custom Max"}
-        </button>
-      </div>
+                <div>
+                  <label
+                    htmlFor="filter-max-price"
+                    className="mb-1 block text-[11px] font-semibold text-muted-foreground"
+                  >
+                    Max (₹)
+                  </label>
+                  <input
+                    id="filter-max-price"
+                    type="number"
+                    min={1}
+                    step="1"
+                    inputMode="numeric"
+                    value={maxDraft}
+                    onChange={(e) => {
+                      setMaxDraft(e.target.value);
+                      setValidationError(null);
+                    }}
+                    placeholder="Any"
+                    aria-label="Maximum price in rupees"
+                    className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
 
-      {showCustomInput && (
-        <form onSubmit={applyCustomBudget} className="flex flex-wrap items-center gap-2 pt-0.5">
-          <div className="relative flex items-center">
-            <span className="absolute left-3 text-xs font-bold text-muted-foreground">₹</span>
-            <input
-              type="number"
-              min={1}
-              step="1"
-              inputMode="numeric"
-              value={customInput}
-              onChange={(e) => setCustomInput(e.target.value)}
-              placeholder="Max amount"
-              aria-label="Custom maximum budget in rupees"
-              className="w-36 rounded-full border border-border bg-card pl-7 pr-3 py-1.5 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-xs"
-            />
+              {validationError && (
+                <p className="rounded-lg bg-destructive/10 px-2.5 py-1.5 text-[11px] font-semibold text-destructive">
+                  {validationError}
+                </p>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="block text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                  Quick Presets
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {quickRanges.map((preset) => {
+                    const selected =
+                      (preset.min ?? null) === (minPrice ?? null) &&
+                      (preset.max ?? null) === (maxPrice ?? null);
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setMinDraft(preset.min !== null ? String(preset.min) : "");
+                          setMaxDraft(preset.max !== null ? String(preset.max) : "");
+                          setValidationError(null);
+                          commitRange(preset.min, preset.max);
+                          setOpen(false);
+                        }}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          selected
+                            ? "border-emerald-600 bg-emerald-600 text-white"
+                            : "border-border bg-muted/40 text-foreground hover:border-emerald-500/60"
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-border/70">
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  className="rounded-xl px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
+                >
+                  Clear
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-5 py-2 text-xs font-bold text-white shadow-xs transition-colors"
+                >
+                  Apply Price
+                </button>
+              </div>
+            </form>
           </div>
-          <button
-            type="submit"
-            disabled={!customInput.trim() || Number(customInput) <= 0}
-            className="rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-4 py-1.5 text-xs font-bold shadow-xs transition-colors"
-          >
-            Apply
-          </button>
-          {isCustomActive && (
-            <button
-              type="button"
-              onClick={() => {
-                setCustomInput("");
-                setShowCustomInput(false);
-                onChange(null);
-              }}
-              aria-label="Remove custom budget"
-              className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3 w-3" /> Reset
-            </button>
-          )}
-        </form>
+        </>
       )}
-    </section>
+    </div>
   );
 }

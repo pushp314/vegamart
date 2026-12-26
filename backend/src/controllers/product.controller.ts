@@ -84,6 +84,7 @@ export const listProducts = asyncHandler(
       vendor_category: query.vendor_category,
       min_price: query.min_price !== undefined && query.min_price !== "" ? Number(query.min_price) : undefined,
       max_price: query.max_price !== undefined && query.max_price !== "" ? Number(query.max_price) : undefined,
+      brand: query.brand,
       is_vegetarian: query.is_vegetarian,
       is_available: query.is_available,
       tag: query.tag,

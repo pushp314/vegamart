@@ -12,11 +12,11 @@ import { checkProductDeliverability, checkVendorDeliverability, hasValidCoordina
 import { formatAmount } from "@/lib/format";
 import {
   ActiveFilterSummary,
-  BudgetFilter,
+  FilterToolbar,
   PRODUCT_SORT_OPTIONS,
-  SortFilter,
   VENDOR_SORT_OPTIONS,
   getSortOptionLabel,
+  isMobileOrElectronicsContext,
 } from "@/components/marketplace/filters";
 
 export const Route = createFileRoute("/categories/$categorySlug")({
@@ -44,7 +44,9 @@ function CategoryPage() {
 
   const [viewMode, setViewMode] = useState<"vendors" | "products">("vendors");
   const [activeSubcategory, setActiveSubcategory] = useState<string | null>(null);
+  const [minPrice, setMinPrice] = useState<number | null>(null);
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
+  const [selectedBrand, setSelectedBrand] = useState<string | null>(null);
   const [productSort, setProductSort] = useState<string>("relevance");
   const [vegOnly, setVegOnly] = useState<boolean>(false);
   const [vendorSort, setVendorSort] = useState<string>("relevance");
@@ -56,7 +58,9 @@ function CategoryPage() {
   }, [
     categorySlug,
     activeSubcategory,
+    minPrice,
     maxPrice,
+    selectedBrand,
     productSort,
     vegOnly,
     selectedCity,
@@ -110,10 +114,19 @@ function CategoryPage() {
   const handleSidebarClick = (category: Category | null) => {
     if (category === null) {
       setActiveSubcategory(null);
+      setSelectedBrand(null);
       if (!isShowingSubcategories && !isAllCategory) {
         navigate({ to: "/categories/$categorySlug", params: { categorySlug: "all" } });
       }
       return;
+    }
+
+    const nextElectronics = isMobileOrElectronicsContext({
+      categoryName: category.name,
+      categorySlug: category.slug,
+    });
+    if (!nextElectronics) {
+      setSelectedBrand(null);
     }
 
     if (isShowingSubcategories) {
@@ -177,7 +190,9 @@ function CategoryPage() {
       "categoryProducts",
       isAllCategory ? "all" : activeCategory?.id,
       activeSubcategory,
+      minPrice ?? "any",
       maxPrice ?? "any",
+      selectedBrand || "all",
       productSort,
       vegOnly ? "veg" : "all",
       hasCoords ? `${activeAddress?.latitude},${activeAddress?.longitude}` : selectedCity,
@@ -197,8 +212,14 @@ function CategoryPage() {
           params.set("vendor_category_id", targetCatId);
         }
       }
+      if (minPrice !== null) {
+        params.set("min_price", String(minPrice));
+      }
       if (maxPrice !== null) {
         params.set("max_price", String(maxPrice));
+      }
+      if (selectedBrand) {
+        params.set("brand", selectedBrand);
       }
       if (productSort !== "relevance") {
         params.set("sort", productSort);
@@ -249,10 +270,30 @@ function CategoryPage() {
     [categories, activeSubcategory],
   );
   const activeFilterCategoryLabel = selectedSubcategoryObj?.name ?? activeCategory?.name ?? null;
+  const isElectronicsMode = useMemo(
+    () =>
+      isMobileOrElectronicsContext({
+        categoryName: activeFilterCategoryLabel,
+        categorySlug,
+        activeBrand: selectedBrand,
+        productNames: products.map((p) => p.name),
+      }),
+    [activeFilterCategoryLabel, categorySlug, selectedBrand, products],
+  );
+  const hasProductFilters =
+    Boolean(selectedBrand) ||
+    minPrice !== null ||
+    maxPrice !== null ||
+    productSort !== "relevance" ||
+    vegOnly ||
+    !isAllCategory ||
+    Boolean(activeSubcategory);
   const productsTotalPages = productsRes?.pagination?.total_pages ?? 1;
 
   const resetCategoryProductsFilters = () => {
+    setMinPrice(null);
     setMaxPrice(null);
+    setSelectedBrand(null);
     setProductSort("relevance");
     setVegOnly(false);
     setActiveSubcategory(null);
@@ -371,7 +412,7 @@ function CategoryPage() {
         {/* Right Content Area */}
         <main className="flex-1 overflow-y-auto pb-28 md:pb-16 bg-muted/10 relative">
           {/* Toggle Header */}
-          <div className="sticky top-0 z-20 bg-background/95 backdrop-blur-md border-b px-4 py-3 flex items-center justify-between">
+          <div className="sticky top-0 z-30 bg-background/95 backdrop-blur-md border-b px-4 py-3 flex items-center justify-between">
             <div className="flex bg-muted rounded-full p-1 w-full max-w-xs mx-auto">
               <button
                 onClick={() => setViewMode("vendors")}
@@ -398,31 +439,36 @@ function CategoryPage() {
 
           <div className="p-3 lg:p-4 space-y-3">
             <div className="space-y-3 pb-1">
-              <BudgetFilter
-                maxPrice={maxPrice}
-                onChange={(next) => {
-                  setMaxPrice(next);
-                  setProductsPage(1);
-                  if (next !== null && viewMode !== "products") {
-                    setViewMode("products");
-                  }
-                }}
-              />
-
               {viewMode === "products" ? (
                 <>
-                  <SortFilter
+                  <FilterToolbar
+                    minPrice={minPrice}
+                    maxPrice={maxPrice}
+                    onPriceRangeChange={(nextMin, nextMax) => {
+                      setMinPrice(nextMin);
+                      setMaxPrice(nextMax);
+                      setProductsPage(1);
+                    }}
+                    showBrandFilter={isElectronicsMode}
+                    brand={selectedBrand}
+                    onBrandChange={(nextBrand) => {
+                      setSelectedBrand(nextBrand);
+                      setProductsPage(1);
+                    }}
                     sort={productSort}
                     onSortChange={(next) => {
                       setProductSort(next);
                       setProductsPage(1);
                     }}
-                    options={PRODUCT_SORT_OPTIONS}
+                    sortOptions={PRODUCT_SORT_OPTIONS}
                     vegOnly={vegOnly}
                     onVegOnlyChange={(next) => {
                       setVegOnly(next);
                       setProductsPage(1);
                     }}
+                    isElectronicsMode={isElectronicsMode}
+                    hasActiveFilters={hasProductFilters}
+                    onClearAll={resetCategoryProductsFilters}
                   />
                   <ActiveFilterSummary
                     categoryName={activeFilterCategoryLabel}
@@ -430,6 +476,7 @@ function CategoryPage() {
                       activeFilterCategoryLabel
                         ? () => {
                             setActiveSubcategory(null);
+                            setSelectedBrand(null);
                             setProductsPage(1);
                             if (!isAllCategory) {
                               navigate({
@@ -440,8 +487,15 @@ function CategoryPage() {
                           }
                         : undefined
                     }
+                    brand={selectedBrand}
+                    onClearBrand={() => {
+                      setSelectedBrand(null);
+                      setProductsPage(1);
+                    }}
+                    minPrice={minPrice}
                     maxPrice={maxPrice}
                     onClearBudget={() => {
+                      setMinPrice(null);
                       setMaxPrice(null);
                       setProductsPage(1);
                     }}
@@ -461,13 +515,37 @@ function CategoryPage() {
                 </>
               ) : (
                 <>
-                  <SortFilter
-                    title="Sort Vendors"
+                  <FilterToolbar
+                    minPrice={minPrice}
+                    maxPrice={maxPrice}
+                    onPriceRangeChange={(nextMin, nextMax) => {
+                      setMinPrice(nextMin);
+                      setMaxPrice(nextMax);
+                      setProductsPage(1);
+                      if (nextMin !== null || nextMax !== null) {
+                        setViewMode("products");
+                      }
+                    }}
+                    showBrandFilter={isElectronicsMode}
+                    brand={selectedBrand}
+                    onBrandChange={(nextBrand) => {
+                      setSelectedBrand(nextBrand);
+                      setProductsPage(1);
+                      if (nextBrand) {
+                        setViewMode("products");
+                      }
+                    }}
                     sort={vendorSort}
                     onSortChange={setVendorSort}
-                    options={VENDOR_SORT_OPTIONS}
+                    sortOptions={VENDOR_SORT_OPTIONS}
                     openOnly={vendorOpenOnly}
                     onOpenOnlyChange={setVendorOpenOnly}
+                    isElectronicsMode={isElectronicsMode}
+                    hasActiveFilters={vendorSort !== "relevance" || vendorOpenOnly}
+                    onClearAll={() => {
+                      setVendorSort("relevance");
+                      setVendorOpenOnly(false);
+                    }}
                   />
                   {(vendorSort !== "relevance" || vendorOpenOnly) && (
                     <ActiveFilterSummary

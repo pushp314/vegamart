@@ -508,42 +508,123 @@ export const paymentService = {
     });
   },
 
-  async refund(userId: string, orderId: string, input: { amount?: number; reason?: string }, req: Request): Promise<unknown> {
-    const order = await findOrderById(orderId);
+  async refund(
+    userId: string,
+    orderIdentifier: string,
+    input: { amount?: number; confirm_amount?: number; reason?: string; idempotency_key?: string },
+    req: Request,
+  ): Promise<unknown> {
+    const cleanedIdentifier = orderIdentifier.trim().replace(/^#/, "");
+    const looksLikeUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanedIdentifier);
+    const isTestOrderKey = /^order-/i.test(cleanedIdentifier);
+
+    let order: any = null;
+    if (looksLikeUuid || isTestOrderKey) {
+      order = await findOrderById(cleanedIdentifier);
+    }
+    if (!order && typeof orderRepo.findByIdentifier === "function") {
+      const resolved = await orderRepo.findByIdentifier(cleanedIdentifier);
+      if (resolved.matchType === "master_order" && resolved.siblingOrders.length > 1) {
+        const list = resolved.siblingOrders.map((s) => s.order_number).join(", ");
+        throw new ApiError(
+          HttpStatus.BAD_REQUEST,
+          `That invoice belongs to a multi-store order (${list}). Please look up and refund the specific store order number.`,
+          { code: "MULTIPLE_SUB_ORDERS" },
+        );
+      }
+      order = resolved.order;
+    }
     if (!order) {
-      throw new NotFoundError("Order not found.");
+      throw new NotFoundError(
+        "Order not found for that UUID, Order #, or Invoice #. Please verify the identifier and try again.",
+      );
     }
 
+    const orderId = order.id;
     const payment = await paymentRepo.findByOrderId(orderId, (order as any).master_order_id);
     if (!payment) {
-      throw new NotFoundError("Payment not found for this order.");
+      throw new NotFoundError("No payment record was found for this order.");
     }
     if (payment.status === "REFUNDED") {
-      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment has already been refunded.", { code: "ALREADY_REFUNDED" });
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment has already been fully refunded.", {
+        code: "ALREADY_REFUNDED",
+      });
     }
     if (payment.status !== "PAID" && payment.status !== "PARTIALLY_REFUNDED") {
-      throw new ApiError(HttpStatus.BAD_REQUEST, "Only paid payments can be refunded.", { code: "NOT_PAID" });
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        `Only paid payments can be refunded (current status: ${payment.status}).`,
+        { code: "NOT_PAID" },
+      );
+    }
+    if (String(payment.method || "").toUpperCase() === "COD" && !payment.razorpay_payment_id) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        "Cash on Delivery orders cannot be refunded through Razorpay.",
+        { code: "COD_NOT_REFUNDABLE" },
+      );
+    }
+    if (!payment.razorpay_payment_id) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        "No Razorpay payment reference exists for this order, so an automated gateway refund cannot be issued.",
+        { code: "MISSING_GATEWAY_PAYMENT_ID" },
+      );
     }
 
-    const paidAmount = payment.amount.toNumber();
-    const refundedSoFar = payment.refund_amount?.toNumber() ?? 0;
-    const remaining = Math.max(0, paidAmount - refundedSoFar);
-    const refundAmount = input.amount ?? remaining;
-    if (refundAmount <= 0 || refundAmount > remaining) {
-      throw new ApiError(HttpStatus.BAD_REQUEST, "Invalid refund amount.", { code: "INVALID_REFUND_AMOUNT" });
+    const paidPaise = Math.round(payment.amount.toNumber() * 100);
+    const refundedPaise = Math.round((payment.refund_amount?.toNumber() ?? 0) * 100);
+    const remainingPaise = Math.max(0, paidPaise - refundedPaise);
+    if (remainingPaise <= 0) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment has already been fully refunded.", {
+        code: "ALREADY_REFUNDED",
+      });
     }
+
+    const refundPaise =
+      input.amount !== undefined ? Math.round(Number(input.amount) * 100) : remainingPaise;
+    if (!Number.isFinite(refundPaise) || refundPaise <= 0) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Refund amount must be at least ₹0.01.", {
+        code: "INVALID_REFUND_AMOUNT",
+      });
+    }
+    if (refundPaise > remainingPaise) {
+      throw new ApiError(
+        HttpStatus.BAD_REQUEST,
+        `Refund amount ₹${(refundPaise / 100).toFixed(2)} exceeds remaining refundable balance of ₹${(remainingPaise / 100).toFixed(2)}.`,
+        { code: "INVALID_REFUND_AMOUNT" },
+      );
+    }
+    if (input.confirm_amount !== undefined) {
+      const confirmPaise = Math.round(Number(input.confirm_amount) * 100);
+      if (confirmPaise !== refundPaise) {
+        throw new ApiError(
+          HttpStatus.BAD_REQUEST,
+          "Confirmed refund amount does not match requested amount.",
+          { code: "AMOUNT_MISMATCH" },
+        );
+      }
+    }
+
+    const refundAmount = Math.round(refundPaise) / 100;
+    const paidAmount = paidPaise / 100;
+    const refundedSoFar = refundedPaise / 100;
 
     // Atomic claim: only the first caller that marks the payment as refund-in-
     // progress proceeds to the gateway. Concurrent or replayed refunds lose the
     // claim and short-circuit here.
     const claimed = await paymentRepo.claimRefund(payment.id);
     if (claimed === 0) {
-      const current = await paymentRepo.findByOrderId(orderId);
+      const current = await paymentRepo.findByOrderId(orderId, (order as any).master_order_id);
       if (current?.status === "REFUNDED") {
         return {
           refund_id: current.refund_id ?? null,
-          amount: remaining,
+          amount: remainingPaise / 100,
           status: "REFUNDED",
+          order_id: orderId,
+          order_number: order.order_number,
+          remaining_refundable: 0,
           payment: current,
         };
       }
@@ -554,8 +635,8 @@ export const paymentService = {
 
     let refund;
     try {
-      refund = await razorpayGateway.refundPayment(payment.razorpay_payment_id!, {
-        amountPaise: Math.round(refundAmount * 100),
+      refund = await razorpayGateway.refundPayment(payment.razorpay_payment_id, {
+        amountPaise: refundPaise,
         notes: input.reason,
       });
     } catch (err) {
@@ -565,8 +646,9 @@ export const paymentService = {
       throw err;
     }
 
-    const cumulativeRefunded = Math.round((refundedSoFar + refundAmount) * 100) / 100;
-    const fullyRefunded = cumulativeRefunded >= paidAmount;
+    const cumulativeRefundedPaise = refundedPaise + refundPaise;
+    const cumulativeRefunded = cumulativeRefundedPaise / 100;
+    const fullyRefunded = cumulativeRefundedPaise >= paidPaise;
     const updatedPayment = await paymentRepo.updatePayment(payment.id, {
       refund_id: refund.id,
       refund_amount: cumulativeRefunded,
@@ -582,18 +664,13 @@ export const paymentService = {
       amount: refundAmount,
       status: "success",
       reference: refund.id,
-      metadata: { reason: input.reason ?? null },
+      metadata: {
+        reason: input.reason ?? null,
+        idempotency_key: input.idempotency_key ?? null,
+        initiated_by: userId,
+      },
     });
 
-    // Reverse the vendor's and delivery partner's earnings proportionally to the
-    // CUMULATIVE refunded share of the paid amount (refundedSoFar + this refund).
-    // reverseOrderEarnings writes only the delta beyond what is already reversed,
-    // so passing the cumulative fraction here keeps cascading partial refunds
-    // converging to the total reversal. Passing the incremental fraction instead
-    // would stop reversing after the first partial refund. The reversal is anchored
-    // on the gateway refund id so a replayed refund event can never double-create an
-    // adjustment. Orders cancelled before delivery never earned anything, so this is
-    // a safe no-op for them.
     const orderTotal = order.total.toNumber();
     const effectivePaidBasis = orderTotal > 0 ? orderTotal : paidAmount;
     await reverseOrderEarnings(
@@ -613,11 +690,34 @@ export const paymentService = {
     });
 
     await auditService.record(
-      { userId, action: AUDIT_ACTIONS.PAYMENT_REFUNDED, entityType: "payment", entityId: payment.id, newValues: { refund_id: refund.id, amount: refundAmount } },
+      {
+        userId,
+        action: AUDIT_ACTIONS.PAYMENT_REFUNDED,
+        entityType: "payment",
+        entityId: payment.id,
+        oldValues: { refund_amount: refundedSoFar, status: payment.status },
+        newValues: {
+          order_id: order.id,
+          order_number: order.order_number,
+          refund_id: refund.id,
+          amount: refundAmount,
+          refund_amount: cumulativeRefunded,
+          remaining_after: Math.max(0, paidPaise - cumulativeRefundedPaise) / 100,
+          reason: input.reason ?? null,
+        },
+      },
       req
     );
 
-    return { refund_id: refund.id, amount: refundAmount, status: refund.status, payment: updatedPayment };
+    return {
+      refund_id: refund.id,
+      amount: refundAmount,
+      status: refund.status,
+      order_id: orderId,
+      order_number: order.order_number,
+      remaining_refundable: Math.max(0, paidPaise - cumulativeRefundedPaise) / 100,
+      payment: updatedPayment,
+    };
   },
 
   async resolveOrderContext(orderId: string) {

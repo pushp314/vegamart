@@ -1100,6 +1100,12 @@ export const getDisputesQueue = asyncHandler(async (req: Request, res: Response)
   return sendSuccess(res, data);
 });
 
+export const lookupRefundOrder = asyncHandler(async (req: Request, res: Response) => {
+  const q = String((req.query as Record<string, unknown>).q || "");
+  const data = await adminOrderService.lookupOrderForRefund(q);
+  return sendSuccess(res, data);
+});
+
 export const getStorageHealthMetrics = asyncHandler(async (_req: Request, res: Response) => {
   const data = await getStorageMetrics();
   return sendSuccess(res, data);

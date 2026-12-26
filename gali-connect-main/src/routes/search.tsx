@@ -19,11 +19,11 @@ import { AppHeader } from "@/components/layout/app-header";
 import { ProductCard } from "@/components/marketplace/product-card";
 import {
   ActiveFilterSummary,
-  BudgetFilter,
+  FilterToolbar,
   PRODUCT_SORT_OPTIONS,
-  SortFilter,
   VisualCategoryFilter,
   getSortOptionLabel,
+  isMobileOrElectronicsContext,
 } from "@/components/marketplace/filters";
 import { useLocation } from "@/hooks/use-location";
 import {
@@ -108,18 +108,24 @@ export const Route = createFileRoute("/search")({
   ): {
     q?: string;
     category?: string;
+    min_price?: number;
     max_price?: number;
+    brand?: string;
     sort?: string;
     veg_only?: boolean;
     page?: number;
   } => {
+    const rawMin = search.min_price !== undefined ? Number(search.min_price) : NaN;
     const rawMax = search.max_price !== undefined ? Number(search.max_price) : NaN;
     const rawPage = search.page !== undefined ? Number(search.page) : NaN;
     const rawSort = typeof search.sort === "string" ? search.sort : undefined;
+    const rawBrand = typeof search.brand === "string" ? search.brand.trim() : "";
     return {
       q: typeof search.q === "string" ? search.q : undefined,
       category: typeof search.category === "string" ? search.category : undefined,
+      min_price: Number.isFinite(rawMin) && rawMin >= 0 ? Math.round(rawMin) : undefined,
       max_price: Number.isFinite(rawMax) && rawMax > 0 ? Math.round(rawMax) : undefined,
+      brand: rawBrand || undefined,
       sort: rawSort && VALID_PRODUCT_SORTS.has(rawSort) ? rawSort : undefined,
       veg_only: search.veg_only === true || search.veg_only === "true" ? true : undefined,
       page: Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : undefined,
@@ -133,7 +139,9 @@ function SearchPage() {
   const {
     q: initialQ,
     category,
+    min_price: minPriceParam,
     max_price: maxPriceParam,
+    brand: brandParam,
     sort: sortParam,
     veg_only: vegOnlyParam,
     page: pageParam,
@@ -145,7 +153,9 @@ function SearchPage() {
   const { selectedCity, activeAddress } = useLocation();
 
   const currentPage = pageParam ?? 1;
+  const minPrice = minPriceParam ?? null;
   const maxPrice = maxPriceParam ?? null;
+  const activeBrand = brandParam ?? null;
   const activeSort = sortParam ?? "relevance";
   const vegOnly = Boolean(vegOnlyParam);
 
@@ -158,7 +168,9 @@ function SearchPage() {
     (updates: {
       q?: string;
       category?: string;
+      min_price?: number;
       max_price?: number;
+      brand?: string;
       sort?: string;
       veg_only?: boolean;
       page?: number;
@@ -226,7 +238,13 @@ function SearchPage() {
   }, [locationKey, currentPage, setSearch]);
 
   const hasQuery = debounced.length > 0;
-  const hasFilters = Boolean(activeCategory) || maxPrice !== null || activeSort !== "relevance" || vegOnly;
+  const hasFilters =
+    Boolean(activeCategory) ||
+    Boolean(activeBrand) ||
+    minPrice !== null ||
+    maxPrice !== null ||
+    activeSort !== "relevance" ||
+    vegOnly;
   const hasActiveSearchOrFilter = hasQuery || hasFilters;
 
   const { data: pRes, isLoading: loadingProducts } = useQuery({
@@ -235,7 +253,9 @@ function SearchPage() {
       "search",
       debounced,
       activeCategory?.id || "all",
+      minPrice ?? "any",
       maxPrice ?? "any",
+      activeBrand || "all",
       activeSort,
       vegOnly ? "veg" : "all",
       locationKey,
@@ -248,7 +268,9 @@ function SearchPage() {
       });
       if (debounced) params.set("q", debounced);
       if (activeCategory) params.set("vendor_category_id", activeCategory.id);
+      if (minPrice !== null) params.set("min_price", String(minPrice));
       if (maxPrice !== null) params.set("max_price", String(maxPrice));
+      if (activeBrand) params.set("brand", activeBrand);
       if (activeSort !== "relevance") params.set("sort", activeSort);
       if (vegOnly) params.set("is_vegetarian", "true");
       if (hasCoords) {
@@ -344,13 +366,27 @@ function SearchPage() {
     setSearch({ q: t, page: undefined });
   };
 
+  const isElectronicsMode = useMemo(
+    () =>
+      isMobileOrElectronicsContext({
+        categoryName: activeCategory?.name,
+        categorySlug: activeCategory?.slug,
+        searchQuery: debounced,
+        activeBrand,
+        productNames: productResults.map((p) => p.name),
+      }),
+    [activeCategory?.name, activeCategory?.slug, debounced, activeBrand, productResults],
+  );
+
   const resetAllFilters = () => {
     setQ("");
     setDebounced("");
     setSearch({
       q: undefined,
       category: undefined,
+      min_price: undefined,
       max_price: undefined,
+      brand: undefined,
       sort: undefined,
       veg_only: undefined,
       page: undefined,
@@ -402,14 +438,22 @@ function SearchPage() {
           )}
         </form>
 
-        {/* Visual Categories & Budget Filter */}
+        {/* Visual Categories & Filter Toolbar */}
         <VisualCategoryFilter
           title="Categories"
           items={topLevelCategories}
           selectedId={activeCategory?.id ?? null}
-          onSelect={(_, item) =>
-            setSearch({ category: item ? item.name : undefined, page: undefined })
-          }
+          onSelect={(_, item) => {
+            const nextElectronics = item
+              ? isMobileOrElectronicsContext({ categoryName: item.name, categorySlug: item.slug })
+              : false;
+            setSearch({
+              category: item ? item.name : undefined,
+              brand: nextElectronics ? activeBrand ?? undefined : undefined,
+              veg_only: nextElectronics ? undefined : vegOnly ? true : undefined,
+              page: undefined,
+            });
+          }}
           seeAllLabel="See All"
           seeAllTo="/categories/$categorySlug"
           seeAllParams={{ categorySlug: "all" }}
@@ -417,12 +461,21 @@ function SearchPage() {
           isLoading={catsLoading}
         />
 
-        <BudgetFilter
+        <FilterToolbar
+          minPrice={minPrice}
           maxPrice={maxPrice}
-          onChange={(next) => setSearch({ max_price: next ?? undefined, page: undefined })}
-        />
-
-        <SortFilter
+          onPriceRangeChange={(nextMin, nextMax) =>
+            setSearch({
+              min_price: nextMin ?? undefined,
+              max_price: nextMax ?? undefined,
+              page: undefined,
+            })
+          }
+          showBrandFilter={isElectronicsMode}
+          brand={activeBrand}
+          onBrandChange={(nextBrand) =>
+            setSearch({ brand: nextBrand ?? undefined, page: undefined })
+          }
           sort={activeSort}
           onSortChange={(next) =>
             setSearch({ sort: next === "relevance" ? undefined : next, page: undefined })
@@ -431,13 +484,23 @@ function SearchPage() {
           onVegOnlyChange={(next) =>
             setSearch({ veg_only: next ? true : undefined, page: undefined })
           }
+          isElectronicsMode={isElectronicsMode}
+          hasActiveFilters={hasActiveSearchOrFilter}
+          onClearAll={resetAllFilters}
         />
 
         <ActiveFilterSummary
           categoryName={activeCategory?.name}
-          onClearCategory={() => setSearch({ category: undefined, page: undefined })}
+          onClearCategory={() =>
+            setSearch({ category: undefined, brand: undefined, page: undefined })
+          }
+          brand={activeBrand}
+          onClearBrand={() => setSearch({ brand: undefined, page: undefined })}
+          minPrice={minPrice}
           maxPrice={maxPrice}
-          onClearBudget={() => setSearch({ max_price: undefined, page: undefined })}
+          onClearBudget={() =>
+            setSearch({ min_price: undefined, max_price: undefined, page: undefined })
+          }
           sortLabel={getSortOptionLabel(activeSort)}
           onClearSort={() => setSearch({ sort: undefined, page: undefined })}
           vegOnly={vegOnly}

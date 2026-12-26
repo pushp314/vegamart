@@ -447,6 +447,98 @@ export async function findByOrderNumber(orderNumber: string): Promise<OrderRow |
   return row ? (row as unknown as OrderRow) : null;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function findByIdentifier(
+  rawIdentifier: string,
+): Promise<{
+  order: OrderDetail | null;
+  siblingOrders: Array<{ id: string; order_number: string; invoice_number: string | null; total: number; status: string }>;
+  matchType: "order_id" | "order_number" | "invoice_number" | "master_order" | null;
+}> {
+  const cleaned = rawIdentifier.trim().replace(/^#/, "");
+  if (!cleaned) {
+    return { order: null, siblingOrders: [], matchType: null };
+  }
+
+  if (UUID_PATTERN.test(cleaned)) {
+    const byId = await findById(cleaned);
+    if (byId) {
+      return { order: byId, siblingOrders: [], matchType: "order_id" };
+    }
+    const masterById = await prisma.masterOrder.findUnique({
+      where: { id: cleaned },
+      select: {
+        id: true,
+        orders: {
+          where: { deleted_at: null },
+          select: { id: true, order_number: true, invoice_number: true, total: true, status: true },
+          orderBy: { created_at: "asc" },
+        },
+      },
+    });
+    if (masterById && masterById.orders.length > 0) {
+      const first = await findById(masterById.orders[0]!.id);
+      return {
+        order: first,
+        siblingOrders: masterById.orders.map((o) => ({
+          id: o.id,
+          order_number: o.order_number,
+          invoice_number: o.invoice_number,
+          total: Number(o.total),
+          status: o.status,
+        })),
+        matchType: "master_order",
+      };
+    }
+    return { order: null, siblingOrders: [], matchType: null };
+  }
+
+  const byOrderNumber = await prisma.order.findFirst({
+    where: { order_number: { equals: cleaned, mode: "insensitive" }, deleted_at: null },
+    select: detailSelect,
+  });
+  if (byOrderNumber) {
+    return { order: mapOrderDetail(byOrderNumber), siblingOrders: [], matchType: "order_number" };
+  }
+
+  const byInvoice = await prisma.order.findFirst({
+    where: { invoice_number: { equals: cleaned, mode: "insensitive" }, deleted_at: null },
+    select: detailSelect,
+  });
+  if (byInvoice) {
+    return { order: mapOrderDetail(byInvoice), siblingOrders: [], matchType: "invoice_number" };
+  }
+
+  const byMasterNumber = await prisma.masterOrder.findFirst({
+    where: { order_number: { equals: cleaned, mode: "insensitive" } },
+    select: {
+      id: true,
+      orders: {
+        where: { deleted_at: null },
+        select: { id: true, order_number: true, invoice_number: true, total: true, status: true },
+        orderBy: { created_at: "asc" },
+      },
+    },
+  });
+  if (byMasterNumber && byMasterNumber.orders.length > 0) {
+    const first = await findById(byMasterNumber.orders[0]!.id);
+    return {
+      order: first,
+      siblingOrders: byMasterNumber.orders.map((o) => ({
+        id: o.id,
+        order_number: o.order_number,
+        invoice_number: o.invoice_number,
+        total: Number(o.total),
+        status: o.status,
+      })),
+      matchType: "master_order",
+    };
+  }
+
+  return { order: null, siblingOrders: [], matchType: null };
+}
+
 export interface OrderListFilter {
   userId?: string;
   vendorId?: string;
