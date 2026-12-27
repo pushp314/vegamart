@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-27  
 **Branch:** `main`  
-**Baseline Commit:** `9fd02ee` (includes prior in-house rider tracking fixes on top of `8f9b5ae`)  
-**Status:** Local fixes implemented and verified. **Not committed, not pushed, not merged, not deployed.**
+**Baseline Commit:** `b1d7b18` (VEGAMART-024 core routing fixes committed on top of `9fd02ee` and `8f9b5ae`)  
+**Status:** Local follow-up UI fixes implemented and verified (uncommitted edits on `orders.$orderId.track.tsx` and `OrderLiveTrackingMap.tsx`). **Not pushed, merged, or deployed in this turn.**
 
 ---
 
@@ -53,8 +53,8 @@
 | `backend/src/modules/tracking/tracking.service.ts` | Preserved `provider`, `routeType`, `isVerifiedRoad`, and `isApproximate` in cached `roadRoute` and snapshot `route` response (100% additive). |
 | `gali-connect-main/src/lib/api.ts` | Allowed optional `options?: Omit<RequestInit, "method">` on `api.get<T>` (backward compatible) so callers can pass `AbortSignal`. |
 | `gali-connect-main/src/lib/road-routing.ts` | Added additive `RoadRoute` metadata, `FetchRoadRouteOptions` (`signal`, `forceRefresh`), `clearRoadRouteCache()`, linked timeout+caller `AbortController`, finite coordinate validation, backend `provider`/`isVerifiedRoad` checks (ignoring Haversine fallbacks so OSRM mirrors run), deduplicated mirrors, relaxed rural detour handling matching backend, and explicit `routeType: "unavailable"` return with empty coordinates + approximate metrics (never cached). |
-| `gali-connect-main/src/routes/orders.$orderId.track.tsx` | Added full customer GPS state (`accuracy`, `ts`, `status`: `idle\|locating\|active\|stale\|denied\|unavailable`, `error`), `visibilitychange` foreground re-fix, `>45s` stale detection, Refresh trigger wired to GPS + tracking query, fixed `trackingData` `useEffect` deps, ignored rider `location_update` WS messages during self-pickup (while keeping `order_status_update`), labeled direct distance explicitly as approx., suppressed `inHouseRider` on self-pickup, and passed truthful GPS/route props to `OrderLiveTrackingMap`. (`store.$vendorSlug.orders.$orderId.track.tsx` automatically inherits these fixes.) |
-| `gali-connect-main/src/components/orders/OrderLiveTrackingMap.tsx` | Added additive `routeProvider`, `routeType`, `routeIsVerified`, `gpsStatus` props and `data-route-status`/`data-gps-status` attributes. Fixed `MapBoundsController` to distinguish programmatic `fitBounds`/`setView` from manual drag/zoom (`+/-` buttons, pinch, wheel). Accepted verified `>=2`-point road routes (removed `>3` gate). Added `AbortController`, monotonic request ID, `25m` jitter threshold, and Refresh route retry. Fixed `autoFollow` and `Recenter` for both customer (self-pickup) and rider (delivery). Separated self-pickup blue road route from emerald delivery polylines. Made header badge, title, timestamp, and accuracy truthful per participant; hid rider-only UI during self-pickup. Added clear `"Road route unavailable"` strip above map canvas (no overlap with zoom controls or markers) and preserved Walk/Drive Google Maps links. |
+| `gali-connect-main/src/routes/orders.$orderId.track.tsx` | Added full customer GPS state (`accuracy`, `ts`, `status`: `idle\|locating\|active\|stale\|denied\|unavailable`, `error`), `visibilitychange` foreground re-fix, `>45s` stale detection, Refresh trigger wired to GPS + tracking query, fixed `trackingData` `useEffect` deps, ignored rider `location_update` WS messages during self-pickup (while keeping `order_status_update`), labeled direct distance explicitly as approx., suppressed `inHouseRider` on self-pickup, hid the `"Delivery Instructions for Rider"` card in self-pickup mode, updated OTP copy to `"Pickup Verification"` / `"Secure Pickup OTP"` for self-pickup, and passed truthful GPS/route props to `OrderLiveTrackingMap`. (`store.$vendorSlug.orders.$orderId.track.tsx` automatically inherits these fixes.) |
+| `gali-connect-main/src/components/orders/OrderLiveTrackingMap.tsx` | Added additive `routeProvider`, `routeType`, `routeIsVerified`, `gpsStatus` props and `data-route-status`/`data-gps-status` attributes. Fixed `MapBoundsController` to distinguish programmatic `fitBounds`/`setView` from manual drag/zoom (`+/-` buttons, pinch, wheel). Accepted verified `>=2`-point road routes (removed `>3` gate). Added `AbortController`, monotonic request ID, `25m` jitter threshold, and Refresh route retry. Fixed `autoFollow` and `Recenter` for both customer (self-pickup) and rider (delivery). Separated self-pickup blue road route from emerald delivery polylines. Made header badge, title, timestamp, and accuracy truthful per participant; hid rider-only UI during self-pickup; added `flex-wrap` to header action buttons so `Recenter` never clips on `390px` mobile. Added clear `"Road route unavailable"` strip above map canvas (no overlap with zoom controls or markers) and preserved Walk/Drive Google Maps links. |
 | `backend/tests/unit/vegamart024-routing.test.ts` | New 12-test Jest suite covering `OsrmRouteProvider`, `RoutingService` fallback chain/caching, and `location.controller` `getDirections`. |
 
 *Note:* Previously committed in-house rider fixes at `9fd02ee` (`delivery.controller.ts`, `delivery.service.ts`, `delivery.service.test.ts`) were preserved intact and verified in the full regression suite.
@@ -87,16 +87,17 @@
 | Backend full Jest regression suite (`npx jest --runInBand --silent --detectOpenHandles`, no `--forceExit`) | **PASS** | 93/93 suites, 869/869 tests passed in 38.7 s |
 | Frontend `road-routing.ts` unit tests (`test_road_routing.ts` compiled with `tsc` + mocked `@/lib/api` & `fetch`) | **PASS** | 8/8 passed (2-pt road, backend Haversine fallback to OSRM, 3.1x rural detour, all-fail unavailable not cached, `AbortSignal`, doorstep `<45m`, polyline snap, invalid coords) |
 | Playwright E2E — Self-pickup 2-pt verified road route without rider | **PASS** | `blue_paths=2`, `gps_status=active`, screenshot visually inspected |
-| Playwright E2E — Self-pickup hides rider-only chrome | **PASS** | No `"Awaiting GPS"`, `"Waiting for rider signal"`, `"Chime On"`, or `"Call Rider"` |
+| Playwright E2E — Self-pickup hides rider chrome, rider instructions, and shows Pickup OTP | **PASS** | No `"Awaiting GPS"`, `"Waiting for rider signal"`, `"Chime On"`, `"Call Rider"`, `"Delivery Instructions for Rider"`, or `"Secure Delivery OTP"`; `"Secure Pickup OTP"` visible |
+| Playwright E2E — GPS jitter `<25m` throttles duplicate `/locations/directions` calls | **PASS** | `directions_before=1`, `directions_after=1` across 3 jitter updates |
 | Playwright E2E — Manual zoom preserved across repeated GPS updates (`+` twice, then 3 shifts `>30m`) | **PASS** | `scale_before=65536`, `scale_after=65536` |
-| Playwright E2E — Follow and Recenter toggles | **PASS** | `following=1`, reset to `Follow` on Recenter |
+| Playwright E2E — Follow mode pans map to customer in self-pickup and Recenter resets | **PASS** | `following=1`, `reset=1`, `panned=True` |
 | Playwright E2E — Backend Haversine fallback triggers client OSRM mirror route | **PASS** | `blue_paths=2` |
 | Playwright E2E — All providers failing shows unavailable banner without fake road line | **PASS** | `blue_paths=0`, banner visible above map (no zoom overlap — visually inspected), Walk & Drive links intact |
 | Playwright E2E — GPS permission denied (`code: 1`) | **PASS** | `"GPS DENIED"` and `"LOCATION ACCESS BLOCKED"` rendered — visually inspected |
 | Playwright E2E — GPS unavailable (`code: 2`) | **PASS** | `"GPS UNAVAILABLE"` rendered |
 | Playwright E2E — GPS stale (`>45s` old timestamp) | **PASS** | `"SIGNAL STALE"` and `"LOCATION SIGNAL PAUSED"` rendered |
-| Playwright E2E — Delivery order with rider + 2-pt verified backend route | **PASS** | `green_paths=1`, `"60 FPS LIVE"`, rider card rendered — visually inspected |
-| Playwright E2E — Personal Store `/store/test-shop/orders/ord-self-1/track` on mobile `390×844` | **PASS** | `blue_paths=2`, `overflow=False` (note: captured PNG snapped during initial launch splash fade; DOM checks passed) |
+| Playwright E2E — Delivery order with rider + 2-pt verified backend route + rider instructions | **PASS** | `green_paths=1`, `"60 FPS LIVE"`, rider card, `"Delivery Instructions for Rider"`, `"Secure Delivery OTP"` rendered — visually inspected |
+| Playwright E2E — Personal Store `/store/test-shop/orders/ord-self-1/track` on mobile `390×844` | **PASS** | `blue_paths=2`, `overflow=False`, post-splash screenshot visually inspected with wrapped header controls |
 | Live physical Android device GPS/routing verification | **NOT TESTED** | No physical Android device attached |
 | Live physical iOS Safari / PWA GPS/routing verification | **NOT TESTED** | No physical iOS device attached |
 | Live production OSM/OSRM mirror reachability from VPS | **NOT TESTED** | VPS/network calls prohibited during local verification |
@@ -122,9 +123,8 @@
 
 1. **Free public routing server availability:** Without a paid API key (`GOOGLE_DIRECTIONS_API_KEY` or `ORS_API_KEY`), routing depends on free public OSM/OSRM servers (`router.project-osrm.org`, `routing.openstreetmap.de`). Rate limits or temporary outages can still trigger the graceful `"Road route unavailable"` banner (with Walk/Drive Google Maps links always available).
 2. **Straight-line fallback in self-pickup summary card:** The purple self-pickup card badge displays approximate direct distance (`~X m direct (approx.)`) computed from live GPS + store coordinates, while the map card displays verified road distance/ETA once routing succeeds.
-3. **Unrelated UI notes observed (intentionally left out of scope):**
-   - The `"Delivery Instructions for Rider"` section below the map still appears on `orders.$orderId.track.tsx` for self-pickup orders.
-   - `MapLayerToggle` (`z-[400]`) briefly appeared above the fading initial launch splash screen during the mobile `390×844` Playwright capture.
+3. **Unrelated UI note observed (intentionally left out of scope):**
+   - `MapLayerToggle` (`z-[400]`) briefly appears above the fading initial launch splash screen during cold mobile loads.
 4. **Physical device testing:** Browser-emulated geolocation and mocked routing responses passed, but real Android Chrome, Android installed PWA, iOS Safari, and iOS Home Screen PWA GPS behavior must be verified manually before/after release.
 
 ---

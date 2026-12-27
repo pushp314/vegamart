@@ -1185,14 +1185,20 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <span className="px-2.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 font-extrabold text-[10px] uppercase tracking-wider border border-rose-500/25">
-                      {isMultiStore ? "Multi-Store Order OTP" : "Delivery Verification"}
+                      {isStorePickup
+                        ? "Pickup Verification"
+                        : isMultiStore
+                        ? "Multi-Store Order OTP"
+                        : "Delivery Verification"}
                     </span>
                   </div>
                   <h3 className="font-display font-black text-base text-rose-600">
-                    Secure Delivery OTP
+                    {isStorePickup ? "Secure Pickup OTP" : "Secure Delivery OTP"}
                   </h3>
                   <p className="text-xs text-muted-foreground max-w-sm leading-relaxed">
-                    {isMultiStore
+                    {isStorePickup
+                      ? "Show this 6-digit code at the store counter when collecting your packed items."
+                      : isMultiStore
                       ? "Share this single OTP with the delivery partner when they arrive with items from all stores. Only share after receiving your items."
                       : "Share this 6-digit OTP with your delivery partner when they arrive. Do not share before receiving your items."}
                   </p>
@@ -1456,7 +1462,8 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
               </Suspense>
             )}
 
-            {/* Customer Delivery Instructions Chips */}
+            {/* Customer Delivery Instructions Chips (delivery orders only) */}
+            {!isStorePickup && (
             <div className="rounded-3xl border bg-card p-5 sm:p-6 shadow-soft space-y-3.5">
               <div className="flex items-center justify-between">
                 <div>
@@ -1523,6 +1530,7 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
                 </div>
               )}
             </div>
+            )}
 
             {/* Status Timeline */}
             <div className="rounded-3xl border bg-card p-6 shadow-soft space-y-4">

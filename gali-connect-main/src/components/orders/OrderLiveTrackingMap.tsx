@@ -1332,7 +1332,7 @@ export function OrderLiveTrackingMap({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {!isSelfPickup && googleMapsDirectionsUrl && (
             <a
               href={googleMapsDirectionsUrl}
