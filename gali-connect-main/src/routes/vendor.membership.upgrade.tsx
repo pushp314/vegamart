@@ -101,6 +101,7 @@ function VendorMembershipUpgrade() {
   const membership = membershipRes?.data as Membership | undefined;
   const currentPlanId = membership?.plan?.id;
   const currentPlanName = membership?.plan?.name ?? "Free Starter";
+  const isCurrentExpired = Boolean(membership?.is_expired);
 
   const { data: plansRes, isLoading: plansLoading } = useQuery({
     queryKey: ["membershipPlans"],
@@ -259,6 +260,8 @@ function VendorMembershipUpgrade() {
           {plans.map((plan) => {
             const isCurrent = plan.id === currentPlanId;
             const isFreePlan = Number(plan.price) === 0;
+            const isCurrentActive = isCurrent && !isCurrentExpired;
+            const isRenewable = isCurrent && isCurrentExpired && !isFreePlan;
             const price = Number(plan.price);
             const highlight = !isCurrent && plan.includes_sponsorship;
 
@@ -267,23 +270,27 @@ function VendorMembershipUpgrade() {
                 key={plan.id}
                 className={cn(
                   "relative flex flex-col rounded-3xl border bg-card p-7 transition-all duration-300",
-                  isCurrent
-                    ? "border-emerald-500 shadow-2xl ring-2 ring-emerald-500/20"
-                    : highlight
-                      ? "border-amber-400/80 shadow-2xl shadow-amber-500/10 hover:-translate-y-1.5 bg-gradient-to-b from-amber-500/5 via-card to-card"
-                      : "border-border hover:shadow-xl hover:-translate-y-1",
+                  isRenewable
+                    ? "border-rose-500/70 shadow-2xl ring-2 ring-rose-500/20"
+                    : isCurrentActive
+                      ? "border-emerald-500 shadow-2xl ring-2 ring-emerald-500/20"
+                      : highlight
+                        ? "border-amber-400/80 shadow-2xl shadow-amber-500/10 hover:-translate-y-1.5 bg-gradient-to-b from-amber-500/5 via-card to-card"
+                        : "border-border hover:shadow-xl hover:-translate-y-1",
                 )}
               >
                 {(isCurrent || highlight) && (
                   <span
                     className={cn(
                       "absolute -top-3 left-1/2 -translate-x-1/2 rounded-full px-4 py-1 text-[10px] font-black uppercase tracking-wider shadow-md",
-                      isCurrent
-                        ? "bg-emerald-500 text-white"
-                        : "bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950",
+                      isRenewable
+                        ? "bg-rose-600 text-white"
+                        : isCurrentActive
+                          ? "bg-emerald-500 text-white"
+                          : "bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950",
                     )}
                   >
-                    {isCurrent ? "Current Plan" : "Most Popular"}
+                    {isRenewable ? "Expired — Renew" : isCurrentActive ? "Current Plan" : isCurrent ? "Current Plan" : "Most Popular"}
                   </span>
                 )}
 
@@ -353,17 +360,21 @@ function VendorMembershipUpgrade() {
                 {/* CTA */}
                 <Button
                   onClick={() => setConfirmPlan(plan)}
-                  disabled={isCurrent || purchaseMutation.isPending}
+                  disabled={isCurrentActive || purchaseMutation.isPending}
                   className={cn(
                     "mt-auto w-full h-12 rounded-2xl text-xs font-bold uppercase tracking-wider",
-                    isCurrent
+                    isCurrentActive
                       ? "cursor-default bg-muted text-muted-foreground border border-border hover:bg-muted"
-                      : highlight
+                      : isRenewable || highlight
                         ? "bg-gradient-to-r from-amber-400 via-amber-500 to-amber-600 text-slate-950 hover:from-amber-400/95 hover:to-amber-600/95 shadow-lg shadow-amber-500/20"
                         : "bg-slate-900 text-white hover:bg-slate-800 shadow-md",
                   )}
                 >
-                  {isCurrent ? (
+                  {isRenewable ? (
+                    <>
+                      Renew {plan.name} <ArrowRight className="h-4 w-4" />
+                    </>
+                  ) : isCurrentActive ? (
                     "Current Plan"
                   ) : isFreePlan ? (
                     "Switch to Basic"

@@ -277,7 +277,11 @@ function VendorMembershipIndex() {
                           "bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 hover:from-amber-400/90 hover:to-amber-500/90",
                       )}
                     >
-                      {isFree ? "Upgrade Plan" : "Change Plan"}
+                      {membership?.is_expired && isPaidPlan
+                        ? "Renew Plan"
+                        : isFree
+                          ? "Upgrade Plan"
+                          : "Change Plan"}
                       <ArrowRight className="h-4 w-4" />
                     </Button>
                   </Link>
