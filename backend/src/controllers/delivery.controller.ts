@@ -284,12 +284,14 @@ export const listMyCashSettlements = asyncHandler(async (req: Request, res: Resp
 
 export const updateOrderRiderLocation = asyncHandler(async (req: Request, res: Response) => {
   const orderId = req.params.id as string;
-  const { latitude, longitude, heading, speed } = req.body;
+  const { lat, lng, latitude, longitude, heading, speed } = req.body;
+  const resolvedLat = lat ?? latitude;
+  const resolvedLng = lng ?? longitude;
   const result = await deliveryService.updateOrderRiderLocation(
     orderId,
     {
-      latitude: Number(latitude),
-      longitude: Number(longitude),
+      latitude: Number(resolvedLat),
+      longitude: Number(resolvedLng),
       heading: heading != null ? Number(heading) : undefined,
       speed: speed != null ? Number(speed) : undefined,
     },

@@ -61,6 +61,7 @@ jest.mock("../../src/realtime/realtime", () => ({
   realtime: {
     publishOrderStatus: jest.fn(),
     publishOrderLocation: jest.fn(),
+    publishTrackingUpdate: jest.fn(),
     publishDeliveryAssigned: jest.fn(),
   },
 }));
@@ -626,6 +627,66 @@ describe("delivery service - delivery completion", () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]!.id).toBe("o-partner");
       expect(rows[0]!.order_number).toBe("VM-PARTNER");
+    });
+  });
+
+  describe("updateOrderRiderLocation", () => {
+    it("rejects NaN coordinates before touching deliveryTracking or broadcasting", async () => {
+      db.order.findUnique.mockResolvedValue({
+        id: "ord-rider-1",
+        master_order_id: "mo-rider-1",
+        status: "OUT_FOR_DELIVERY",
+        vendor_id: "v1",
+      });
+
+      await expect(
+        deliveryService.updateOrderRiderLocation(
+          "ord-rider-1",
+          { latitude: Number.NaN, longitude: Number.NaN },
+          { riderOrderId: "ord-rider-1" }
+        )
+      ).rejects.toMatchObject({ statusCode: 400, code: "INVALID_COORDINATES" });
+
+      expect(db.deliveryTracking.upsert).not.toHaveBeenCalled();
+      expect(realtime.publishTrackingUpdate).not.toHaveBeenCalled();
+    });
+
+    it("publishes canonical WS payload (lat/lng/snappedLat/snappedLng/speedKmh/ts) once", async () => {
+      db.order.findUnique.mockResolvedValue({
+        id: "ord-rider-1",
+        master_order_id: "mo-rider-1",
+        status: "OUT_FOR_DELIVERY",
+        vendor_id: "v1",
+      });
+
+      const res = await deliveryService.updateOrderRiderLocation(
+        "ord-rider-1",
+        { latitude: 21.2514, longitude: 81.6296, heading: 90, speed: 24 },
+        { riderOrderId: "ord-rider-1" }
+      );
+
+      expect(res).toEqual({ success: true });
+      expect(db.deliveryTracking.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { order_id: "ord-rider-1" },
+          update: { driver_lat: 21.2514, driver_lng: 81.6296 },
+        })
+      );
+      expect(realtime.publishOrderLocation).not.toHaveBeenCalled();
+      expect(realtime.publishTrackingUpdate).toHaveBeenCalledWith(
+        "mo-rider-1",
+        expect.objectContaining({
+          lat: 21.2514,
+          lng: 81.6296,
+          snappedLat: 21.2514,
+          snappedLng: 81.6296,
+          heading: 90,
+          speedKmh: 24,
+          is_live: true,
+          isLive: true,
+          ts: expect.any(Number),
+        })
+      );
     });
   });
 });

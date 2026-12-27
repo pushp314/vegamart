@@ -2590,6 +2590,12 @@ export const deliveryService = {
       return { success: false, message: "Order is already completed or cancelled." };
     }
 
+    if (!Number.isFinite(location.latitude) || !Number.isFinite(location.longitude)) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Valid lat and lng coordinates are required.", {
+        code: "INVALID_COORDINATES",
+      });
+    }
+
     const targetOrderId = order.id;
 
     // Update deliveryTracking
@@ -2610,16 +2616,19 @@ export const deliveryService = {
     // Deduct credit for in-house rider tracking (idempotent)
     trackingCreditService.deductCreditForOrder(order.master_order_id || targetOrderId).catch(() => {});
 
-    // Record location in tracking service & realtime
+    // Record location in tracking service & realtime (using the canonical WS payload shape
+    // consumed by orders.$orderId.track.tsx: lat, lng, snappedLat, snappedLng, heading, speedKmh, ts)
     try {
-      realtime.publishOrderLocation(order.master_order_id || targetOrderId, location.latitude, location.longitude);
-      realtime.publishTrackingUpdate(order.master_order_id || targetOrderId, {
-        current_lat: location.latitude,
-        current_lng: location.longitude,
-        snapped_lat: location.latitude,
-        snapped_lng: location.longitude,
+      const roomId = order.master_order_id || targetOrderId;
+      const now = Date.now();
+      realtime.publishTrackingUpdate(roomId, {
+        lat: location.latitude,
+        lng: location.longitude,
+        snappedLat: location.latitude,
+        snappedLng: location.longitude,
         heading: location.heading ?? null,
-        speed_kmh: location.speed ?? null,
+        speedKmh: location.speed ?? null,
+        ts: now,
         is_live: true,
         isLive: true,
       });
