@@ -626,7 +626,7 @@ function Hero() {
     <section className="pt-4 md:pt-8">
       <Carousel className="relative group" setApi={setApiCarousel}>
         <CarouselContent>
-          {slides.map((slide) => {
+          {slides.map((slide, slideIdx) => {
             const hasText = Boolean(
               (slide.title && slide.title.trim().length > 0) ||
               (slide.subtitle && slide.subtitle.trim().length > 0) ||
@@ -660,6 +660,9 @@ function Hero() {
                             <img
                               src={slide.image_url}
                               alt={slide.title || "Vegamart banner"}
+                              loading={slideIdx === 0 ? "eager" : "lazy"}
+                              decoding={slideIdx === 0 ? "sync" : "async"}
+                              fetchPriority={slideIdx === 0 ? "high" : "low"}
                               className="absolute inset-0 w-full h-full object-cover z-0 opacity-70"
                             />
                             <div className="absolute inset-0 bg-gradient-to-r from-emerald-950/90 via-black/50 to-transparent z-0 pointer-events-none" />
@@ -734,6 +737,8 @@ function Hero() {
                           src={slide.image_url}
                           alt=""
                           aria-hidden="true"
+                          loading={slideIdx === 0 ? "eager" : "lazy"}
+                          decoding="async"
                           className="absolute inset-0 w-full h-full object-cover blur-2xl scale-125 opacity-25 pointer-events-none"
                         />
                         {/* The Main Banner: 100% full image visible, centered in middle, fitting the box */}
@@ -741,7 +746,9 @@ function Hero() {
                           src={slide.image_url}
                           alt={slide.title || "Vegamart promotional banner"}
                           className="relative w-full h-auto max-h-[190px] sm:max-h-[250px] md:max-h-[320px] object-contain object-center z-0 block mx-auto transition-transform duration-300"
-                          loading="eager"
+                          loading={slideIdx === 0 ? "eager" : "lazy"}
+                          decoding={slideIdx === 0 ? "sync" : "async"}
+                          fetchPriority={slideIdx === 0 ? "high" : "low"}
                         />
                       </div>
                     ) : (
@@ -870,7 +877,7 @@ function FeaturedProducts({ defaultAddress }: { defaultAddress?: any }) {
             >
               <div className="aspect-square w-full bg-muted relative overflow-hidden">
                 {image ? (
-                  <img src={image} alt={product.name} className="w-full h-full object-cover" />
+                  <img src={image} alt={product.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
                 ) : (
                   <div className="w-full h-full flex items-center justify-center text-muted-foreground">
                     <Heart className="h-8 w-8" />
@@ -1044,7 +1051,7 @@ function ShopWiseProducts({ defaultAddress }: { defaultAddress?: any }) {
                   className="relative h-14 w-14 md:h-16 md:w-16 shrink-0 overflow-hidden rounded-2xl bg-muted border"
                 >
                   {logo ? (
-                    <img src={logo} alt={v.business_name} className="h-full w-full object-cover" />
+                    <img src={logo} alt={v.business_name} loading="lazy" decoding="async" className="h-full w-full object-cover" />
                   ) : (
                     <span className="grid h-full w-full place-items-center text-muted-foreground">
                       <Store className="h-6 w-6" />
@@ -1219,7 +1226,7 @@ function Categories() {
           >
             <div className="grid aspect-square w-full place-items-center rounded-2xl bg-muted text-muted-foreground overflow-hidden shadow-sm">
               {c.image_url ? (
-                <img src={c.image_url} alt={c.name} className="w-full h-full object-cover" />
+                <img src={c.image_url} alt={c.name} loading="lazy" decoding="async" className="w-full h-full object-cover" />
               ) : c.icon ? (
                 <span className="text-3xl md:text-4xl">{c.icon}</span>
               ) : (
@@ -1362,7 +1369,7 @@ function SponsoredVendors({ defaultAddress }: { defaultAddress?: any }) {
               <div className="flex items-center gap-3">
                 <div className="h-14 w-14 rounded-2xl bg-muted overflow-hidden border border-border shrink-0 group-hover:scale-105 transition-transform">
                   {logo ? (
-                    <img src={logo} alt={v.business_name} className="h-full w-full object-cover" />
+                    <img src={logo} alt={v.business_name} loading="lazy" decoding="async" className="h-full w-full object-cover" />
                   ) : (
                     <div className="h-full w-full grid place-items-center bg-muted p-2">
                       <Logo className="h-full w-full object-contain" />
@@ -1398,7 +1405,7 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
   const { data: res, isLoading } = useQuery({
     queryKey: [
       "vendors",
-      "live",
+      "nearby",
       hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
     ],
     queryFn: async () => {
@@ -1614,7 +1621,7 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
   const { data: res, isLoading } = useQuery({
     queryKey: [
       "vendors",
-      "shops",
+      "nearby",
       hasCoords ? `${defaultAddress?.latitude},${defaultAddress?.longitude}` : defaultAddress?.city,
     ],
     queryFn: async () => {
