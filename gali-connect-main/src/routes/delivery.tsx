@@ -1707,8 +1707,8 @@ function DeliveryDashboard() {
                                 partner.current_lat > 5 &&
                                 partner.current_lng > 60;
 
-                              let rLat = 0;
-                              let rLng = 0;
+                              let rLat: number | null = null;
+                              let rLng: number | null = null;
 
                               if (hasValidRiderCoords) {
                                 rLat = riderCoords.lat;
@@ -1716,15 +1716,6 @@ function DeliveryDashboard() {
                               } else if (hasValidPartnerCoords) {
                                 rLat = partner.current_lat;
                                 rLng = partner.current_lng;
-                              } else if (vLat > 5 && vLng > 60) {
-                                rLat = vLat - 0.003;
-                                rLng = vLng - 0.003;
-                              } else if (cLat > 5 && cLng > 60) {
-                                rLat = cLat - 0.005;
-                                rLng = cLng - 0.005;
-                              } else {
-                                rLat = 21.9588;
-                                rLng = 82.9588;
                               }
 
                               const plan = buildMultiStoreDeliveryPlan(o, riderCoords);
@@ -1733,13 +1724,13 @@ function DeliveryDashboard() {
                               setMapData({
                                 title: isPickupPhase ? plan.activeTarget.title : "Route to Customer Dropoff",
                                 startLocation: {
-                                  lat: rLat,
-                                  lng: rLng,
+                                  lat: rLat ?? NaN,
+                                  lng: rLng ?? NaN,
                                   label: "Your Live Location",
                                 },
                                 endLocation: {
-                                  lat: plan.activeTarget.lat,
-                                  lng: plan.activeTarget.lng,
+                                  lat: plan.activeTarget.lat ?? NaN,
+                                  lng: plan.activeTarget.lng ?? NaN,
                                   label: plan.activeTarget.label,
                                   address: plan.activeTarget.address,
                                 },
@@ -1755,7 +1746,7 @@ function DeliveryDashboard() {
                                     label: w.label,
                                     type: (w.type === "customer" ? "customer" : "store") as any,
                                   })),
-                                directionsUrl: plan.googleMapsActiveUrl,
+                                directionsUrl: plan.googleMapsActiveUrl || null,
                                 orderNumber: o.order_number || o.id?.slice(0, 8),
                                 storeName: plan.activeTarget.label,
                                 customerName: o.user?.name || o.customer?.name || "Customer",
@@ -1781,7 +1772,7 @@ function DeliveryDashboard() {
                                 : "Store Maps"
                               : "Doorstep Maps";
 
-                            return (
+                            return plan.googleMapsActiveUrl ? (
                               <a
                                 href={plan.googleMapsActiveUrl}
                                 target="_blank"
@@ -1796,6 +1787,14 @@ function DeliveryDashboard() {
                                 <Navigation className="h-4 w-4" />
                                 <span>{btnLabel}</span>
                               </a>
+                            ) : (
+                              <span
+                                className="px-3.5 py-3 rounded-xl font-bold text-xs bg-amber-100 text-amber-800 flex items-center justify-center gap-1.5 shrink-0"
+                                title="Destination coordinates unavailable"
+                              >
+                                <MapPin className="h-3.5 w-3.5" />
+                                <span>Location Unavailable</span>
+                              </span>
                             );
                           })()}
                         </div>

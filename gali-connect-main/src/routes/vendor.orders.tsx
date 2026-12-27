@@ -666,16 +666,27 @@ function VendorOrdersPage() {
                               <MapPin className="h-3 w-3 text-emerald-600" />
                               {o.address.label || "Delivery Destination"}
                             </p>
-                            {o.address.latitude && o.address.longitude && (
-                              <a
-                                href={`https://www.google.com/maps/search/?api=1&query=${o.address.latitude},${o.address.longitude}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-[10px] text-emerald-700 hover:underline flex items-center gap-0.5 font-bold"
-                              >
-                                <ExternalLink className="h-2.5 w-2.5" /> Map
-                              </a>
-                            )}
+                            {(() => {
+                              const rawLat = o.customer_lat ?? o.address.latitude;
+                              const rawLng = o.customer_lng ?? o.address.longitude;
+                              const lat = rawLat != null && rawLat !== "" ? Number(rawLat) : NaN;
+                              const lng = rawLng != null && rawLng !== "" ? Number(rawLng) : NaN;
+                              const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180 && !(lat === 0 && lng === 0);
+                              const isSnapshot = o.customer_lat != null && o.customer_lng != null;
+                              return hasCoords ? (
+                                <a
+                                  href={`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[10px] text-emerald-700 hover:underline flex items-center gap-0.5 font-bold"
+                                  title={isSnapshot ? "Confirmed order destination pin" : "Legacy saved address pin (unverified)"}
+                                >
+                                  <ExternalLink className="h-2.5 w-2.5" /> {isSnapshot ? "Map" : "Map (legacy)"}
+                                </a>
+                              ) : (
+                                <span className="text-[10px] font-bold text-amber-700">No GPS pin</span>
+                              );
+                            })()}
                           </div>
                           <p className="text-foreground font-medium leading-snug">
                             {o.address.full_address}

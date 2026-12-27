@@ -1871,8 +1871,48 @@ export const deliveryService = {
     // M-09: Never expose customer PII or exact doorstep coordinates/address to unassigned delivery partners.
     const customerPhone = isUnassignedRider ? null : (address?.phone || customer?.phone || null);
     const customerName = isUnassignedRider ? "Customer" : (customer?.name || "Customer");
-    
+
     const firstOrder = masterOrder.orders[0];
+    // Resolve immutable canonical order destination snapshot FIRST; fall back to saved address only for legacy orders.
+    const snapshotLat = firstOrder?.customer_lat;
+    const snapshotLng = firstOrder?.customer_lng;
+    const hasSnapshotCoords =
+      typeof snapshotLat === "number" &&
+      typeof snapshotLng === "number" &&
+      Number.isFinite(snapshotLat) &&
+      Number.isFinite(snapshotLng) &&
+      snapshotLat >= -90 &&
+      snapshotLat <= 90 &&
+      snapshotLng >= -180 &&
+      snapshotLng <= 180 &&
+      !(snapshotLat === 0 && snapshotLng === 0);
+    const hasLegacyCoords =
+      typeof address?.latitude === "number" &&
+      typeof address?.longitude === "number" &&
+      Number.isFinite(address.latitude) &&
+      Number.isFinite(address.longitude) &&
+      address.latitude >= -90 &&
+      address.latitude <= 90 &&
+      address.longitude >= -180 &&
+      address.longitude <= 180 &&
+      !(address.latitude === 0 && address.longitude === 0);
+
+    const canonicalDestLat = hasSnapshotCoords
+      ? snapshotLat
+      : hasLegacyCoords
+      ? address!.latitude
+      : null;
+    const canonicalDestLng = hasSnapshotCoords
+      ? snapshotLng
+      : hasLegacyCoords
+      ? address!.longitude
+      : null;
+    const destinationSource: "order_snapshot" | "legacy_address" | "unavailable" = hasSnapshotCoords
+      ? "order_snapshot"
+      : hasLegacyCoords
+      ? "legacy_address"
+      : "unavailable";
+
     const tracking = firstOrder ? await prisma.deliveryTracking.findUnique({ where: { order_id: firstOrder.id } }) : null;
     
     let driverInfo = null;
@@ -1949,8 +1989,9 @@ export const deliveryService = {
       customer_phone: customerPhone,
       customer_name: customerName,
       delivery_location: {
-        lat: isUnassignedRider ? null : (address?.latitude ?? null),
-        lng: isUnassignedRider ? null : (address?.longitude ?? null),
+        lat: isUnassignedRider ? null : canonicalDestLat,
+        lng: isUnassignedRider ? null : canonicalDestLng,
+        source: isUnassignedRider ? null : destinationSource,
         address: isUnassignedRider
           ? [address?.city, address?.state, address?.pincode].filter(Boolean).join(", ")
           : (address?.full_address ?? [address?.landmark, address?.city, address?.pincode].filter(Boolean).join(", ")),
@@ -1961,12 +2002,15 @@ export const deliveryService = {
         pincode: address?.pincode ?? null,
         map_url: isUnassignedRider
           ? null
-          : (address?.map_url || (address?.latitude && address?.longitude ? `https://www.google.com/maps?q=${address.latitude},${address.longitude}` : null)),
+          : canonicalDestLat != null && canonicalDestLng != null
+          ? `https://www.google.com/maps/dir/?api=1&destination=${canonicalDestLat},${canonicalDestLng}&travelmode=driving`
+          : null,
         phone: customerPhone,
         name: customerName,
       },
-      dropoff_lat: isUnassignedRider ? null : (address?.latitude ?? null),
-      dropoff_lng: isUnassignedRider ? null : (address?.longitude ?? null),
+      destination_source: isUnassignedRider ? null : destinationSource,
+      dropoff_lat: isUnassignedRider ? null : canonicalDestLat,
+      dropoff_lng: isUnassignedRider ? null : canonicalDestLng,
       dropoff_address: isUnassignedRider
         ? [address?.city, address?.state, address?.pincode].filter(Boolean).join(", ")
         : (address?.full_address ?? [address?.landmark, address?.city, address?.pincode].filter(Boolean).join(", ")),

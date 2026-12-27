@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/context/auth-context";
 import { citiesMatch, hasValidCoordinates, normalizeCityName } from "@/lib/deliverability";
+import { acquirePreciseLocation } from "@/lib/precise-location";
 
 export interface AppLocation {
   latitude: number;
@@ -304,82 +305,71 @@ export function useLocation() {
     [persistSelectedAddressId, persistGeoLoc, queryClient],
   );
 
-  // 4. GPS Auto-detection with reverse-geocoding
+  // 4. High-accuracy GPS detection with bounded multi-reading acquisition & optional reverse-geocoding
   const detectLocation = useCallback(async (): Promise<string | null> => {
-    if (!("geolocation" in navigator)) {
-      throw new Error("Geolocation is not supported by your browser");
-    }
     setIsLocating(true);
     setGeoError(null);
 
-    return new Promise((resolve, reject) => {
-      navigator.geolocation.getCurrentPosition(
-        async (position) => {
-          const lat = position.coords.latitude;
-          const lng = position.coords.longitude;
+    const result = await acquirePreciseLocation();
+    if (!result.ok) {
+      setGeoError(result.message);
+      setIsLocating(false);
+      throw new Error(result.message);
+    }
 
-          // Find closest serviceable or known city by distance
-          let closestCity: string | null = null;
-          let minDistance = Infinity;
+    const { lat, lng } = result.reading;
 
-          for (const c of cities) {
-            if (c.latitude && c.longitude) {
-              const dist = getDistanceKm(lat, lng, c.latitude, c.longitude);
-              if (dist < minDistance) {
-                minDistance = dist;
-                closestCity = c.city;
-              }
-            }
-          }
-          for (const [k, coords] of Object.entries(KNOWN_CITY_COORDS)) {
-            const dist = getDistanceKm(lat, lng, coords.lat, coords.lng);
-            if (dist < minDistance) {
-              minDistance = dist;
-              closestCity = k.charAt(0).toUpperCase() + k.slice(1);
-            }
-          }
+    let closestCity: string | null = null;
+    let minDistance = Infinity;
 
-          let detectedCity = closestCity || "Sakti";
-          let streetLine = "";
-          let stateName = "";
+    for (const c of cities) {
+      if (c.latitude && c.longitude) {
+        const dist = getDistanceKm(lat, lng, c.latitude, c.longitude);
+        if (dist < minDistance) {
+          minDistance = dist;
+          closestCity = c.city;
+        }
+      }
+    }
+    for (const [k, coords] of Object.entries(KNOWN_CITY_COORDS)) {
+      const dist = getDistanceKm(lat, lng, coords.lat, coords.lng);
+      if (dist < minDistance) {
+        minDistance = dist;
+        closestCity = k.charAt(0).toUpperCase() + k.slice(1);
+      }
+    }
 
-          try {
-            const revRes = await api.get<any>(`/locations/reverse-geocode?lat=${lat}&lng=${lng}`);
-            const rev = revRes?.data;
-            if (rev?.city) detectedCity = rev.city;
-            if (rev?.state) stateName = rev.state;
-            if (rev?.line1) {
-              streetLine = `${rev.line1}${rev.line2 ? `, ${rev.line2}` : ""}`;
-            } else if (rev?.line2) {
-              streetLine = rev.line2;
-            }
-          } catch {
-            // Use closest fallback city
-          }
+    let detectedCity = closestCity || "Sakti";
+    let streetLine = "";
+    let stateName = "";
 
-          const newGeo: AppLocation = {
-            latitude: lat,
-            longitude: lng,
-            line1: streetLine || detectedCity,
-            city: detectedCity,
-            state: stateName || undefined,
-          };
+    try {
+      const revRes = await api.get<any>(`/locations/reverse-geocode?lat=${lat}&lng=${lng}`);
+      const rev = revRes?.data;
+      if (rev?.city) detectedCity = rev.city;
+      if (rev?.state) stateName = rev.state;
+      if (rev?.line1) {
+        streetLine = `${rev.line1}${rev.line2 ? `, ${rev.line2}` : ""}`;
+      } else if (rev?.line2) {
+        streetLine = rev.line2;
+      }
+    } catch {
+      // Optional reverse-geocoding fallback keeps detected GPS coordinates untouched
+    }
 
-          persistSelectedAddressId("");
-          persistGeoLoc(newGeo);
-          setSelectedCity(detectedCity, { keepGeoLoc: true });
-          setIsLocating(false);
-          resolve(detectedCity);
-        },
-        (error) => {
-          console.error("Geolocation error:", error);
-          setGeoError(error.message);
-          setIsLocating(false);
-          reject(new Error(error.message || "Failed to get current GPS location"));
-        },
-        { timeout: 10000, enableHighAccuracy: true },
-      );
-    });
+    const newGeo: AppLocation = {
+      latitude: lat,
+      longitude: lng,
+      line1: streetLine || detectedCity,
+      city: detectedCity,
+      state: stateName || undefined,
+    };
+
+    persistSelectedAddressId("");
+    persistGeoLoc(newGeo);
+    setSelectedCity(detectedCity, { keepGeoLoc: true });
+    setIsLocating(false);
+    return detectedCity;
   }, [cities, setSelectedCity, persistGeoLoc, persistSelectedAddressId]);
 
   // 5. Determine active address and coordinates

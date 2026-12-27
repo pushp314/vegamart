@@ -37,6 +37,9 @@ const baseSelect = {
   picked_up_at: true,
   started_at: true,
   eta_minutes: true,
+  customer_lat: true,
+  customer_lng: true,
+  estimated_distance_km: true,
   created_at: true,
   updated_at: true,
 } as const;
@@ -74,6 +77,9 @@ export type OrderRow = {
   picked_up_at: Date | null;
   started_at: Date | null;
   eta_minutes: number | null;
+  customer_lat: number | null;
+  customer_lng: number | null;
+  estimated_distance_km: number | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -306,6 +312,9 @@ export interface CreateOrderInput {
   payment_status?: string;
   payment_method: string;
   delivery_note?: string | null;
+  customer_lat?: number | null;
+  customer_lng?: number | null;
+  estimated_distance_km?: number | null;
   items: Array<{
     product_id: string;
     product_name: string;
@@ -384,6 +393,9 @@ export async function createOrder(input: CreateOrderInput, db: DbClient = prisma
       ...(input.status ? { status: input.status as Prisma.OrderCreateInput["status"] } : {}),
       ...(input.payment_status ? { payment_status: input.payment_status as Prisma.OrderCreateInput["payment_status"] } : {}),
       delivery_note: input.delivery_note ?? null,
+      customer_lat: input.customer_lat ?? null,
+      customer_lng: input.customer_lng ?? null,
+      estimated_distance_km: input.estimated_distance_km ?? null,
       items: {
         create: input.items.map((item) => ({
           product: { connect: { id: item.product_id } },

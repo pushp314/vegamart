@@ -47,6 +47,7 @@ import {
   type MultiStoreDeliveryPlan,
   type StoreItem,
 } from "@/lib/multistore-routing";
+import { isValidCoordPair } from "@/lib/precise-location";
 import { toast } from "sonner";
 
 export interface RiderLiveNavigationProps {
@@ -274,28 +275,27 @@ export function RiderLiveNavigation({
 
   const isPickupPhase = deliveryPlan.phase === "PICKUP";
 
-  // Determine Origin (Rider live position or fallback to Sakti center)
-  const origin = useMemo(() => {
-    if (riderCoords && riderCoords.lat > 5 && riderCoords.lng > 60) {
+  // Determine Origin from genuine GPS only — never fabricate a Sakti fallback!
+  const origin = useMemo<{ lat: number; lng: number } | null>(() => {
+    if (riderCoords && isValidCoordPair(riderCoords.lat, riderCoords.lng)) {
       return riderCoords;
     }
-    const firstWp = deliveryPlan.allWaypoints[0];
-    if (firstWp && firstWp.lat > 5 && firstWp.lng > 60) {
-      return { lat: firstWp.lat, lng: firstWp.lng };
-    }
-    return { lat: 21.9588, lng: 82.9588 }; // Sakti center
-  }, [riderCoords, deliveryPlan]);
+    return null;
+  }, [riderCoords]);
 
-  // Intermediate stops for multi-vendor pickups (remaining pending stores)
+  // Intermediate stops for multi-vendor pickups (remaining pending stores with valid coords)
   const intermediateStops = useMemo(() => {
     if (deliveryPlan.sequencedPendingStores.length <= 1) return [];
-    return deliveryPlan.sequencedPendingStores.slice(1).map((s, idx) => ({
-      lat: s.lat,
-      lng: s.lng,
-      label: s.businessName,
-      itemsCount: s.items.length,
-      stopNumber: (deliveryPlan.activeTarget.stopNumber || 1) + idx + 1,
-    }));
+    return deliveryPlan.sequencedPendingStores
+      .slice(1)
+      .filter((s) => s.hasValidCoords && s.lat != null && s.lng != null)
+      .map((s, idx) => ({
+        lat: s.lat as number,
+        lng: s.lng as number,
+        label: s.businessName,
+        itemsCount: s.items.length,
+        stopNumber: (deliveryPlan.activeTarget.stopNumber || 1) + idx + 1,
+      }));
   }, [deliveryPlan]);
 
   // Destination Target (Shop for pickup, or Customer for dropoff)
@@ -303,6 +303,7 @@ export function RiderLiveNavigation({
     return {
       lat: deliveryPlan.activeTarget.lat,
       lng: deliveryPlan.activeTarget.lng,
+      hasValidCoords: deliveryPlan.activeTarget.hasValidCoords,
       label: deliveryPlan.activeTarget.label,
       title: deliveryPlan.activeTarget.title,
       subtitle: deliveryPlan.activeTarget.subtitle,
@@ -316,31 +317,39 @@ export function RiderLiveNavigation({
     };
   }, [deliveryPlan]);
 
-  // Calculate real road route along street network
+  // Calculate real road route along street network only when both origin and destination are valid
   useEffect(() => {
+    if (!origin || !destination.hasValidCoords || destination.lat == null || destination.lng == null) {
+      setRoute(null);
+      return;
+    }
+
     let active = true;
+    const controller = new AbortController();
 
     async function loadRoute() {
       const waypoints = [
-        origin,
-        { lat: destination.lat, lng: destination.lng },
+        origin!,
+        { lat: destination.lat as number, lng: destination.lng as number },
         ...intermediateStops.map((s) => ({ lat: s.lat, lng: s.lng })),
       ];
 
-      const res = await fetchRoadRoute(waypoints);
-      if (active && res) {
-        setRoute(res);
+      const res = await fetchRoadRoute(waypoints, { signal: controller.signal });
+      if (active && !controller.signal.aborted && res) {
+        setRoute(res.isVerifiedRoad ? res : null);
       }
     }
 
     loadRoute();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [origin, intermediateStops, destination]);
 
   // Snap rider to road polyline to obtain smooth heading
   const snappedRider = useMemo(() => {
+    if (!origin) return null;
     if (!route || route.coordinates.length < 2) {
       return {
         lat: origin.lat,
@@ -353,17 +362,18 @@ export function RiderLiveNavigation({
 
   // All points to fit within camera view
   const allPoints = useMemo<[number, number][]>(() => {
-    const pts: [number, number][] = [
-      [origin.lat, origin.lng],
-      [destination.lat, destination.lng],
-    ];
+    const pts: [number, number][] = [];
+    if (origin) pts.push([origin.lat, origin.lng]);
+    if (destination.hasValidCoords && destination.lat != null && destination.lng != null) {
+      pts.push([destination.lat, destination.lng]);
+    }
     intermediateStops.forEach((s) => pts.push([s.lat, s.lng]));
     return pts;
   }, [origin, destination, intermediateStops]);
 
   // Live icons
   const riderIcon = useMemo(() => {
-    const heading = Math.round(snappedRider.heading || 0);
+    const heading = Math.round(snappedRider?.heading || 0);
     return L.divIcon({
       className: "custom-nav-rider",
       html: `
@@ -377,7 +387,7 @@ export function RiderLiveNavigation({
       iconSize: [54, 54],
       iconAnchor: [27, 27],
     });
-  }, [snappedRider.heading]);
+  }, [snappedRider?.heading]);
 
   const targetIcon = useMemo(() => {
     const isStore = destination.type === "store";
@@ -408,21 +418,13 @@ export function RiderLiveNavigation({
     return arrivalDate.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   }, [route?.durationMinutes]);
 
-  // Full continuous road coordinates connected seamlessly from rider to destination
+  // Full continuous road coordinates — verified road geometry only (no fake straight lines!)
   const fullRouteCoordinates = useMemo<[number, number][]>(() => {
     if (!route || !route.coordinates || route.coordinates.length < 2) {
-      return [
-        [snappedRider.lat, snappedRider.lng],
-        [destination.lat, destination.lng],
-      ];
+      return [];
     }
-    const coords: [number, number][] = [[snappedRider.lat, snappedRider.lng]];
-    for (const pt of route.coordinates) {
-      coords.push(pt);
-    }
-    coords.push([destination.lat, destination.lng]);
-    return coords;
-  }, [route, snappedRider, destination]);
+    return route.coordinates;
+  }, [route]);
 
   // Directional arrow chevrons along the road route
   const directionArrows = useMemo(() => {
@@ -485,8 +487,18 @@ export function RiderLiveNavigation({
 
       {/* 🗺️ Leaflet Road Map Canvas (Middle - Totally Unobstructed) */}
       <div className="flex-1 w-full relative min-h-[260px] bg-muted">
+        {allPoints.length === 0 ? (
+          <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center gap-2">
+            <MapPin className="h-8 w-8 text-amber-600" />
+            <h4 className="font-bold text-sm text-foreground">Delivery Location Unavailable</h4>
+            <p className="text-xs text-muted-foreground max-w-xs">
+              Valid GPS coordinates are unavailable for this destination. Contact the customer or store to confirm the address before riding.
+            </p>
+          </div>
+        ) : (
+        <>
         <MapContainer
-          center={[origin.lat, origin.lng]}
+          center={allPoints[0]!}
           zoom={15}
           scrollWheelZoom={true}
           className="h-full w-full z-0"
@@ -496,18 +508,19 @@ export function RiderLiveNavigation({
             attribution={MAP_LAYERS[currentLayer].attribution}
             url={MAP_LAYERS[currentLayer].url}
             subdomains={MAP_LAYERS[currentLayer].subdomains}
-            maxZoom={19}
+            maxZoom={MAP_LAYERS[currentLayer].maxZoom}
           />
 
           <NavigationCameraController
             allPoints={allPoints}
-            riderPosition={[snappedRider.lat, snappedRider.lng]}
-            autoFollow={autoFollow}
+            riderPosition={snappedRider ? [snappedRider.lat, snappedRider.lng] : allPoints[0]!}
+            autoFollow={autoFollow && Boolean(snappedRider)}
             recenterCount={recenterCount}
             onUserInteraction={handleUserMapInteraction}
           />
 
-          {/* Live Rider Marker (Scooter heading forward) */}
+          {/* Live Rider Marker (Scooter heading forward — only when real GPS exists) */}
+          {snappedRider && (
           <Marker position={[snappedRider.lat, snappedRider.lng]} icon={riderIcon}>
             <Popup>
               <div className="p-1 text-xs">
@@ -520,6 +533,7 @@ export function RiderLiveNavigation({
               </div>
             </Popup>
           </Marker>
+          )}
 
           {/* Intermediate Multi-Merchant Stops */}
           {intermediateStops.map((stop, i) => (
@@ -534,7 +548,8 @@ export function RiderLiveNavigation({
             </Marker>
           ))}
 
-          {/* Target Destination Marker (Shop or Customer House) */}
+          {/* Target Destination Marker (Shop or Customer House — only when valid coordinates exist) */}
+          {destination.hasValidCoords && destination.lat != null && destination.lng != null && (
           <Marker position={[destination.lat, destination.lng]} icon={targetIcon}>
             <Popup>
               <div className="p-1 text-xs">
@@ -547,6 +562,7 @@ export function RiderLiveNavigation({
               </div>
             </Popup>
           </Marker>
+          )}
 
           {/* Solid Emerald Road Route (With Outer Casing) */}
           {fullRouteCoordinates.length >= 2 && (
@@ -629,6 +645,8 @@ export function RiderLiveNavigation({
           onToggle={setCurrentLayer}
           className="bottom-4 left-4 shadow-xl"
         />
+        </>
+        )}
       </div>
 
       {/* 📱 Bottom Navigation Action Footer - ETA & Distance Card directly below map */}
@@ -662,17 +680,23 @@ export function RiderLiveNavigation({
             </div>
           </div>
 
-          <a
-            href={googleMapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border border-border bg-background hover:bg-muted text-foreground font-bold text-[11px] transition-colors shrink-0"
-            title="Open Turn-by-Turn Voice GPS in Google Maps"
-          >
-            <Navigation className="h-3.5 w-3.5 text-blue-600" />
-            <span>Maps</span>
-            <ExternalLink className="h-3 w-3 opacity-60" />
-          </a>
+          {googleMapsUrl ? (
+            <a
+              href={googleMapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border border-border bg-background hover:bg-muted text-foreground font-bold text-[11px] transition-colors shrink-0"
+              title="Open Turn-by-Turn Voice GPS in Google Maps"
+            >
+              <Navigation className="h-3.5 w-3.5 text-blue-600" />
+              <span>Maps</span>
+              <ExternalLink className="h-3 w-3 opacity-60" />
+            </a>
+          ) : (
+            <span className="inline-flex items-center gap-1 h-8 px-2.5 rounded-xl bg-amber-100 text-amber-800 font-bold text-[10px] shrink-0">
+              Location Unavailable
+            </span>
+          )}
         </div>
 
         {/* Multi-Store Progress Sequence Strip */}

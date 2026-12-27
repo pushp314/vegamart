@@ -12,6 +12,8 @@
  *    activates customer location as the destination for final doorstep delivery.
  */
 
+import { isValidCoordPair } from "@/lib/precise-location";
+
 export interface StoreItem {
   id: string;
   name: string;
@@ -27,8 +29,9 @@ export interface StorePickupStop {
   businessName: string;
   address: string;
   phone: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
+  hasValidCoords: boolean;
   status: string;
   isPickedUp: boolean;
   items: StoreItem[];
@@ -40,6 +43,7 @@ export interface MultiStoreDeliveryPlan {
   totalStoresCount: number;
   pendingStoresCount: number;
   allStoresPickedUp: boolean;
+  hasValidCustomerCoords: boolean;
   phase: "PICKUP" | "DROPOFF";
   // Ordered pending stores (nearest to rider first)
   sequencedPendingStores: StorePickupStop[];
@@ -53,8 +57,9 @@ export interface MultiStoreDeliveryPlan {
     label: string;
     address: string;
     phone: string;
-    lat: number;
-    lng: number;
+    lat: number | null;
+    lng: number | null;
+    hasValidCoords: boolean;
     landmark?: string;
     exact_location?: string;
     subOrderId?: string;
@@ -117,8 +122,11 @@ export function extractStorePickupStops(order: any): StorePickupStop[] {
           "CANCELLED",
         ].includes(sStatus);
 
-        const lat = Number(v.latitude || v.lat || 0);
-        const lng = Number(v.longitude || v.lng || 0);
+        const rawLat = v.latitude ?? v.lat;
+        const rawLng = v.longitude ?? v.lng;
+        const lat = rawLat != null && rawLat !== "" ? Number(rawLat) : NaN;
+        const lng = rawLng != null && rawLng !== "" ? Number(rawLng) : NaN;
+        const hasValidCoords = isValidCoordPair(lat, lng);
 
         const items: StoreItem[] = (sub.items || []).map((it: any) => ({
           id: String(it.id || it.product_id || Math.random()),
@@ -135,8 +143,9 @@ export function extractStorePickupStops(order: any): StorePickupStop[] {
           businessName: v.business_name || v.name || "Merchant Store",
           address: v.address || v.full_address || "Store Address",
           phone: v.phone || "",
-          lat: lat > 5 && lng > 60 ? lat : 21.9588,
-          lng: lat > 5 && lng > 60 ? lng : 82.9588,
+          lat: hasValidCoords ? lat : null,
+          lng: hasValidCoords ? lng : null,
+          hasValidCoords,
           status: sStatus,
           isPickedUp,
           items,
@@ -157,8 +166,11 @@ export function extractStorePickupStops(order: any): StorePickupStop[] {
       "CANCELLED",
     ].includes(oStatus);
 
-    const lat = Number(v.latitude || v.lat || 0);
-    const lng = Number(v.longitude || v.lng || 0);
+    const rawLat = v.latitude ?? v.lat;
+    const rawLng = v.longitude ?? v.lng;
+    const lat = rawLat != null && rawLat !== "" ? Number(rawLat) : NaN;
+    const lng = rawLng != null && rawLng !== "" ? Number(rawLng) : NaN;
+    const hasValidCoords = isValidCoordPair(lat, lng);
 
     const items: StoreItem[] = (order.items || []).map((it: any) => ({
       id: String(it.id || it.product_id || Math.random()),
@@ -176,8 +188,9 @@ export function extractStorePickupStops(order: any): StorePickupStop[] {
         businessName: v.business_name || v.name || "Merchant Store",
         address: v.address || v.full_address || "Store Address",
         phone: v.phone || "",
-        lat: lat > 5 && lng > 60 ? lat : 21.9588,
-        lng: lat > 5 && lng > 60 ? lng : 82.9588,
+        lat: hasValidCoords ? lat : null,
+        lng: hasValidCoords ? lng : null,
+        hasValidCoords,
         status: oStatus,
         isPickedUp,
         items,
@@ -192,14 +205,16 @@ export function extractStorePickupStops(order: any): StorePickupStop[] {
  * Greedy nearest-neighbor sequencing for pending store stops
  */
 export function sequenceStoresByProximity(
-  origin: { lat: number; lng: number },
+  origin: { lat: number; lng: number } | null,
   stores: StorePickupStop[]
 ): StorePickupStop[] {
-  if (stores.length <= 1) return [...stores];
+  if (stores.length <= 1 || !origin || !isValidCoordPair(origin.lat, origin.lng)) {
+    return [...stores];
+  }
 
   const unvisited = [...stores];
   const sequenced: StorePickupStop[] = [];
-  let currentPos = origin;
+  let currentPos: { lat: number; lng: number } = origin;
 
   while (unvisited.length > 0) {
     let nearestIdx = 0;
@@ -207,7 +222,7 @@ export function sequenceStoresByProximity(
 
     for (let i = 0; i < unvisited.length; i++) {
       const store = unvisited[i];
-      if (!store) continue;
+      if (!store || !store.hasValidCoords || store.lat == null || store.lng == null) continue;
       const dist = computeHaversineDistance(
         currentPos.lat,
         currentPos.lng,
@@ -224,13 +239,36 @@ export function sequenceStoresByProximity(
     if (nearestStore) {
       sequenced.push({
         ...nearestStore,
-        distanceFromPrevMeters: Math.round(minDistance),
+        distanceFromPrevMeters: Number.isFinite(minDistance) ? Math.round(minDistance) : undefined,
       });
-      currentPos = { lat: nearestStore.lat, lng: nearestStore.lng };
+      if (nearestStore.hasValidCoords && nearestStore.lat != null && nearestStore.lng != null) {
+        currentPos = { lat: nearestStore.lat, lng: nearestStore.lng };
+      }
     }
   }
 
   return sequenced;
+}
+
+function resolveCanonicalCustomerCoords(order: any): { lat: number; lng: number } | null {
+  const candidates: Array<[unknown, unknown]> = [
+    [order?.customer_lat, order?.customer_lng],
+    [order?.dropoff_lat, order?.dropoff_lng],
+    [order?.delivery_location?.lat, order?.delivery_location?.lng],
+    [order?.address?.latitude, order?.address?.longitude],
+    [order?.delivery_address?.latitude, order?.delivery_address?.longitude],
+  ];
+
+  for (const [rawLat, rawLng] of candidates) {
+    if (rawLat == null || rawLng == null || rawLat === "" || rawLng === "") continue;
+    const lat = Number(rawLat);
+    const lng = Number(rawLng);
+    if (isValidCoordPair(lat, lng)) {
+      return { lat, lng };
+    }
+  }
+
+  return null;
 }
 
 export function buildMultiStoreDeliveryPlan(
@@ -252,32 +290,14 @@ export function buildMultiStoreDeliveryPlan(
   const allStoresPickedUp =
     isForcedDropoff || (allStores.length > 0 && pendingStores.length === 0);
 
-  // Fallback rider position near Sakti center
+  // Never fabricate a rider position or customer coordinate offset!
   const origin =
-    riderCoords && riderCoords.lat > 5 && riderCoords.lng > 60
+    riderCoords && isValidCoordPair(riderCoords.lat, riderCoords.lng)
       ? riderCoords
-      : allStores[0] && allStores[0].lat > 5
-        ? { lat: allStores[0].lat - 0.003, lng: allStores[0].lng - 0.003 }
-        : { lat: 21.9588, lng: 82.9588 };
+      : null;
 
-  // Customer location
-  const cLat = Number(
-    order?.address?.latitude ||
-      order?.delivery_address?.latitude ||
-      order?.delivery_location?.lat ||
-      order?.dropoff_lat ||
-      0
-  );
-  const cLng = Number(
-    order?.address?.longitude ||
-      order?.delivery_address?.longitude ||
-      order?.delivery_location?.lng ||
-      order?.dropoff_lng ||
-      0
-  );
-
-  const safeCustomerLat = cLat > 5 ? cLat : origin.lat + 0.008;
-  const safeCustomerLng = cLng > 60 ? cLng : origin.lng + 0.008;
+  const customerCoords = resolveCanonicalCustomerCoords(order);
+  const hasValidCustomerCoords = Boolean(customerCoords);
 
   const customerName =
     order?.user?.name ||
@@ -318,34 +338,45 @@ export function buildMultiStoreDeliveryPlan(
     const activeTarget = {
       type: "CUSTOMER" as const,
       title: "Deliver to Customer",
-      subtitle: `All products picked up from ${allStores.length} store(s). Complete doorstep delivery.`,
+      subtitle: hasValidCustomerCoords
+        ? `All products picked up from ${allStores.length} store(s). Complete doorstep delivery.`
+        : "Delivery location coordinates unavailable. Contact customer to confirm address.",
       label: customerName,
       address: customerAddress,
       phone: customerPhone,
-      lat: safeCustomerLat,
-      lng: safeCustomerLng,
+      lat: customerCoords ? customerCoords.lat : null,
+      lng: customerCoords ? customerCoords.lng : null,
+      hasValidCoords: hasValidCustomerCoords,
       landmark: customerLandmark,
       exact_location: customerExactNotes,
     };
 
-    const googleMapsActiveUrl = `https://www.google.com/maps/dir/?api=1&origin=${origin.lat},${origin.lng}&destination=${safeCustomerLat},${safeCustomerLng}&travelmode=driving`;
+    const googleMapsActiveUrl = customerCoords
+      ? origin
+        ? `https://www.google.com/maps/dir/?api=1&origin=${origin.lat},${origin.lng}&destination=${customerCoords.lat},${customerCoords.lng}&travelmode=driving`
+        : `https://www.google.com/maps/dir/?api=1&destination=${customerCoords.lat},${customerCoords.lng}&travelmode=driving`
+      : "";
 
-    const allWaypoints = [
-      { lat: origin.lat, lng: origin.lng, label: "Rider Position", type: "rider" as const },
-      {
-        lat: safeCustomerLat,
-        lng: safeCustomerLng,
+    const allWaypoints: MultiStoreDeliveryPlan["allWaypoints"] = [];
+    if (origin) {
+      allWaypoints.push({ lat: origin.lat, lng: origin.lng, label: "Rider Position", type: "rider" });
+    }
+    if (customerCoords) {
+      allWaypoints.push({
+        lat: customerCoords.lat,
+        lng: customerCoords.lng,
         label: customerName,
-        type: "customer" as const,
+        type: "customer",
         isCurrentTarget: true,
-      },
-    ];
+      });
+    }
 
     return {
       isMultiStore,
       totalStoresCount: allStores.length,
       pendingStoresCount: 0,
       allStoresPickedUp: true,
+      hasValidCustomerCoords,
       phase: "DROPOFF",
       sequencedPendingStores: [],
       pickedUpStores,
@@ -358,7 +389,7 @@ export function buildMultiStoreDeliveryPlan(
   // ═══════════════════════════════════════════════════
   // PHASE 1: STORE PICKUPS (Navigate to nearest store first)
   // ═══════════════════════════════════════════════════
-  const currentStore = sequencedPendingStores[0];
+  const currentStore = sequencedPendingStores[0]!;
   const nextStore = sequencedPendingStores[1];
 
   const totalStores = allStores.length;
@@ -373,6 +404,7 @@ export function buildMultiStoreDeliveryPlan(
     phone: currentStore.phone,
     lat: currentStore.lat,
     lng: currentStore.lng,
+    hasValidCoords: currentStore.hasValidCoords,
     subOrderId: currentStore.subOrderId,
     items: currentStore.items,
     stopNumber: currentStopIndex,
@@ -391,50 +423,56 @@ export function buildMultiStoreDeliveryPlan(
         subtitle: "Final Stop: Doorstep Delivery (after all items picked up)",
       };
 
-  // Google Maps URL targeting current active store with next stops as waypoints
+  // Google Maps URL targeting current active store ONLY when store coords are valid
   const waypointsForGoogle: string[] = [];
-  if (nextStore) {
+  if (nextStore && nextStore.hasValidCoords && nextStore.lat != null && nextStore.lng != null) {
     waypointsForGoogle.push(`${nextStore.lat},${nextStore.lng}`);
   }
-  let googleMapsActiveUrl = `https://www.google.com/maps/dir/?api=1&origin=${origin.lat},${origin.lng}&destination=${currentStore.lat},${currentStore.lng}&travelmode=driving`;
-  if (waypointsForGoogle.length > 0) {
-    googleMapsActiveUrl += `&waypoints=${encodeURIComponent(waypointsForGoogle.join("|"))}`;
+  let googleMapsActiveUrl = "";
+  if (currentStore.hasValidCoords && currentStore.lat != null && currentStore.lng != null) {
+    googleMapsActiveUrl = origin
+      ? `https://www.google.com/maps/dir/?api=1&origin=${origin.lat},${origin.lng}&destination=${currentStore.lat},${currentStore.lng}&travelmode=driving`
+      : `https://www.google.com/maps/dir/?api=1&destination=${currentStore.lat},${currentStore.lng}&travelmode=driving`;
+    if (waypointsForGoogle.length > 0) {
+      googleMapsActiveUrl += `&waypoints=${encodeURIComponent(waypointsForGoogle.join("|"))}`;
+    }
   }
 
-  // Complete ordered waypoints: [Rider] -> [Pending Store 1] -> [Pending Store 2...] -> [Customer]
-  const allWaypoints: Array<{
-    lat: number;
-    lng: number;
-    label: string;
-    type: "rider" | "store" | "customer";
-    isCurrentTarget?: boolean;
-    stopIndex?: number;
-  }> = [{ lat: origin.lat, lng: origin.lng, label: "Rider Position", type: "rider" }];
+  // Complete ordered waypoints (omit any stop lacking valid coordinates)
+  const allWaypoints: MultiStoreDeliveryPlan["allWaypoints"] = [];
+  if (origin) {
+    allWaypoints.push({ lat: origin.lat, lng: origin.lng, label: "Rider Position", type: "rider" });
+  }
 
   sequencedPendingStores.forEach((store, idx) => {
-    allWaypoints.push({
-      lat: store.lat,
-      lng: store.lng,
-      label: `${pickedUpStores.length + idx + 1}. ${store.businessName}`,
-      type: "store",
-      isCurrentTarget: idx === 0,
-      stopIndex: pickedUpStores.length + idx + 1,
-    });
+    if (store.hasValidCoords && store.lat != null && store.lng != null) {
+      allWaypoints.push({
+        lat: store.lat,
+        lng: store.lng,
+        label: `${pickedUpStores.length + idx + 1}. ${store.businessName}`,
+        type: "store",
+        isCurrentTarget: idx === 0,
+        stopIndex: pickedUpStores.length + idx + 1,
+      });
+    }
   });
 
-  allWaypoints.push({
-    lat: safeCustomerLat,
-    lng: safeCustomerLng,
-    label: `Final: ${customerName}`,
-    type: "customer",
-    isCurrentTarget: false,
-  });
+  if (customerCoords) {
+    allWaypoints.push({
+      lat: customerCoords.lat,
+      lng: customerCoords.lng,
+      label: `Final: ${customerName}`,
+      type: "customer",
+      isCurrentTarget: false,
+    });
+  }
 
   return {
     isMultiStore,
     totalStoresCount: totalStores,
     pendingStoresCount: sequencedPendingStores.length,
     allStoresPickedUp: false,
+    hasValidCustomerCoords,
     phase: "PICKUP",
     sequencedPendingStores,
     pickedUpStores,

@@ -9,36 +9,49 @@ export interface MapLayerConfig {
   subdomains?: string[];
 }
 
+function getEnvTileUrl(key: "VITE_MAP_TILE_URL" | "VITE_SATELLITE_TILE_URL"): string | undefined {
+  try {
+    const val = import.meta.env?.[key];
+    return typeof val === "string" && val.trim().startsWith("https://") ? val.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const customStreetTileUrl = getEnvTileUrl("VITE_MAP_TILE_URL");
+const customSatelliteTileUrl = getEnvTileUrl("VITE_SATELLITE_TILE_URL");
+
 export const MAP_LAYERS: Record<MapLayerType, MapLayerConfig> = {
-  // Free 1:1 Google Maps crisp road networks, colony names, and landmarks
+  // Properly attributed OpenStreetMap tiles (configurable via VITE_MAP_TILE_URL; no unofficial Google tile scraping)
   streets: {
     id: "streets",
     label: "Roads",
-    url: "https://mt{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}",
-    attribution: '&copy; Google Maps',
-    maxZoom: 20,
-    subdomains: ["0", "1", "2", "3"],
+    url: customStreetTileUrl || "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19,
   },
-  // Free 1:1 Google Maps Satellite Hybrid (satellite photography + street names and road overlays)
+  // Esri World Imagery satellite layer with required attribution (configurable via VITE_SATELLITE_TILE_URL)
   satellite: {
     id: "satellite",
     label: "Satellite",
-    url: "https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}",
-    attribution: '&copy; Google Maps',
-    maxZoom: 20,
-    subdomains: ["0", "1", "2", "3"],
+    url:
+      customSatelliteTileUrl ||
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    attribution:
+      "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
+    maxZoom: 19,
   },
-  // OpenStreetMap CDN fallback
+  // Standard OpenStreetMap tile server
   osm: {
     id: "osm",
     label: "OpenStreetMap",
-    url: "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
   },
 };
 
-export const DEFAULT_MAP_LAYER: MapLayerType = "satellite";
+export const DEFAULT_MAP_LAYER: MapLayerType = "streets";
 export const CLOSE_UP_SHOP_ZOOM = 18;
 
 export const PASSIVE_EMBED_MAP_OPTIONS = {

@@ -14,6 +14,7 @@ import "leaflet/dist/leaflet.css";
 import { MapLayerToggle } from "@/components/maps/MapLayerToggle";
 import { MAP_LAYERS, type MapLayerType } from "@/components/maps/map-layers";
 import { fetchRoadRoute } from "@/lib/road-routing";
+import { isValidCoordPair } from "@/lib/precise-location";
 import {
   ArrowLeft,
   Store,
@@ -192,99 +193,78 @@ export function DeliveryMapModal({
   const [roadEtaMinutes, setRoadEtaMinutes] = useState<number | null>(null);
   const [recenterCount, setRecenterCount] = useState<number>(0);
 
-  // Validate start and end coordinates
-  const isValidStart =
-    startLocation &&
-    typeof startLocation.lat === "number" &&
-    typeof startLocation.lng === "number" &&
-    startLocation.lat > 5 &&
-    startLocation.lng > 60;
+  // Validate start and end coordinates strictly — never fabricate offsets or Sakti defaults!
+  const isValidStart = Boolean(startLocation && isValidCoordPair(startLocation.lat, startLocation.lng));
+  const isValidEnd = Boolean(endLocation && isValidCoordPair(endLocation.lat, endLocation.lng));
 
-  const isValidEnd =
-    endLocation &&
-    typeof endLocation.lat === "number" &&
-    typeof endLocation.lng === "number" &&
-    endLocation.lat > 5 &&
-    endLocation.lng > 60;
-
-  // Safe fallback coordinates anchored near Sakti (21.9588, 82.9588)
-  const safeStart = useMemo(() => {
-    if (isValidStart) return startLocation;
-    if (isValidEnd) return { ...startLocation, lat: endLocation.lat - 0.005, lng: endLocation.lng - 0.005 };
-    return { ...startLocation, lat: 21.9588, lng: 82.9588 };
-  }, [isValidStart, isValidEnd, startLocation, endLocation]);
-
-  const safeEnd = useMemo(() => {
-    if (isValidEnd) return endLocation;
-    if (isValidStart) return { ...endLocation, lat: startLocation.lat + 0.005, lng: startLocation.lng + 0.005 };
-    return { ...endLocation, lat: 21.965, lng: 82.965 };
-  }, [isValidEnd, isValidStart, endLocation, startLocation]);
+  const safeStart = useMemo(() => (isValidStart ? startLocation : null), [isValidStart, startLocation]);
+  const safeEnd = useMemo(() => (isValidEnd ? endLocation : null), [isValidEnd, endLocation]);
 
   // Collect valid intermediate stops
   const validIntermediate = useMemo(() => {
-    return intermediatePoints.filter(
-      (p) => typeof p.lat === "number" && typeof p.lng === "number" && p.lat > 5 && p.lng > 60
-    );
+    return intermediatePoints.filter((p) => isValidCoordPair(p.lat, p.lng));
   }, [intermediatePoints]);
 
   // Points to fit inside map view
   const allFitPoints = useMemo<[number, number][]>(() => {
-    const pts: [number, number][] = [
-      [safeStart.lat, safeStart.lng],
-      [safeEnd.lat, safeEnd.lng],
-    ];
+    const pts: [number, number][] = [];
+    if (safeStart) pts.push([safeStart.lat, safeStart.lng]);
     validIntermediate.forEach((p) => pts.push([p.lat, p.lng]));
+    if (safeEnd) pts.push([safeEnd.lat, safeEnd.lng]);
     return pts;
   }, [safeStart, safeEnd, validIntermediate]);
 
-  const center = useMemo<[number, number]>(() => {
-    return [(safeStart.lat + safeEnd.lat) / 2, (safeStart.lng + safeEnd.lng) / 2];
+  const center = useMemo<[number, number] | null>(() => {
+    if (safeStart && safeEnd) {
+      return [(safeStart.lat + safeEnd.lat) / 2, (safeStart.lng + safeEnd.lng) / 2];
+    }
+    if (safeEnd) return [safeEnd.lat, safeEnd.lng];
+    if (safeStart) return [safeStart.lat, safeStart.lng];
+    return null;
   }, [safeStart, safeEnd]);
 
-  // Fallback Haversine straight-line distance
+  // Straight-line reference distance ONLY when both endpoints are real coordinates
   const straightDistanceKm = useMemo(() => {
+    if (!safeStart || !safeEnd) return null;
     return calculateHaversineKm(safeStart.lat, safeStart.lng, safeEnd.lat, safeEnd.lng);
   }, [safeStart, safeEnd]);
 
-  // Fetch real road route geometry from OSRM
+  // Fetch verified road route geometry only when both endpoints are real coordinates
   useEffect(() => {
+    if (!safeStart || !safeEnd) {
+      setRoadPolyline([]);
+      setRoadDistanceKm(null);
+      setRoadEtaMinutes(null);
+      return;
+    }
+
     let active = true;
+    const controller = new AbortController();
 
     async function loadRoute() {
-      const waypoints = [
-        safeStart,
-        ...validIntermediate,
-        safeEnd,
-      ];
+      const waypoints = [safeStart!, ...validIntermediate, safeEnd!];
 
-      const res = await fetchRoadRoute(waypoints);
-      if (active && res) {
-        setRoadPolyline(res.coordinates);
-        setRoadDistanceKm(res.distanceKm);
-        setRoadEtaMinutes(res.durationMinutes);
+      const res = await fetchRoadRoute(waypoints, { signal: controller.signal });
+      if (active && !controller.signal.aborted && res) {
+        setRoadPolyline(res.isVerifiedRoad ? res.coordinates : []);
+        setRoadDistanceKm(res.distanceKm > 0 ? res.distanceKm : null);
+        setRoadEtaMinutes(res.durationMinutes > 0 ? res.durationMinutes : null);
       }
     }
 
     loadRoute();
     return () => {
       active = false;
+      controller.abort();
     };
   }, [safeStart, safeEnd, validIntermediate]);
 
-  // Full continuous road coordinates connected seamlessly from rider to destination
+  // Verified road coordinates only — never fabricate a fake straight-line road when routing fails
   const fullRouteCoordinates = useMemo<[number, number][]>(() => {
-    if (roadPolyline.length < 2) {
-      return [
-        [safeStart.lat, safeStart.lng],
-        [safeEnd.lat, safeEnd.lng],
-      ];
+    if (!safeStart || !safeEnd || roadPolyline.length < 2) {
+      return [];
     }
-    const coords: [number, number][] = [[safeStart.lat, safeStart.lng]];
-    for (const pt of roadPolyline) {
-      coords.push(pt);
-    }
-    coords.push([safeEnd.lat, safeEnd.lng]);
-    return coords;
+    return roadPolyline;
   }, [roadPolyline, safeStart, safeEnd]);
 
   // Directional arrow chevrons along the road route
@@ -361,16 +341,21 @@ export function DeliveryMapModal({
   }, []);
 
   const displayDist = roadDistanceKm ?? straightDistanceKm;
-  const displayEta = roadEtaMinutes ?? Math.max(2, Math.round((displayDist / 25) * 60));
+  const displayEta = roadEtaMinutes ?? (displayDist != null ? Math.max(2, Math.round((displayDist / 25) * 60)) : null);
 
-  const fallbackMapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${safeStart.lat},${safeStart.lng}&destination=${safeEnd.lat},${safeEnd.lng}&travelmode=driving`;
-  const liveNavigationUrl = directionsUrl || fallbackMapsUrl;
+  // Never generate a Google Maps URL from fabricated coordinates!
+  const fallbackMapsUrl = safeEnd
+    ? safeStart
+      ? `https://www.google.com/maps/dir/?api=1&origin=${safeStart.lat},${safeStart.lng}&destination=${safeEnd.lat},${safeEnd.lng}&travelmode=driving`
+      : `https://www.google.com/maps/dir/?api=1&destination=${safeEnd.lat},${safeEnd.lng}&travelmode=driving`
+    : null;
+  const liveNavigationUrl = safeEnd ? directionsUrl || fallbackMapsUrl : null;
 
   const handleShare = () => {
     if (navigator.share) {
       navigator.share({
         title: `Track Order #${orderNumber || "Vegamart"}`,
-        text: `Live delivery route to ${safeEnd.label}`,
+        text: `Live delivery route to ${safeEnd?.label || endLocation?.label || "Destination"}`,
         url: window.location.href,
       }).catch(() => {});
     } else {
@@ -437,22 +422,44 @@ export function DeliveryMapModal({
             >
               <Share2 className="h-4 w-4" />
             </button>
-            <a
-              href={liveNavigationUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="h-9 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
-              title="Open Google Maps App"
-            >
-              <Navigation className="h-3.5 w-3.5 text-emerald-300" />
-              <span className="hidden xs:inline">Google Maps</span>
-            </a>
+            {liveNavigationUrl && (
+              <a
+                href={liveNavigationUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-9 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                title="Open Google Maps App"
+              >
+                <Navigation className="h-3.5 w-3.5 text-emerald-300" />
+                <span className="hidden xs:inline">Google Maps</span>
+              </a>
+            )}
           </div>
         </div>
 
         {/* Map Body Area */}
         <div className="flex-1 min-h-[320px] bg-muted relative overflow-hidden">
-          {/* Floating Top ETA Card (Exact replica of screenshot) */}
+          {!safeEnd ? (
+            <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center gap-3">
+              <div className="h-12 w-12 rounded-2xl bg-amber-100 text-amber-700 grid place-items-center">
+                <MapPin className="h-6 w-6" />
+              </div>
+              <h4 className="font-bold text-base text-foreground">Delivery Location Unavailable</h4>
+              <p className="text-xs text-muted-foreground max-w-xs">
+                Exact destination coordinates are missing for this order. Contact the customer or vendor to confirm the doorstep address before navigating.
+              </p>
+              {activePhone && (
+                <a
+                  href={`tel:${activePhone}`}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 py-2.5"
+                >
+                  <Phone className="h-3.5 w-3.5" /> Call {isPickupPhase ? "Store" : "Customer"}
+                </a>
+              )}
+            </div>
+          ) : (
+            <>
+          {/* Floating Top ETA Card */}
           <div className="absolute top-3.5 inset-x-3.5 sm:inset-x-5 z-[400] bg-white/95 dark:bg-card/95 backdrop-blur-md rounded-2xl p-3.5 shadow-xl border border-black/5 dark:border-white/10 flex items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2 duration-300">
             <div className="flex items-center gap-3">
               <div className="h-10 w-10 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 grid place-items-center shrink-0">
@@ -460,16 +467,21 @@ export function DeliveryMapModal({
               </div>
               <div>
                 <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider">
-                  Estimated delivery
+                  {roadDistanceKm != null ? "Estimated delivery" : "Location preview"}
                 </p>
                 <div className="flex items-baseline gap-2 mt-0.5">
                   <span className="text-xl sm:text-2xl font-black text-foreground tracking-tight">
-                    {displayEta} min
+                    {displayEta != null ? `${displayEta} min` : "Live GPS pending"}
                   </span>
-                  <span className="text-muted-foreground/40 font-bold">|</span>
-                  <span className="text-xs sm:text-sm font-bold text-muted-foreground">
-                    {displayDist} km away
-                  </span>
+                  {displayDist != null && (
+                    <>
+                      <span className="text-muted-foreground/40 font-bold">|</span>
+                      <span className="text-xs sm:text-sm font-bold text-muted-foreground">
+                        {roadDistanceKm == null ? "~" : ""}
+                        {displayDist} km away
+                      </span>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -486,7 +498,7 @@ export function DeliveryMapModal({
 
           {/* Leaflet Map */}
           <MapContainer
-            center={center}
+            center={center || [safeEnd.lat, safeEnd.lng]}
             zoom={14}
             scrollWheelZoom={true}
             className="h-full w-full z-0"
@@ -496,24 +508,26 @@ export function DeliveryMapModal({
               attribution={MAP_LAYERS[currentLayer].attribution}
               url={MAP_LAYERS[currentLayer].url}
               subdomains={MAP_LAYERS[currentLayer].subdomains}
-              maxZoom={19}
+              maxZoom={MAP_LAYERS[currentLayer].maxZoom}
             />
 
             <MapBoundsController points={allFitPoints} recenterTrigger={recenterCount} />
 
-            {/* Rider Position (Scooter Icon) */}
-            <Marker position={[safeStart.lat, safeStart.lng]} icon={riderDivIcon}>
-              <Popup>
-                <div className="p-1 text-xs">
-                  <strong className="block text-emerald-700 font-bold flex items-center gap-1">
-                    <Bike className="h-3.5 w-3.5" /> Your Live Location
-                  </strong>
-                  <span className="text-muted-foreground text-[11px]">
-                    Dispatch position on route
-                  </span>
-                </div>
-              </Popup>
-            </Marker>
+            {/* Rider Position (Scooter Icon — rendered ONLY when real GPS coordinates exist) */}
+            {safeStart && (
+              <Marker position={[safeStart.lat, safeStart.lng]} icon={riderDivIcon}>
+                <Popup>
+                  <div className="p-1 text-xs">
+                    <strong className="block text-emerald-700 font-bold flex items-center gap-1">
+                      <Bike className="h-3.5 w-3.5" /> Your Live Location
+                    </strong>
+                    <span className="text-muted-foreground text-[11px]">
+                      Dispatch position on route
+                    </span>
+                  </div>
+                </Popup>
+              </Marker>
+            )}
 
             {/* Intermediate Multi-Vendor Store Stops */}
             {validIntermediate.map((stop, i) => (
@@ -619,6 +633,8 @@ export function DeliveryMapModal({
             onToggle={setCurrentLayer}
             className="bottom-4 left-4 shadow-xl"
           />
+            </>
+          )}
         </div>
 
         {/* Bottom Card / Sheet (Exact replica of screenshot) */}
@@ -713,7 +729,7 @@ export function DeliveryMapModal({
                   {isPickupPhase ? "Pick up from Store" : (customerName ? `Dropoff: ${customerName}` : "Rider is on the way")}
                 </h4>
                 <p className="text-xs text-muted-foreground truncate mt-0.5">
-                  {safeEnd.address || "Your order is on the way to you"}
+                  {safeEnd?.address || endLocation?.address || "Delivery location unavailable"}
                 </p>
               </div>
             </div>
@@ -727,7 +743,7 @@ export function DeliveryMapModal({
               >
                 <Phone className="h-5 w-5" />
               </a>
-            ) : (
+            ) : liveNavigationUrl ? (
               <a
                 href={liveNavigationUrl}
                 target="_blank"
@@ -737,20 +753,27 @@ export function DeliveryMapModal({
               >
                 <Navigation className="h-5 w-5" />
               </a>
-            )}
+            ) : null}
           </div>
 
-          {/* Google Maps External Turn-by-Turn GPS Button */}
-          <a
-            href={liveNavigationUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full h-11 rounded-2xl bg-[#064e3b] hover:bg-[#065f46] text-white font-bold text-xs shadow-md flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
-          >
-            <Navigation className="h-4 w-4 text-emerald-300" />
-            <span>Open in Google Maps (Voice GPS)</span>
-            <ExternalLink className="h-3.5 w-3.5 opacity-80" />
-          </a>
+          {/* Google Maps External Turn-by-Turn GPS Button (only when real destination coordinates exist) */}
+          {liveNavigationUrl ? (
+            <a
+              href={liveNavigationUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full h-11 rounded-2xl bg-[#064e3b] hover:bg-[#065f46] text-white font-bold text-xs shadow-md flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+            >
+              <Navigation className="h-4 w-4 text-emerald-300" />
+              <span>Open in Google Maps (Voice GPS)</span>
+              <ExternalLink className="h-3.5 w-3.5 opacity-80" />
+            </a>
+          ) : (
+            <div className="w-full h-11 rounded-2xl bg-amber-100 text-amber-900 font-bold text-xs flex items-center justify-center gap-2">
+              <MapPin className="h-4 w-4 text-amber-600" />
+              <span>Delivery Location Unavailable — Confirm Address First</span>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

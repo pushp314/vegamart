@@ -17,6 +17,7 @@ import { AppHeader } from "@/components/layout/app-header";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
+import { isValidCoordPair } from "@/lib/precise-location";
 
 export const Route = createFileRoute("/rider/$orderId")({
   head: () => ({ meta: [{ title: "Rider Delivery Assistant — Vegamart" }] }),
@@ -49,8 +50,12 @@ function RiderOrderTaskPage() {
   const tracking = trackingRes?.data?.data || trackingRes?.data;
   const isAlreadyDelivered = tracking?.status === "DELIVERED" || isCompleted;
 
-  const destLat = tracking?.delivery_location?.lat || tracking?.dropoff_lat;
-  const destLng = tracking?.delivery_location?.lng || tracking?.dropoff_lng;
+  const rawDestLat = tracking?.delivery_location?.lat ?? tracking?.dropoff_lat;
+  const rawDestLng = tracking?.delivery_location?.lng ?? tracking?.dropoff_lng;
+  const destLat = rawDestLat != null && rawDestLat !== "" ? Number(rawDestLat) : NaN;
+  const destLng = rawDestLng != null && rawDestLng !== "" ? Number(rawDestLng) : NaN;
+  const hasValidDestCoords = isValidCoordPair(destLat, destLng);
+  const destinationSource = tracking?.destination_source || tracking?.delivery_location?.source;
   const customerAddress =
     tracking?.delivery_location?.address ||
     tracking?.dropoff_address ||
@@ -76,13 +81,11 @@ function RiderOrderTaskPage() {
     tracking?.address?.exact_location ||
     null;
 
-  // Google Maps Driving Navigation Intent URL
+  // Official Google Maps Driving Navigation URL — generated ONLY from valid destination coordinates!
   const googleMapsUrl = useMemo(() => {
-    if (destLat && destLng) {
-      return `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
-    }
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(customerAddress)}`;
-  }, [destLat, destLng, customerAddress]);
+    if (!hasValidDestCoords) return null;
+    return `https://www.google.com/maps/dir/?api=1&destination=${destLat},${destLng}&travelmode=driving`;
+  }, [hasValidDestCoords, destLat, destLng]);
 
   // Live GPS Tracking Broadcaster
   useEffect(() => {
@@ -204,16 +207,35 @@ function RiderOrderTaskPage() {
           </div>
         ) : (
           <>
-            {/* 1-Tap Google Maps Navigation CTA */}
-            <a
-              href={googleMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full flex items-center justify-center gap-2 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-98 text-white font-bold text-sm py-4 shadow-lg transition-all"
-            >
-              <Navigation className="h-5 w-5 fill-white" />
-              <span>Open in Google Maps Navigation</span>
-            </a>
+            {/* 1-Tap Google Maps Navigation CTA (only when valid coordinates exist) */}
+            {googleMapsUrl ? (
+              <div className="space-y-1.5">
+                <a
+                  href={googleMapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-blue-600 hover:bg-blue-500 active:scale-98 text-white font-bold text-sm py-4 shadow-lg transition-all"
+                >
+                  <Navigation className="h-5 w-5 fill-white" />
+                  <span>Open in Google Maps Navigation</span>
+                </a>
+                {destinationSource === "legacy_address" && (
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 text-center">
+                    Legacy unverified pin — please double-check landmark or call customer before arriving.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-4 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                <AlertCircle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Delivery Location Unavailable</p>
+                  <p className="font-normal mt-0.5">
+                    Exact GPS coordinates are missing for this order. Call the customer or shop to confirm the exact doorstep before riding.
+                  </p>
+                </div>
+              </div>
+            )}
 
             {/* Customer & Doorstep Card */}
             <div className="rounded-3xl border border-border bg-white dark:bg-slate-900 p-5 shadow-soft space-y-4">

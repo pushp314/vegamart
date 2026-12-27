@@ -24,7 +24,7 @@ import { calculateStoreAvailability } from "../utils/store-schedule";
 import { razorpayGateway } from "../payments/razorpay.gateway";
 import { ApiError, NotFoundError } from "../utils/ApiError";
 import { HttpStatus } from "../utils/httpStatus";
-import { evaluateVendorCoverage, hasValidCoordinates, resolveVendorCoordinates } from "../utils/geo";
+import { evaluateVendorCoverage, hasValidCoordinates, haversineDistanceKm, resolveVendorCoordinates } from "../utils/geo";
 import * as dailyLocationRepo from "../repositories/vendor-daily-location.repository";
 import { sha256Hex } from "../utils/crypto";
 import { generateDeliveryOtp, generateInvoiceNumber, generateOrderNumber } from "../utils/order";
@@ -1183,6 +1183,20 @@ export const checkoutService = {
           const advanceNote = isAdvance
             ? ` (${optConfig?.advance_percentage || 20}% Advance: ₹${amountCharged} paid online, Balance due on arrival: ₹${Math.max(0, groupTotal - amountCharged)})`
             : "";
+          const hasCustomerCoords = hasValidCoordinates(address.latitude, address.longitude);
+          const groupVendor = await findVendorById(group.vendor_id);
+          const vendorCoords = groupVendor ? resolveVendorCoordinates(groupVendor) : null;
+          const estimatedDistanceKm =
+            hasCustomerCoords && vendorCoords && hasValidCoordinates(vendorCoords.latitude, vendorCoords.longitude)
+              ? Math.round(
+                  haversineDistanceKm(
+                    vendorCoords.latitude as number,
+                    vendorCoords.longitude as number,
+                    address.latitude as number,
+                    address.longitude as number
+                  ) * 100
+                ) / 100
+              : null;
 
           const order = await orderRepo.createOrder(
             {
@@ -1191,6 +1205,9 @@ export const checkoutService = {
               user_id: userId,
               vendor_id: group.vendor_id,
               address_id: address.id,
+              customer_lat: hasCustomerCoords ? (address.latitude as number) : null,
+              customer_lng: hasCustomerCoords ? (address.longitude as number) : null,
+              estimated_distance_km: estimatedDistanceKm,
               coupon_id: (summary.coupon && (groupDiscount > 0 || summary.coupon.type === "FREE_DELIVERY" || computations.length === 1)) ? summary.coupon.id : null,
               coupon_discount: 0,
               items_subtotal: group.items_subtotal,
@@ -1737,6 +1754,20 @@ export const checkoutService = {
 
         const deliveryInfo = group.delivery_configs ? getDeliveryOptionConfig(input.delivery_slot, group.delivery_configs) : null;
         const deliverySlotLabel = input.delivery_slot || deliveryInfo?.name || "VegaMart Home Delivery";
+        const hasCustomerCoords = hasValidCoordinates(address.latitude, address.longitude);
+        const groupVendor = await findVendorById(group.vendor_id);
+        const vendorCoords = groupVendor ? resolveVendorCoordinates(groupVendor) : null;
+        const estimatedDistanceKm =
+          hasCustomerCoords && vendorCoords && hasValidCoordinates(vendorCoords.latitude, vendorCoords.longitude)
+            ? Math.round(
+                haversineDistanceKm(
+                  vendorCoords.latitude as number,
+                  vendorCoords.longitude as number,
+                  address.latitude as number,
+                  address.longitude as number
+                ) * 100
+              ) / 100
+            : null;
 
         const order = await orderRepo.createOrder(
           {
@@ -1745,6 +1776,9 @@ export const checkoutService = {
             user_id: userId,
             vendor_id: group.vendor_id,
             address_id: address.id,
+            customer_lat: hasCustomerCoords ? (address.latitude as number) : null,
+            customer_lng: hasCustomerCoords ? (address.longitude as number) : null,
+            estimated_distance_km: estimatedDistanceKm,
             coupon_id: (summary.coupon && (groupDiscount > 0 || summary.coupon.type === "FREE_DELIVERY" || computations.length === 1)) ? summary.coupon.id : null,
             coupon_discount: groupDiscount,
             items_subtotal: group.items_subtotal,

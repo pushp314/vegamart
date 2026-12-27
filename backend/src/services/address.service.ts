@@ -1,5 +1,7 @@
 import * as addressRepo from "../repositories/address.repository";
-import { ForbiddenError, NotFoundError } from "../utils/ApiError";
+import { ApiError, ForbiddenError, NotFoundError } from "../utils/ApiError";
+import { HttpStatus } from "../utils/httpStatus";
+import { hasValidCoordinates } from "../utils/geo";
 import type { CreateAddressBody, UpdateAddressBody } from "../validators/address.validators";
 
 export const addressService = {
@@ -22,11 +24,17 @@ export const addressService = {
     const pincode = (input.pincode || "000000").trim().slice(0, 10);
     const country = (input.country || "India").trim().slice(0, 60);
     const phone = input.phone ? String(input.phone).trim().slice(0, 20) : null;
-    const mapUrl = input.map_url
-      ? String(input.map_url).trim().slice(0, 500)
-      : input.latitude && input.longitude
-      ? `https://www.google.com/maps?q=${input.latitude},${input.longitude}`.slice(0, 500)
-      : null;
+    const resolvedLat = input.latitude !== undefined ? input.latitude : input.lat;
+    const resolvedLng = input.longitude !== undefined ? input.longitude : input.lng;
+    const hasCoords = hasValidCoordinates(resolvedLat, resolvedLng);
+    const lat = hasCoords ? (resolvedLat as number) : null;
+    const lng = hasCoords ? (resolvedLng as number) : null;
+    const mapUrl =
+      input.map_url && String(input.map_url).trim()
+        ? String(input.map_url).trim().slice(0, 500)
+        : hasCoords
+        ? `https://www.google.com/maps?q=${lat},${lng}`.slice(0, 500)
+        : null;
     const exactLocation = input.exact_location ? String(input.exact_location).trim().slice(0, 500) : null;
 
     return addressRepo.create({
@@ -38,8 +46,8 @@ export const addressService = {
       state,
       pincode,
       country,
-      latitude: input.latitude ?? null,
-      longitude: input.longitude ?? null,
+      latitude: lat,
+      longitude: lng,
       map_url: mapUrl,
       exact_location: exactLocation,
       phone,
@@ -64,8 +72,30 @@ export const addressService = {
     if (input.phone !== undefined) sanitized.phone = input.phone ? String(input.phone).trim().slice(0, 20) : null;
     if (input.map_url !== undefined) sanitized.map_url = input.map_url ? String(input.map_url).trim().slice(0, 500) : null;
     if (input.exact_location !== undefined) sanitized.exact_location = input.exact_location ? String(input.exact_location).trim().slice(0, 500) : null;
-    if (input.latitude !== undefined) sanitized.latitude = input.latitude;
-    if (input.longitude !== undefined) sanitized.longitude = input.longitude;
+
+    const rawLat = input.latitude !== undefined ? input.latitude : input.lat;
+    const rawLng = input.longitude !== undefined ? input.longitude : input.lng;
+    const coordUpdateRequested = rawLat !== undefined || rawLng !== undefined;
+    if (coordUpdateRequested) {
+      const nextLat = rawLat !== undefined ? rawLat : address.latitude;
+      const nextLng = rawLng !== undefined ? rawLng : address.longitude;
+      if (nextLat === null && nextLng === null) {
+        sanitized.latitude = null;
+        sanitized.longitude = null;
+        if (input.map_url === undefined) sanitized.map_url = null;
+      } else if (hasValidCoordinates(nextLat, nextLng)) {
+        sanitized.latitude = nextLat;
+        sanitized.longitude = nextLng;
+        if (input.map_url === undefined) {
+          sanitized.map_url = `https://www.google.com/maps?q=${nextLat},${nextLng}`.slice(0, 500);
+        }
+      } else {
+        throw new ApiError(HttpStatus.BAD_REQUEST, "Invalid coordinate pair: provide finite latitude and longitude together.", {
+          code: "INVALID_COORDINATES",
+        });
+      }
+    }
+
     if (input.is_default !== undefined) sanitized.is_default = input.is_default;
 
     return addressRepo.update(address.id, sanitized as never);

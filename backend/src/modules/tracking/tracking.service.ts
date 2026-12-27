@@ -122,14 +122,29 @@ export class TrackingService {
     // Deduct credit when road routing is initiated for this order (idempotent, non-blocking)
     trackingCreditService.deductCreditForOrder(masterOrder.id).catch(() => {});
 
-    // Resolve delivery address coordinates
+    // Resolve immutable canonical order destination coordinates FIRST, then saved address (legacy orders only).
     let deliveryCoords: { lat: number; lng: number } | null = null;
-    if (masterOrder.address_id) {
+    const firstOrder = masterOrder.orders[0];
+    if (
+      firstOrder?.customer_lat != null &&
+      firstOrder?.customer_lng != null &&
+      Number.isFinite(firstOrder.customer_lat) &&
+      Number.isFinite(firstOrder.customer_lng) &&
+      !(firstOrder.customer_lat === 0 && firstOrder.customer_lng === 0)
+    ) {
+      deliveryCoords = { lat: firstOrder.customer_lat, lng: firstOrder.customer_lng };
+    } else if (masterOrder.address_id) {
       const addr = await prisma.address.findUnique({
         where: { id: masterOrder.address_id },
         select: { latitude: true, longitude: true },
       });
-      if (addr?.latitude && addr?.longitude) {
+      if (
+        addr?.latitude != null &&
+        addr?.longitude != null &&
+        Number.isFinite(addr.latitude) &&
+        Number.isFinite(addr.longitude) &&
+        !(addr.latitude === 0 && addr.longitude === 0)
+      ) {
         deliveryCoords = { lat: addr.latitude, lng: addr.longitude };
       }
     }
@@ -654,16 +669,33 @@ export class TrackingService {
       }
     }
 
-    // 5. Delivery Address
-    let deliveryCoords = { lat: 0, lng: 0, address: "Delivery Address" };
+    // 5. Delivery Address (canonical immutable snapshot first; null coords when missing — never {0, 0}!)
+    const snapOrder = masterOrder.orders[0];
+    const hasOrderSnap =
+      snapOrder?.customer_lat != null &&
+      snapOrder?.customer_lng != null &&
+      Number.isFinite(snapOrder.customer_lat) &&
+      Number.isFinite(snapOrder.customer_lng) &&
+      !(snapOrder.customer_lat === 0 && snapOrder.customer_lng === 0);
+    let deliveryCoords: { lat: number | null; lng: number | null; address: string } = {
+      lat: hasOrderSnap ? snapOrder!.customer_lat! : null,
+      lng: hasOrderSnap ? snapOrder!.customer_lng! : null,
+      address: "Delivery Address",
+    };
     if (masterOrder.address_id) {
       const addr = await prisma.address.findUnique({
         where: { id: masterOrder.address_id },
       });
       if (addr) {
+        const hasAddrCoords =
+          addr.latitude != null &&
+          addr.longitude != null &&
+          Number.isFinite(addr.latitude) &&
+          Number.isFinite(addr.longitude) &&
+          !(addr.latitude === 0 && addr.longitude === 0);
         deliveryCoords = {
-          lat: addr.latitude ?? 0,
-          lng: addr.longitude ?? 0,
+          lat: hasOrderSnap ? snapOrder!.customer_lat! : hasAddrCoords ? addr.latitude : null,
+          lng: hasOrderSnap ? snapOrder!.customer_lng! : hasAddrCoords ? addr.longitude : null,
           address: addr.full_address || [addr.landmark, addr.city, addr.pincode].filter(Boolean).join(", "),
         };
       }
@@ -754,9 +786,21 @@ export class TrackingService {
         select: { current_lat: true, current_lng: true },
       });
 
+      const startLat = partner?.current_lat ?? masterOrder.orders[0]?.vendor?.latitude ?? null;
+      const startLng = partner?.current_lng ?? masterOrder.orders[0]?.vendor?.longitude ?? null;
+      if (
+        startLat == null ||
+        startLng == null ||
+        !Number.isFinite(startLat) ||
+        !Number.isFinite(startLng) ||
+        (startLat === 0 && startLng === 0)
+      ) {
+        return;
+      }
+
       const startPos = {
-        lat: partner?.current_lat ?? masterOrder.orders[0]?.vendor?.latitude ?? 21.9588,
-        lng: partner?.current_lng ?? masterOrder.orders[0]?.vendor?.longitude ?? 82.9588,
+        lat: startLat,
+        lng: startLng,
       };
 
       await this.getOrCalculateRoadRoute(masterOrderId, startPos, true);

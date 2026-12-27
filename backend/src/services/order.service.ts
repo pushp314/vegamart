@@ -1393,11 +1393,39 @@ export const orderService = {
       }
     }
 
-    // 2. Create or update DeliveryTracking record
-    const pickupLat = vendor.latitude || 21.9588;
-    const pickupLng = vendor.longitude || 82.9588;
-    const dropoffLat = order.address?.latitude || pickupLat;
-    const dropoffLng = order.address?.longitude || pickupLng;
+    // 2. Create or update DeliveryTracking record using canonical coordinates ONLY (never fabricate vendor/Sakti fallbacks!)
+    const pickupLat =
+      typeof vendor.latitude === "number" && Number.isFinite(vendor.latitude) && vendor.latitude !== 0
+        ? vendor.latitude
+        : null;
+    const pickupLng =
+      typeof vendor.longitude === "number" && Number.isFinite(vendor.longitude) && vendor.longitude !== 0
+        ? vendor.longitude
+        : null;
+
+    const hasSnapshotDropoff =
+      typeof order.customer_lat === "number" &&
+      typeof order.customer_lng === "number" &&
+      Number.isFinite(order.customer_lat) &&
+      Number.isFinite(order.customer_lng) &&
+      !(order.customer_lat === 0 && order.customer_lng === 0);
+    const hasLegacyDropoff =
+      typeof order.address?.latitude === "number" &&
+      typeof order.address?.longitude === "number" &&
+      Number.isFinite(order.address.latitude) &&
+      Number.isFinite(order.address.longitude) &&
+      !(order.address.latitude === 0 && order.address.longitude === 0);
+
+    const dropoffLat = hasSnapshotDropoff
+      ? order.customer_lat
+      : hasLegacyDropoff
+      ? order.address!.latitude
+      : null;
+    const dropoffLng = hasSnapshotDropoff
+      ? order.customer_lng
+      : hasLegacyDropoff
+      ? order.address!.longitude
+      : null;
 
     const inHouseRiderData = {
       name: input.rider_name,
@@ -1484,11 +1512,13 @@ export const orderService = {
     // 5. Warm road route & deduct tracking credit (idempotent)
     trackingCreditService.deductCreditForOrder(order.master_order_id || order.id).catch(() => {});
     try {
-      await trackingService.getOrCalculateRoadRoute(
-        order.master_order_id || order.id,
-        { lat: pickupLat, lng: pickupLng },
-        true
-      );
+      if (pickupLat != null && pickupLng != null) {
+        await trackingService.getOrCalculateRoadRoute(
+          order.master_order_id || order.id,
+          { lat: pickupLat, lng: pickupLng },
+          true
+        );
+      }
     } catch {}
 
     // 6. Realtime publish

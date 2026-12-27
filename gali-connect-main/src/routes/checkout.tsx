@@ -25,6 +25,7 @@ import {
 import { AppHeader } from "@/components/layout/app-header";
 import { useCart } from "@/context/cart-context";
 import { AddressModal, AddressData } from "@/components/marketplace/address-modal";
+import { addressNeedsReconfirmation } from "@/lib/precise-location";
 import { PaymentFailureModal } from "@/components/checkout/PaymentFailureModal";
 import { MultiStoreLiveBadge } from "@/components/marketplace/MultiStoreLiveBadge";
 import { formatAmount } from "@/lib/format";
@@ -700,12 +701,13 @@ export function CheckoutContent() {
       return;
     }
     const isDeliveryOrder = !isSelfPickup;
-    const hasAddressCoordinates = hasValidCoordinates(
-      selectedAddress.latitude,
-      selectedAddress.longitude,
-    );
-    if (isDeliveryOrder && !hasAddressCoordinates) {
-      toast.error("Exact GPS pin is compulsory for delivery! Please pin your location so the rider can navigate to your door.");
+    const addrCheck = addressNeedsReconfirmation(selectedAddress);
+    if (isDeliveryOrder && addrCheck.needsConfirm) {
+      toast.error(
+        addrCheck.reason === "placeholder"
+          ? "This address uses an old placeholder pin. Please reconfirm your exact doorstep on the map before ordering."
+          : "Exact doorstep pin is required for delivery! Please confirm your location so the rider can navigate to your door."
+      );
       setEditingAddress(selectedAddress);
       setAddressModalOpen(true);
       return;
@@ -1200,15 +1202,22 @@ export function CheckoutContent() {
                                 Default
                               </span>
                             )}
-                            {a.latitude && a.longitude && Number(a.latitude) > 5 && Number(a.longitude) > 60 ? (
-                              <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 flex items-center gap-0.5">
-                                <MapPin className="h-2.5 w-2.5" /> GPS Pinned
-                              </span>
-                            ) : (
-                              <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 flex items-center gap-0.5">
-                                <AlertTriangle className="h-2.5 w-2.5 text-amber-600" /> Pin Required
-                              </span>
-                            )}
+                            {(() => {
+                              const check = addressNeedsReconfirmation(a);
+                              if (!check.needsConfirm) {
+                                return (
+                                  <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 flex items-center gap-0.5">
+                                    <MapPin className="h-2.5 w-2.5" /> Pinned
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="text-[9.5px] font-extrabold px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300 flex items-center gap-0.5">
+                                  <AlertTriangle className="h-2.5 w-2.5 text-amber-600" />
+                                  {check.reason === "placeholder" ? "Reconfirm Pin" : "Pin Required"}
+                                </span>
+                              );
+                            })()}
                           </div>
                           <p className="text-[11px] text-muted-foreground truncate mt-0.5">
                             {a.line1}, {a.city}, {a.pincode}
@@ -1257,13 +1266,17 @@ export function CheckoutContent() {
                   })
                 )}
 
-                {/* 📍 Compulsory Location Pin Warning */}
-                {!isSelfPickup && selectedAddress && !(selectedAddress.latitude && selectedAddress.longitude && Number(selectedAddress.latitude) > 5 && Number(selectedAddress.longitude) > 60) && (
+                {/* 📍 Compulsory Location Pin / Legacy Reconfirmation Warning */}
+                {!isSelfPickup && selectedAddress && addressNeedsReconfirmation(selectedAddress).needsConfirm && (
                   <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-950 dark:text-amber-200 space-y-2 mt-2 animate-in fade-in">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 font-bold text-xs">
                         <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                        <span>GPS Pin Required for Delivery</span>
+                        <span>
+                          {addressNeedsReconfirmation(selectedAddress).reason === "placeholder"
+                            ? "Reconfirm Exact Doorstep Pin"
+                            : "GPS Pin Required for Delivery"}
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -1273,11 +1286,15 @@ export function CheckoutContent() {
                         }}
                         className="text-xs font-bold text-primary underline hover:text-primary/80"
                       >
-                        Pin Location Now
+                        {addressNeedsReconfirmation(selectedAddress).reason === "placeholder"
+                          ? "Reconfirm Pin"
+                          : "Pin Location Now"}
                       </button>
                     </div>
                     <p className="text-[11px] text-muted-foreground leading-normal">
-                      Your selected delivery address does not have GPS coordinates. Pinning your exact location is mandatory so the delivery rider can navigate straight to your doorstep.
+                      {addressNeedsReconfirmation(selectedAddress).reason === "placeholder"
+                        ? "This saved address contains an approximate placeholder location. Please drag the pin onto your exact building entrance before placing your order."
+                        : "Your selected delivery address does not have valid coordinates. Pinning your exact location is required so the delivery rider can reach your doorstep."}
                     </p>
                   </div>
                 )}
@@ -2087,6 +2104,7 @@ export function CheckoutContent() {
       </div>
 
       <AddressModal
+        key={addressModalOpen ? (editingAddress?.id || "new") : "closed"}
         open={addressModalOpen}
         onClose={() => {
           setAddressModalOpen(false);

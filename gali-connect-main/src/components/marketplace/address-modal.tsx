@@ -1,21 +1,29 @@
-import { useState, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import {
   X,
   MapPin,
   Loader2,
-  Navigation,
   CheckCircle2,
   LocateFixed,
   ExternalLink,
   Link2,
-  Search,
   Compass,
   AlertCircle,
   Sparkles,
+  ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useLocation } from "@/hooks/use-location";
+import {
+  acquirePreciseLocation,
+  addressNeedsReconfirmation,
+  getAccuracyPolicyMessage,
+  isValidCoordPair,
+  parseLocationInput,
+  type LocationSource,
+  type PreciseLocationReading,
+} from "@/lib/precise-location";
 
 // Lazy-load interactive map for client-side rendering safety
 const AddressPinMap = lazy(() =>
@@ -51,43 +59,15 @@ interface AddressModalProps {
 
 type LocationMode = "gps" | "link" | "map";
 
-function extractCoordinatesFromInput(input: string): { lat: number; lng: number } | null {
-  if (!input) return null;
-  const trimmed = input.trim();
-
-  // Match raw coordinates: "21.9588, 82.9588" or "21.9588 82.9588"
-  const coordMatch = trimmed.match(/([-+]?\d{1,2}\.\d+)[,\s]+([-+]?\d{1,3}\.\d+)/);
-  if (coordMatch && coordMatch[1] && coordMatch[2]) {
-    const lat = parseFloat(coordMatch[1]);
-    const lng = parseFloat(coordMatch[2]);
-    if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
-      return { lat, lng };
-    }
-  }
-
-  // Match ?q=lat,lng in Google Maps URLs
-  const qMatch = trimmed.match(/[?&]q=([-+]?\d{1,2}\.\d+),([-+]?\d{1,3}\.\d+)/);
-  if (qMatch && qMatch[1] && qMatch[2]) {
-    return { lat: parseFloat(qMatch[1]), lng: parseFloat(qMatch[2]) };
-  }
-
-  // Match @lat,lng in Google Maps URLs
-  const atMatch = trimmed.match(/@([-+]?\d{1,2}\.\d+),([-+]?\d{1,3}\.\d+)/);
-  if (atMatch && atMatch[1] && atMatch[2]) {
-    return { lat: parseFloat(atMatch[1]), lng: parseFloat(atMatch[2]) };
-  }
-
-  // Match destination=lat,lng
-  const destMatch = trimmed.match(/destination=([-+]?\d{1,2}\.\d+),([-+]?\d{1,3}\.\d+)/);
-  if (destMatch && destMatch[1] && destMatch[2]) {
-    return { lat: parseFloat(destMatch[1]), lng: parseFloat(destMatch[2]) };
-  }
-
-  return null;
-}
-
 export function AddressModal({ open, onClose, onSave, initialData }: AddressModalProps) {
   const { selectedCity, activeAddress } = useLocation();
+
+  const initialNeedsConfirm = initialData
+    ? addressNeedsReconfirmation(initialData)
+    : { needsConfirm: true, reason: "missing" as const };
+  const initialHasValidCoords =
+    !initialNeedsConfirm.needsConfirm &&
+    isValidCoordPair(initialData?.latitude, initialData?.longitude);
 
   const [label, setLabel] = useState(initialData?.label || "Home");
   const [fullName, setFullName] = useState(initialData?.full_name || "");
@@ -97,195 +77,244 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
   const [city, setCity] = useState(initialData?.city || selectedCity || "");
   const [state, setState] = useState(initialData?.state || "");
   const [pincode, setPincode] = useState(initialData?.pincode || "");
-  const [latitude, setLatitude] = useState<number | null>(initialData?.latitude ?? null);
-  const [longitude, setLongitude] = useState<number | null>(initialData?.longitude ?? null);
+  const [latitude, setLatitude] = useState<number | null>(
+    initialHasValidCoords ? (initialData!.latitude as number) : null
+  );
+  const [longitude, setLongitude] = useState<number | null>(
+    initialHasValidCoords ? (initialData!.longitude as number) : null
+  );
+  const [mapCenterHint, setMapCenterHint] = useState<{ lat: number; lng: number } | null>(null);
   const [mapUrl, setMapUrl] = useState<string | null>(
-    initialData?.map_url ??
-      (initialData?.latitude && initialData?.longitude
-        ? `https://www.google.com/maps?q=${initialData.latitude},${initialData.longitude}`
-        : null)
+    initialHasValidCoords
+      ? initialData?.map_url ??
+          `https://www.google.com/maps?q=${initialData!.latitude},${initialData!.longitude}`
+      : null
   );
   const [exactLocation, setExactLocation] = useState<string | null>(
     initialData?.exact_location ?? null
   );
+  const [locationSource, setLocationSource] = useState<LocationSource | null>(
+    initialHasValidCoords ? "legacy" : null
+  );
+  const [hasConfirmedLocation, setHasConfirmedLocation] = useState<boolean>(initialHasValidCoords);
+  const [gpsReading, setGpsReading] = useState<PreciseLocationReading | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [linkWarning, setLinkWarning] = useState<string | null>(null);
 
-  const [locationMode, setLocationMode] = useState<LocationMode>("gps");
+  const [locationMode, setLocationMode] = useState<LocationMode>(
+    initialNeedsConfirm.needsConfirm && initialData ? "map" : "gps"
+  );
   const [pastedLink, setPastedLink] = useState("");
   const [isParsingLink, setIsParsingLink] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [isDefault, setIsDefault] = useState(initialData?.is_default || false);
   const [saving, setSaving] = useState(false);
+  const gpsAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      gpsAbortRef.current?.abort();
+    };
+  }, []);
 
   if (!open) return null;
 
-  // Reverse geocode lat/lng to fill street, area, city, pincode
-  const reverseGeocode = async (lat: number, lng: number) => {
+  // Optional reverse geocode helper — fills blank fields only and never alters confirmed coordinates or overwrites typed details.
+  const applyPinCoordinates = async (
+    lat: number,
+    lng: number,
+    source: LocationSource,
+    options?: { silentToast?: boolean }
+  ) => {
+    if (!isValidCoordPair(lat, lng)) return;
     setLatitude(lat);
     setLongitude(lng);
+    setLocationSource(source);
+    setHasConfirmedLocation(false);
     setMapUrl(`https://www.google.com/maps?q=${lat},${lng}`);
+    setLinkWarning(null);
 
-    // 1. First attempt reliable backend reverse geocode endpoint (avoids browser CORS & OSM user-agent blocks)
     try {
       const res = await api.get<any>(`/locations/reverse-geocode?lat=${lat}&lng=${lng}`);
       const data = res?.data?.data || res?.data;
       if (data && (data.city || data.line1 || data.exact_location)) {
-        if (data.line1 && (!line1 || line1.length < 5)) setLine1(data.line1);
-        if (data.line2 && (!line2 || line2.length < 5)) setLine2(data.line2);
-        if (data.city) setCity(data.city);
-        if (data.state) setState(data.state);
-        if (data.pincode) setPincode(data.pincode);
+        if (data.line1 && !line1.trim()) setLine1(data.line1);
+        if (data.line2 && !line2.trim()) setLine2(data.line2);
+        if (data.city && !city.trim()) setCity(data.city);
+        if (data.state && !state.trim()) setState(data.state);
+        if (data.pincode && !pincode.trim()) setPincode(data.pincode);
         if (data.exact_location) setExactLocation(data.exact_location);
-
-        toast.success("📍 Exact GPS location pinned & address details auto-filled!");
+        if (!options?.silentToast) {
+          toast.info("Pin updated. Review details and click Confirm Delivery Location.");
+        }
         return;
       }
     } catch {
-      // Continue to client-side fallback below
+      // Optional reverse-geocoding failure must never invent or alter coordinates.
     }
 
-    // 2. Client-side fallback to Nominatim
-    try {
-      const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`,
-        { headers: { "Accept-Language": "en" } }
-      );
-
-      if (response.ok) {
-        const data = await response.json();
-        const addr = data.address || {};
-
-        const streetName =
-          addr.road || addr.street || addr.residential || addr.neighbourhood || "";
-        const areaName =
-          addr.suburb || addr.neighbourhood || addr.village || addr.subdistrict || "";
-        const cityName =
-          addr.city || addr.town || addr.village || addr.state_district || addr.county || selectedCity || "";
-        const stateName = addr.state || "";
-        const pincodeVal = addr.postcode || "";
-
-        const rawLocStr =
-          data.display_name ||
-          [streetName, areaName, cityName, pincodeVal].filter(Boolean).join(", ");
-        const fetchedLocStr = rawLocStr ? String(rawLocStr).slice(0, 480) : "";
-        setExactLocation(fetchedLocStr);
-
-        if (streetName && (!line1 || line1.length < 5)) setLine1(streetName);
-        if (areaName && (!line2 || line2.length < 5)) setLine2(areaName);
-        if (cityName) setCity(cityName);
-        if (stateName) setState(stateName);
-        if (pincodeVal) setPincode(pincodeVal);
-
-        toast.success("📍 Exact GPS location pinned & address details auto-filled!");
-      } else {
-        setExactLocation(`GPS Coordinates: ${lat.toFixed(6)}, ${lng.toFixed(6)}`);
-        if (!city && selectedCity) setCity(selectedCity);
-        toast.success("📍 GPS coordinates pinned successfully!");
-      }
-    } catch {
-      setExactLocation(`GPS Coordinates: ${lat.toFixed(6)}, ${lng.toFixed(6)}`);
-      if (!city && selectedCity) setCity(selectedCity);
-      toast.success("📍 GPS coordinates pinned successfully!");
+    setExactLocation(
+      source === "manual_pin"
+        ? `Manually pinned doorstep: ${lat.toFixed(6)}, ${lng.toFixed(6)}`
+        : source === "gps"
+        ? `Device GPS pin: ${lat.toFixed(6)}, ${lng.toFixed(6)}`
+        : `Shared coordinates: ${lat.toFixed(6)}, ${lng.toFixed(6)}`
+    );
+    if (!options?.silentToast) {
+      toast.info("Pin placed. Click Confirm Delivery Location to lock this doorstep.");
     }
   };
 
-  // Method 1: Auto-Detect Live GPS
-  const handleUseCurrentLocation = () => {
-    if (!navigator.geolocation) {
-      toast.error("Geolocation is not supported by your browser");
+  // Method 1: High-accuracy multi-reading GPS acquisition
+  const handleUseCurrentLocation = async () => {
+    gpsAbortRef.current?.abort();
+    const controller = new AbortController();
+    gpsAbortRef.current = controller;
+
+    setIsLocating(true);
+    setGpsError(null);
+
+    const result = await acquirePreciseLocation({
+      signal: controller.signal,
+      onReading: (reading) => {
+        setGpsReading(reading);
+      },
+    });
+
+    if (controller.signal.aborted) return;
+    setIsLocating(false);
+
+    if (!result.ok) {
+      if (result.reason !== "aborted") {
+        setGpsError(result.message);
+        toast.error(result.message);
+      }
       return;
     }
 
-    setIsLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        setIsLocating(false);
-        await reverseGeocode(pos.coords.latitude, pos.coords.longitude);
-      },
-      (err) => {
-        setIsLocating(false);
-        if (err.code === 1) {
-          toast.error("Location permission denied. Please allow location access or paste a Google Maps link below.");
-        } else {
-          toast.error("Unable to retrieve location. Please check GPS signal or paste a Google Maps link below.");
-        }
-      },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    );
+    const { reading } = result;
+    setGpsReading(reading);
+
+    // Never overwrite a manually adjusted gate/building entrance with a subsequent GPS reading.
+    if (locationSource === "manual_pin" && isValidCoordPair(latitude, longitude)) {
+      toast.info(
+        `GPS updated (±${Math.round(reading.accuracyMeters)} m), keeping your manually placed pin.`
+      );
+      return;
+    }
+
+    // Never overwrite a better confirmed reading with a poorer reading.
+    if (
+      hasConfirmedLocation &&
+      gpsReading &&
+      reading.accuracyMeters > gpsReading.accuracyMeters
+    ) {
+      toast.info("Kept your more accurate confirmed location.");
+      return;
+    }
+
+    if (reading.tier === "poor") {
+      setGpsError(getAccuracyPolicyMessage("poor", reading.accuracyMeters));
+      setMapCenterHint({ lat: reading.lat, lng: reading.lng });
+      toast.warning(getAccuracyPolicyMessage("poor", reading.accuracyMeters));
+      return;
+    }
+
+    await applyPinCoordinates(reading.lat, reading.lng, "gps", { silentToast: true });
+    toast.info(getAccuracyPolicyMessage(reading.tier, reading.accuracyMeters));
   };
 
-  // Method 2: Paste Google Maps Link or Coordinates (Order for Friend)
+  // Method 2: Strict Link / Raw Coordinate Parser (no URL viewport spoofing, no arbitrary Nominatim URL lookup)
   const handleApplyPastedLink = async () => {
+    setLinkWarning(null);
     if (!pastedLink.trim()) {
-      toast.error("Please paste a Google Maps link or coordinates");
+      toast.error("Please paste a Google Maps link, WhatsApp location, or raw coordinates.");
       return;
     }
 
     setIsParsingLink(true);
     try {
-      const coords = extractCoordinatesFromInput(pastedLink);
-      if (coords) {
-        await reverseGeocode(coords.lat, coords.lng);
+      const parsed = parseLocationInput(pastedLink);
+
+      if (parsed.status === "exact") {
+        await applyPinCoordinates(parsed.lat, parsed.lng, "link_explicit");
         setPastedLink("");
-        setIsParsingLink(false);
         return;
       }
 
-      // If text/place query without raw lat/lng, attempt Nominatim geocoding
-      const query = pastedLink.trim();
-      const cityHint = selectedCity && selectedCity.toLowerCase() !== "city" ? selectedCity : "";
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
-          `${query} ${cityHint} Chhattisgarh India`.trim()
-        )}&limit=1`,
-        { headers: { "Accept-Language": "en" } }
-      );
-
-      if (res.ok) {
-        const results = await res.json();
-        if (results && results.length > 0 && results[0].lat && results[0].lon) {
-          const lat = parseFloat(results[0].lat);
-          const lng = parseFloat(results[0].lon);
-          await reverseGeocode(lat, lng);
-          setPastedLink("");
-          setIsParsingLink(false);
-          return;
-        }
+      if (parsed.status === "viewport_only") {
+        setMapCenterHint({ lat: parsed.candidateLat, lng: parsed.candidateLng });
+        setHasConfirmedLocation(false);
+        setLinkWarning(parsed.message);
+        setLocationMode("map");
+        toast.warning("Link shows a map view center only. Drag the pin to your exact doorstep.");
+        return;
       }
 
-      toast.error(
-        "Could not extract coordinates from this link. Please enter raw coordinates (e.g. 21.9588, 82.9588) or use the map pin."
-      );
-    } catch {
-      toast.error("Failed to parse link. Please enter coordinates or use the map pin.");
+      setLinkWarning(parsed.message);
+      toast.error(parsed.message);
     } finally {
       setIsParsingLink(false);
     }
   };
 
-  // Method 3: Pin on Map
+  // Method 3: Manual Pin Drop / Drag (always takes authority over GPS)
   const handleMapPinChange = async (lat: number, lng: number) => {
-    await reverseGeocode(lat, lng);
+    await applyPinCoordinates(lat, lng, "manual_pin", { silentToast: true });
+  };
+
+  const handleConfirmLocation = () => {
+    if (!isValidCoordPair(latitude, longitude)) {
+      toast.error("Please detect GPS, paste valid coordinates, or tap your exact doorstep on the map first.");
+      return;
+    }
+    setHasConfirmedLocation(true);
+    toast.success(
+      locationSource === "gps"
+        ? "GPS doorstep location confirmed!"
+        : locationSource === "manual_pin"
+        ? "Manual doorstep pin confirmed!"
+        : "Delivery location confirmed!"
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Check mandatory fields
     if (!label || !fullName || !phone || !line1 || !pincode) {
       toast.error("Please fill in all required address fields");
       return;
     }
 
-    // MANDATORY GPS PIN VALIDATION
-    if (!latitude || !longitude || isNaN(latitude) || isNaN(longitude)) {
+    if (!isValidCoordPair(latitude, longitude)) {
       toast.error(
-        "📍 Please pin your delivery location using Live GPS, a Google Maps link, or the map so your delivery partner can reach your doorstep directly!"
+        "Please pin your exact delivery location using Live GPS, coordinates, or the map before saving."
       );
+      return;
+    }
+
+    if (!hasConfirmedLocation) {
+      toast.error("Please click 'Confirm Delivery Location' to verify your exact doorstep pin.");
       return;
     }
 
     setSaving(true);
     try {
+      const sourceLabel =
+        locationSource === "gps"
+          ? `GPS confirmed (±${gpsReading ? Math.round(gpsReading.accuracyMeters) : "?"}m)`
+          : locationSource === "manual_pin"
+          ? "Manually confirmed doorstep pin"
+          : locationSource === "link_explicit"
+          ? "Confirmed shared coordinates"
+          : null;
+
+      const finalExactLocation = exactLocation
+        ? exactLocation.trim().slice(0, 490)
+        : sourceLabel
+        ? `${sourceLabel}: ${latitude!.toFixed(6)}, ${longitude!.toFixed(6)}`.slice(0, 490)
+        : null;
+
       await onSave({
         id: initialData?.id || `addr_${Date.now()}`,
         label: label.trim().slice(0, 60),
@@ -298,11 +327,13 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
         pincode: (pincode.trim() || "000000").slice(0, 10),
         latitude,
         longitude,
-        map_url: mapUrl ? mapUrl.trim().slice(0, 500) : `https://www.google.com/maps?q=${latitude},${longitude}`,
-        exact_location: exactLocation ? exactLocation.trim().slice(0, 490) : null,
+        map_url: mapUrl
+          ? mapUrl.trim().slice(0, 500)
+          : `https://www.google.com/maps?q=${latitude},${longitude}`,
+        exact_location: finalExactLocation,
         is_default: isDefault,
       });
-    } catch (err) {
+    } catch {
       // Parent mutation onError handles toast
     } finally {
       setSaving(false);
@@ -353,9 +384,18 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
                 <Compass className="h-4 w-4" />
                 <span>1. Pin Delivery Location (Required *)</span>
               </div>
-              {latitude && longitude ? (
+              {hasConfirmedLocation && isValidCoordPair(latitude, longitude) ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-[10px] font-extrabold px-2 py-0.5 border border-emerald-300 dark:border-emerald-800">
-                  <CheckCircle2 className="h-3 w-3 text-emerald-600" /> Pinned ({latitude.toFixed(4)}, {longitude.toFixed(4)})
+                  <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                  {locationSource === "gps"
+                    ? "GPS Confirmed"
+                    : locationSource === "manual_pin"
+                    ? "Pin Confirmed"
+                    : "Confirmed"}
+                </span>
+              ) : isValidCoordPair(latitude, longitude) ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-[10px] font-extrabold px-2 py-0.5 border border-amber-300 dark:border-amber-800">
+                  <AlertCircle className="h-3 w-3 text-amber-600" /> Confirm Pin
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 text-[10px] font-extrabold px-2 py-0.5 border border-rose-300 dark:border-rose-800 animate-pulse">
@@ -436,8 +476,15 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
                   </button>
                 </div>
 
-                {/* Show live interactive map preview once GPS is detected so customer can verify and adjust */}
-                {latitude && longitude && (
+                {gpsError && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-2.5 text-[11px] font-medium text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{gpsError}</span>
+                  </div>
+                )}
+
+                {/* Show live interactive map preview once GPS reading or pin exists */}
+                {(isValidCoordPair(latitude, longitude) || gpsReading) && (
                   <div className="space-y-1.5 bg-card p-2 rounded-xl border border-emerald-500/30 shadow-2xs">
                     <div className="flex items-center justify-between px-1 text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
                       <span className="flex items-center gap-1">
@@ -457,9 +504,18 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
                       <AddressPinMap
                         latitude={latitude}
                         longitude={longitude}
+                        hasPin={isValidCoordPair(latitude, longitude)}
+                        gpsReading={gpsReading}
                         defaultCity={selectedCity}
-                        defaultCoords={activeAddress?.latitude ? { lat: activeAddress.latitude, lng: activeAddress.longitude } : null}
+                        defaultCoords={
+                          mapCenterHint ||
+                          (activeAddress?.latitude && activeAddress?.longitude
+                            ? { lat: activeAddress.latitude, lng: activeAddress.longitude }
+                            : null)
+                        }
                         onLocationChange={handleMapPinChange}
+                        onGpsReading={(r) => setGpsReading(r)}
+                        onGpsError={(msg) => setGpsError(msg)}
                       />
                     </Suspense>
                   </div>
@@ -507,12 +563,32 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
                     )}
                   </button>
                 </div>
+                {linkWarning && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-2 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{linkWarning}</span>
+                  </div>
+                )}
               </div>
             )}
 
             {/* TAB CONTENT 3: Draggable Pin on Interactive Map */}
             {locationMode === "map" && (
               <div className="space-y-2 bg-card p-2 rounded-xl border border-border/70 shadow-2xs">
+                {linkWarning && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-2 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{linkWarning}</span>
+                  </div>
+                )}
+                {initialNeedsConfirm.needsConfirm && initialData && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-2 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      This saved address needs doorstep confirmation. Tap your exact building entrance on the map below, then confirm.
+                    </span>
+                  </div>
+                )}
                 <Suspense
                   fallback={
                     <div className="h-[260px] w-full rounded-2xl bg-muted flex items-center justify-center text-xs text-muted-foreground">
@@ -523,21 +599,56 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
                   <AddressPinMap
                     latitude={latitude}
                     longitude={longitude}
+                    hasPin={isValidCoordPair(latitude, longitude)}
+                    gpsReading={gpsReading}
                     defaultCity={selectedCity}
-                    defaultCoords={activeAddress?.latitude ? { lat: activeAddress.latitude, lng: activeAddress.longitude } : null}
+                    defaultCoords={
+                      mapCenterHint ||
+                      (activeAddress?.latitude && activeAddress?.longitude
+                        ? { lat: activeAddress.latitude, lng: activeAddress.longitude }
+                        : null)
+                    }
                     onLocationChange={handleMapPinChange}
+                    onGpsReading={(r) => setGpsReading(r)}
+                    onGpsError={(msg) => setGpsError(msg)}
                   />
                 </Suspense>
               </div>
             )}
 
-            {/* Pinned Success Card (Always Visible Once Location is Selected) */}
-            {latitude && longitude && (
-              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 space-y-1 text-xs">
-                <div className="font-bold text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-1">
-                  <span className="flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                    <span>Exact Delivery Coordinates Pinned</span>
+            {/* Doorstep Verification Card (explicit confirmation required before saving) */}
+            {isValidCoordPair(latitude, longitude) && (
+              <div
+                className={`rounded-xl border p-2.5 space-y-2 text-xs ${
+                  hasConfirmedLocation
+                    ? "border-emerald-500/30 bg-emerald-500/10"
+                    : "border-amber-400/50 bg-amber-50 dark:bg-amber-950/30"
+                }`}
+              >
+                <div className="font-bold flex items-center justify-between gap-2 flex-wrap">
+                  <span
+                    className={`flex items-center gap-1.5 ${
+                      hasConfirmedLocation
+                        ? "text-emerald-800 dark:text-emerald-300"
+                        : "text-amber-900 dark:text-amber-200"
+                    }`}
+                  >
+                    {hasConfirmedLocation ? (
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                    )}
+                    <span>
+                      {hasConfirmedLocation
+                        ? locationSource === "gps"
+                          ? "Device GPS Doorstep Confirmed"
+                          : locationSource === "manual_pin"
+                          ? "Manually Confirmed Doorstep Pin"
+                          : locationSource === "link_explicit"
+                          ? "Shared Coordinates Confirmed"
+                          : "Saved Doorstep Pin"
+                        : "Please Confirm Exact Doorstep Pin"}
+                    </span>
                   </span>
                   {mapUrl && (
                     <a
@@ -546,15 +657,35 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 hover:underline"
                     >
-                      <ExternalLink className="h-3 w-3" /> Test in Google Maps
+                      <ExternalLink className="h-3 w-3" /> Check in Maps
                     </a>
                   )}
                 </div>
 
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground font-mono">
+                  <span>
+                    {latitude!.toFixed(6)}, {longitude!.toFixed(6)}
+                  </span>
+                  {gpsReading && locationSource === "gps" && (
+                    <span>±{Math.round(gpsReading.accuracyMeters)} m</span>
+                  )}
+                </div>
+
                 {exactLocation && (
-                  <p className="text-[11px] text-muted-foreground leading-tight pt-0.5">
+                  <p className="text-[11px] text-muted-foreground leading-tight">
                     {exactLocation}
                   </p>
+                )}
+
+                {!hasConfirmedLocation && (
+                  <button
+                    type="button"
+                    onClick={handleConfirmLocation}
+                    className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-bold text-xs py-2 px-3 flex items-center justify-center gap-1.5 shadow-xs transition-all cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    <span>Confirm Delivery Location</span>
+                  </button>
                 )}
               </div>
             )}
