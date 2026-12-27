@@ -179,22 +179,6 @@ export function SortFilter({
         )}
       </div>
 
-      {onVegOnlyChange && !hideVegToggle && (
-        <button
-          type="button"
-          onClick={() => onVegOnlyChange(!vegOnly)}
-          aria-pressed={vegOnly}
-          className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-xs transition-all whitespace-nowrap ${
-            vegOnly
-              ? "border-emerald-600 bg-emerald-600 text-white"
-              : "border-border bg-card text-foreground hover:border-emerald-500/60"
-          }`}
-        >
-          <Leaf className={`h-3.5 w-3.5 ${vegOnly ? "text-white" : "text-emerald-600"}`} />
-          Veg Only
-        </button>
-      )}
-
       {onOpenOnlyChange && (
         <button
           type="button"

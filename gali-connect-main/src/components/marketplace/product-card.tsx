@@ -60,14 +60,14 @@ export function InlineCartButton({
   return (
     <Button
       size="sm"
-      className="relative z-[5] h-8 min-w-[70px] rounded-lg bg-brand hover:bg-brand/90 text-primary-foreground px-2.5 font-bold shadow-sm shrink-0 flex items-center justify-center gap-1"
+      className="relative z-[5] h-7 sm:h-8 min-w-[60px] sm:min-w-[70px] rounded-lg bg-brand hover:bg-brand/90 text-primary-foreground px-2 sm:px-2.5 font-bold shadow-sm shrink-0 flex items-center justify-center gap-0.5 sm:gap-1"
       onClick={(e) => {
         e.stopPropagation();
         e.preventDefault();
         addToCart(product, 1);
       }}
     >
-      <Plus className="h-3.5 w-3.5" /> <span className="text-[11px] uppercase tracking-wider">{label}</span>
+      <Plus className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> <span className="text-[10.5px] sm:text-[11px] uppercase tracking-wider">{label}</span>
     </Button>
   );
 }
@@ -214,13 +214,13 @@ export function ProductCard({
           </span>
           <span>•</span> <span>{product.unit}</span>
         </div>
-        <div className="mt-2 flex items-center justify-between gap-2">
-          <div className="flex flex-col justify-center">
-            <span className={`text-sm font-bold leading-none ${outOfStock || isNotDeliverable ? "text-muted-foreground line-through" : "text-foreground"}`}>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-col justify-center min-w-0">
+            <span className={`text-sm font-bold leading-none whitespace-nowrap ${outOfStock || isNotDeliverable ? "text-muted-foreground line-through" : "text-foreground"}`}>
               ₹{formatAmount(product.price)}
             </span>
             {product.mrp > product.price && (
-              <span className="mt-1 text-[10px] text-muted-foreground line-through leading-none">
+              <span className="mt-1 text-[10px] text-muted-foreground line-through leading-none whitespace-nowrap">
                 ₹{formatAmount(product.mrp)}
               </span>
             )}
