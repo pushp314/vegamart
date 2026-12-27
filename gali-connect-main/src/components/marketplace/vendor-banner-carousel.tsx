@@ -162,3 +162,96 @@ export function VendorBannerCarousel({
     </div>
   );
 }
+
+interface VendorCardBannerProps {
+  banners: string[];
+  businessName: string;
+  autoSlideMs?: number;
+  fallbackBannerUrl?: string;
+}
+
+/**
+ * Lightweight auto-rotating banner image for homepage vendor cards.
+ * Keeps card click navigation and horizontal scroll containers conflict-free
+ * (no nested Embla drag handlers or extra buttons inside <Link>).
+ */
+export function VendorCardBanner({
+  banners,
+  businessName,
+  autoSlideMs = 3000,
+  fallbackBannerUrl = DEFAULT_STORE_BANNER,
+}: VendorCardBannerProps) {
+  const slides = banners.length > 0 ? banners : [fallbackBannerUrl];
+  const hasMultiple = slides.length > 1;
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [slides.length, slides[0]]);
+
+  useEffect(() => {
+    if (!hasMultiple || isPaused || autoSlideMs <= 0) return;
+    const timer = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % slides.length);
+    }, autoSlideMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [hasMultiple, isPaused, autoSlideMs, slides.length]);
+
+  return (
+    <div
+      className="relative h-full w-full"
+      onMouseEnter={() => hasMultiple && setIsPaused(true)}
+      onMouseLeave={() => hasMultiple && setIsPaused(false)}
+      onTouchStart={() => hasMultiple && setIsPaused(true)}
+      onTouchEnd={() => hasMultiple && setIsPaused(false)}
+    >
+      {slides.length === 1 ? (
+        <img
+          src={slides[0]}
+          alt={businessName}
+          className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+          loading="lazy"
+          onError={(e) => {
+            const img = e.target as HTMLImageElement;
+            if (img.src !== fallbackBannerUrl) img.src = fallbackBannerUrl;
+          }}
+        />
+      ) : (
+        slides.map((url, idx) => (
+          <img
+            key={`${url}-${idx}`}
+            src={url}
+            alt={idx === 0 ? businessName : `${businessName} banner ${idx + 1}`}
+            loading={idx === 0 ? "lazy" : "eager"}
+            onError={(e) => {
+              const img = e.target as HTMLImageElement;
+              if (img.src !== fallbackBannerUrl) img.src = fallbackBannerUrl;
+            }}
+            className={`absolute inset-0 h-full w-full object-cover transition-all duration-700 ease-in-out group-hover:scale-105 ${
+              idx === activeIndex ? "opacity-100" : "opacity-0 pointer-events-none"
+            }`}
+          />
+        ))
+      )}
+
+      {hasMultiple && (
+        <div
+          className="pointer-events-none absolute bottom-2.5 right-3 z-10 flex items-center gap-1 rounded-full bg-black/45 px-2 py-1 backdrop-blur-sm"
+          aria-hidden="true"
+        >
+          {slides.map((_, idx) => (
+            <span
+              key={idx}
+              className={`h-1.5 rounded-full transition-all duration-300 ${
+                idx === activeIndex ? "w-3.5 bg-white" : "w-1.5 bg-white/50"
+              }`}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

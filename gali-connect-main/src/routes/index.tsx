@@ -35,6 +35,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { ProductCard } from "@/components/marketplace/product-card";
+import { VendorCardBanner } from "@/components/marketplace/vendor-banner-carousel";
+import { normalizeVendorBanners } from "@/lib/product-display";
 import { SocialLinksBar } from "@/components/marketplace/SocialLinksBar";
 import { parsePlatformSocialLinks, type SocialLinkRecord } from "@/lib/social-platforms";
 import type { Product } from "@/types";
@@ -1402,10 +1404,12 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
     queryFn: async () => {
       if (hasCoords) {
         return api.get<any[]>(
-          `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&per_page=50`
+          `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&per_page=100`
         );
       }
-      const qs = buildLocationQueryParams(defaultAddress).toString();
+      const params = buildLocationQueryParams(defaultAddress);
+      if (!params.has("per_page")) params.set("per_page", "100");
+      const qs = params.toString();
       return api.get<any[]>(`/vendors${qs ? `?${qs}` : ""}`);
     },
   });
@@ -1448,7 +1452,7 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
     seenRoamingIds.add(v.id);
     return true;
   });
-  const list = roamingOnly.slice(0, 6);
+  const list = roamingOnly;
 
   return (
     <section className="pt-6 md:pt-10">
@@ -1481,11 +1485,11 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
       ) : (
         <div className="mt-4 md:mt-6 flex md:grid md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 overflow-x-auto md:overflow-visible no-scrollbar pb-2 md:pb-0 snap-x snap-mandatory">
           {list.map((v) => {
-            const coverUrl =
-              v.banner_url ||
-              (Array.isArray(v.banner_urls) && v.banner_urls[0]) ||
+            const banners = normalizeVendorBanners(
+              v,
               v.logo_url ||
-              "https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&h=600&fit=crop";
+                "https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&h=600&fit=crop",
+            );
             const logoUrl = v.logo_url || null;
             let tags = ["Live Vendor"];
             const rawTags = v.tags;
@@ -1520,13 +1524,8 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
               >
                 {/* Large Cover */}
                 <div className="relative h-36 sm:h-44 w-full bg-muted overflow-hidden">
-                  <img
-                    src={coverUrl}
-                    alt={v.business_name}
-                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    loading="lazy"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+                  <VendorCardBanner banners={banners} businessName={v.business_name} />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
 
                   {/* Top Badges */}
                   <div className="absolute top-3 left-3 right-3 flex items-center justify-between">
@@ -1545,15 +1544,19 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
                   </div>
 
                   {/* Logo overlay on bottom left */}
-                  <div className="absolute bottom-2.5 left-3 flex items-center gap-2.5">
+                  <div
+                    className={`absolute bottom-2.5 left-3 flex items-center gap-2.5 ${
+                      banners.length > 1 ? "right-16" : "right-3"
+                    }`}
+                  >
                     {logoUrl ? (
                       <img
                         src={logoUrl}
                         alt={v.business_name}
-                        className="h-11 w-11 rounded-2xl object-cover ring-2 ring-background shadow-md bg-card"
+                        className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-2 ring-background shadow-md bg-card"
                       />
                     ) : (
-                      <div className="h-11 w-11 rounded-2xl bg-emerald-100 text-emerald-700 ring-2 ring-background shadow-md flex items-center justify-center font-black text-sm">
+                      <div className="h-11 w-11 shrink-0 rounded-2xl bg-emerald-100 text-emerald-700 ring-2 ring-background shadow-md flex items-center justify-center font-black text-sm">
                         {v.business_name?.substring(0, 1) || "V"}
                       </div>
                     )}
@@ -1620,7 +1623,9 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
           `/vendors/nearby?lat=${defaultAddress.latitude}&lng=${defaultAddress.longitude}&per_page=100`
         );
       }
-      const qs = buildLocationQueryParams(defaultAddress).toString();
+      const params = buildLocationQueryParams(defaultAddress);
+      if (!params.has("per_page")) params.set("per_page", "100");
+      const qs = params.toString();
       return api.get<any[]>(`/vendors${qs ? `?${qs}` : ""}`);
     },
   });
@@ -1669,7 +1674,7 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
       (a.distance_km ?? 999) - (b.distance_km ?? 999)
     );
   });
-  const list = sortedShops.slice(0, 6);
+  const list = sortedShops;
 
   return (
     <section className="pt-6 md:pt-10">
@@ -1696,11 +1701,11 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
       ) : (
         <div className="mt-4 md:mt-6 flex md:grid md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6 overflow-x-auto md:overflow-visible no-scrollbar pb-2 md:pb-0 snap-x snap-mandatory">
           {list.map((v) => {
-            const coverUrl =
-              v.banner_url ||
-              (Array.isArray(v.banner_urls) && v.banner_urls[0]) ||
+            const banners = normalizeVendorBanners(
+              v,
               v.logo_url ||
-              "https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&h=600&fit=crop";
+                "https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&h=600&fit=crop",
+            );
             const logoUrl = v.logo_url || null;
             let tags = ["Local vendor"];
             const rawTags = v.tags;
@@ -1735,13 +1740,8 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
               >
                 {/* Large Store Banner Cover */}
                 <div className="relative h-36 sm:h-44 w-full bg-muted overflow-hidden">
-                  <img
-                    src={coverUrl}
-                    alt={v.business_name}
-                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                    loading="lazy"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+                  <VendorCardBanner banners={banners} businessName={v.business_name} />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
 
                   {/* Badges Overlay */}
                   <div className="absolute top-3 left-3 right-3 flex items-center justify-between">
@@ -1769,15 +1769,19 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
                   </div>
 
                   {/* Logo overlay on bottom left */}
-                  <div className="absolute bottom-2.5 left-3 flex items-center gap-2.5">
+                  <div
+                    className={`absolute bottom-2.5 left-3 flex items-center gap-2.5 ${
+                      banners.length > 1 ? "right-16" : "right-3"
+                    }`}
+                  >
                     {logoUrl ? (
                       <img
                         src={logoUrl}
                         alt={v.business_name}
-                        className="h-11 w-11 rounded-2xl object-cover ring-2 ring-background shadow-md bg-card"
+                        className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-2 ring-background shadow-md bg-card"
                       />
                     ) : (
-                      <div className="h-11 w-11 rounded-2xl bg-emerald-100 text-emerald-700 ring-2 ring-background shadow-md flex items-center justify-center font-black text-sm">
+                      <div className="h-11 w-11 shrink-0 rounded-2xl bg-emerald-100 text-emerald-700 ring-2 ring-background shadow-md flex items-center justify-center font-black text-sm">
                         {v.business_name?.substring(0, 1) || "S"}
                       </div>
                     )}
