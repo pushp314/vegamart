@@ -177,6 +177,15 @@ export class TrackingService {
       version: newVersion,
       updatedAt: Date.now(),
       provider: calculated.provider,
+      routeType: calculated.routeType ?? (calculated.provider === "haversine" ? "unavailable" : "road"),
+      isVerifiedRoad:
+        typeof calculated.isVerifiedRoad === "boolean"
+          ? calculated.isVerifiedRoad
+          : calculated.provider !== "haversine" && calculated.points.length >= 2,
+      isApproximate:
+        typeof calculated.isApproximate === "boolean"
+          ? calculated.isApproximate
+          : calculated.provider === "haversine",
     };
 
     await this.setCacheJson(routeKey, roadRoute, ROUTE_TTL_SECONDS);
@@ -709,6 +718,17 @@ export class TrackingService {
             distance_meters: activeRoute.distanceMeters,
             duration_seconds: activeRoute.durationSeconds,
             version: activeRoute.version,
+            provider: activeRoute.provider,
+            routeType:
+              activeRoute.routeType ?? (activeRoute.provider === "haversine" ? "unavailable" : "road"),
+            isVerifiedRoad:
+              typeof activeRoute.isVerifiedRoad === "boolean"
+                ? activeRoute.isVerifiedRoad
+                : activeRoute.provider !== "haversine" && activeRoute.points.length >= 2,
+            isApproximate:
+              typeof activeRoute.isApproximate === "boolean"
+                ? activeRoute.isApproximate
+                : activeRoute.provider === "haversine",
           }
         : null,
       pickup_locations: pickupLocations,

@@ -65,10 +65,15 @@ export interface DriverDetails {
   vehicle_number?: string | null;
 }
 
+export type CustomerGpsStatus = "idle" | "locating" | "active" | "stale" | "denied" | "unavailable";
+
 export interface OrderLiveTrackingMapProps {
   driverLocation?: { lat: number; lng: number } | null;
   snappedLocation?: { lat: number; lng: number } | null;
   routePoints?: [number, number][];
+  routeProvider?: "google" | "ors" | "osrm" | "haversine";
+  routeType?: "road" | "doorstep" | "approximate" | "unavailable";
+  routeIsVerified?: boolean;
   routeIndex?: number;
   pickupLocations?: LocationPoint[];
   deliveryLocation?: LocationPoint | null;
@@ -83,6 +88,7 @@ export interface OrderLiveTrackingMapProps {
   lastUpdatedAt?: string | Date | number | null;
   isLive?: boolean;
   isStale?: boolean;
+  gpsStatus?: CustomerGpsStatus;
   onRefresh?: () => void;
   isRefreshing?: boolean;
   isSelfPickup?: boolean;
@@ -114,6 +120,20 @@ function getDistanceMeters(
   return R * c;
 }
 
+function isValidLatLng(lat: number | undefined | null, lng: number | undefined | null): boolean {
+  return (
+    typeof lat === "number" &&
+    typeof lng === "number" &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
 // Controller to auto-fit map view to markers without overriding user manual zoom
 function MapBoundsController({
   points,
@@ -127,28 +147,61 @@ function MapBoundsController({
   const map = useMap();
   const hasInitialFitRef = useRef(false);
   const userInteractedRef = useRef(false);
+  const isProgrammaticMoveRef = useRef(false);
+  const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastRecenterRef = useRef(recenterTrigger);
+  const lastPointsKeyRef = useRef("");
+
+  const pointsKey = useMemo(
+    () =>
+      points
+        .filter(([lat, lng]) => isValidLatLng(lat, lng))
+        .map(([lat, lng]) => `${lat.toFixed(4)},${lng.toFixed(4)}`)
+        .join("|"),
+    [points]
+  );
 
   useMapEvents({
     zoomstart: () => {
+      if (isProgrammaticMoveRef.current) return;
       userInteractedRef.current = true;
       onUserInteract?.();
     },
     dragstart: () => {
+      if (isProgrammaticMoveRef.current) return;
       userInteractedRef.current = true;
       onUserInteract?.();
     },
     movestart: (e) => {
+      if (isProgrammaticMoveRef.current) return;
       if ((e as any).originalEvent) {
         userInteractedRef.current = true;
         onUserInteract?.();
       }
     },
+    moveend: () => {
+      if (isProgrammaticMoveRef.current) {
+        isProgrammaticMoveRef.current = false;
+        if (programmaticTimerRef.current) {
+          clearTimeout(programmaticTimerRef.current);
+          programmaticTimerRef.current = null;
+        }
+      }
+    },
   });
 
   useEffect(() => {
+    return () => {
+      if (programmaticTimerRef.current) {
+        clearTimeout(programmaticTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const isExplicitRecenter = recenterTrigger !== lastRecenterRef.current;
     // If user clicked the explicit "Recenter" button, clear user interaction lock
-    if (recenterTrigger !== lastRecenterRef.current) {
+    if (isExplicitRecenter) {
       lastRecenterRef.current = recenterTrigger;
       userInteractedRef.current = false;
     }
@@ -158,26 +211,36 @@ function MapBoundsController({
       return;
     }
 
-    const valid = points.filter(
-      ([lat, lng]) =>
-        typeof lat === "number" &&
-        typeof lng === "number" &&
-        !isNaN(lat) &&
-        !isNaN(lng) &&
-        lat > 5 &&
-        lng > 60
-    );
+    // Avoid redundant programmatic fits when rounded coordinates have not changed
+    if (!isExplicitRecenter && hasInitialFitRef.current && pointsKey === lastPointsKeyRef.current) {
+      return;
+    }
 
+    const valid = points.filter(([lat, lng]) => isValidLatLng(lat, lng));
     if (valid.length === 0) return;
 
-    if (valid.length === 1 && valid[0]) {
-      map.setView(valid[0], 15, { animate: true });
-    } else {
-      const bounds = L.latLngBounds(valid);
-      map.fitBounds(bounds, { padding: [50, 50], animate: true });
+    isProgrammaticMoveRef.current = true;
+    if (programmaticTimerRef.current) {
+      clearTimeout(programmaticTimerRef.current);
     }
-    hasInitialFitRef.current = true;
-  }, [points, recenterTrigger, map]);
+    programmaticTimerRef.current = setTimeout(() => {
+      isProgrammaticMoveRef.current = false;
+      programmaticTimerRef.current = null;
+    }, 800);
+
+    try {
+      if (valid.length === 1 && valid[0]) {
+        map.setView(valid[0], 15, { animate: false });
+      } else {
+        const bounds = L.latLngBounds(valid);
+        map.fitBounds(bounds, { padding: [50, 50], animate: false });
+      }
+      hasInitialFitRef.current = true;
+      lastPointsKeyRef.current = pointsKey;
+    } catch {
+      isProgrammaticMoveRef.current = false;
+    }
+  }, [pointsKey, recenterTrigger, map]);
 
   return null;
 }
@@ -203,6 +266,9 @@ export function OrderLiveTrackingMap({
   driverLocation,
   snappedLocation,
   routePoints = [],
+  routeProvider,
+  routeType,
+  routeIsVerified,
   routeIndex = 0,
   pickupLocations = [],
   deliveryLocation,
@@ -217,6 +283,7 @@ export function OrderLiveTrackingMap({
   lastUpdatedAt,
   isLive = true,
   isStale: serverStale = false,
+  gpsStatus,
   onRefresh,
   isRefreshing,
   isSelfPickup = false,
@@ -229,15 +296,16 @@ export function OrderLiveTrackingMap({
 }: OrderLiveTrackingMapProps) {
   const [isMounted, setIsMounted] = useState(false);
   const [recenterCounter, setRecenterCounter] = useState(0);
+  const [routeRefreshCounter, setRouteRefreshCounter] = useState(0);
   const [autoFollow, setAutoFollow] = useState(false);
   const [secondsAgo, setSecondsAgo] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
   const hasChimedRef = useRef(false);
 
-  // Proximity trigger: chime once when rider is within 500m or 2 mins of doorstep
+  // Proximity trigger: chime once when rider is within 500m or 2 mins of doorstep (delivery orders only)
   useEffect(() => {
-    if (!soundEnabled || hasChimedRef.current) return;
+    if (isSelfPickup || !soundEnabled || hasChimedRef.current) return;
     if (status !== "out_for_delivery") return;
 
     const isCloseByDistance = remainingMeters != null && remainingMeters > 0 && remainingMeters <= 500;
@@ -250,7 +318,7 @@ export function OrderLiveTrackingMap({
         duration: 7000,
       });
     }
-  }, [remainingMeters, etaSeconds, status, soundEnabled]);
+  }, [isSelfPickup, remainingMeters, etaSeconds, status, soundEnabled]);
 
   // References to keep Leaflet instances without remounting
   const mapRef = useRef<L.Map | null>(null);
@@ -282,7 +350,7 @@ export function OrderLiveTrackingMap({
     setIsMounted(true);
   }, []);
 
-  // Compute seconds elapsed since last update
+  // Compute seconds elapsed since last update (and re-sync on foreground resume)
   useEffect(() => {
     const updateTicker = () => {
       if (!lastUpdatedAt) {
@@ -293,72 +361,139 @@ export function OrderLiveTrackingMap({
         typeof lastUpdatedAt === "number"
           ? lastUpdatedAt
           : new Date(lastUpdatedAt).getTime();
+      if (!Number.isFinite(updateMs)) {
+        setSecondsAgo(0);
+        return;
+      }
       const diffSec = Math.max(0, Math.floor((Date.now() - updateMs) / 1000));
       setSecondsAgo(diffSec);
     };
 
     updateTicker();
     const interval = setInterval(updateTicker, 1000);
-    return () => clearInterval(interval);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        updateTicker();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [lastUpdatedAt]);
 
-  const isStale = serverStale || secondsAgo > 45;
+  const hasTimestamp = Boolean(lastUpdatedAt);
+  const isStale = serverStale || (hasTimestamp && secondsAgo > 45);
 
   // Active target coordinates (favor snapped road position for smooth aesthetics)
   const targetLat = snappedLocation?.lat ?? driverLocation?.lat ?? null;
   const targetLng = snappedLocation?.lng ?? driverLocation?.lng ?? null;
 
   const validDriver =
-    targetLat != null && targetLng != null ? { lat: targetLat, lng: targetLng } : null;
+    !isSelfPickup && isValidLatLng(targetLat, targetLng)
+      ? { lat: targetLat!, lng: targetLng! }
+      : null;
+  const validCustomer =
+    isSelfPickup && isValidLatLng(customerLiveLocation?.lat, customerLiveLocation?.lng)
+      ? { lat: customerLiveLocation!.lat, lng: customerLiveLocation!.lng }
+      : null;
   const validDelivery =
-    deliveryLocation && deliveryLocation.lat && deliveryLocation.lng
-      ? deliveryLocation
+    !isSelfPickup && isValidLatLng(deliveryLocation?.lat, deliveryLocation?.lng)
+      ? deliveryLocation!
       : null;
   const validPickups = useMemo(
-    () => pickupLocations.filter((p) => p && p.lat && p.lng),
+    () => pickupLocations.filter((p) => p && isValidLatLng(p.lat, p.lng)),
     [pickupLocations]
   );
+  const validPickupPoint =
+    pickupPoint && isValidLatLng(pickupPoint.lat, pickupPoint.lng) ? pickupPoint : null;
 
   // Fallback center coordinates
   const defaultCenter = useMemo<[number, number]>(() => {
-    if (pickupPoint) return [pickupPoint.lat, pickupPoint.lng];
-    if (isSelfPickup && customerLiveLocation) return [customerLiveLocation.lat, customerLiveLocation.lng];
+    if (validPickupPoint) return [validPickupPoint.lat, validPickupPoint.lng];
+    if (validCustomer) return [validCustomer.lat, validCustomer.lng];
     if (validDriver) return [validDriver.lat, validDriver.lng];
     if (validDelivery) return [validDelivery.lat, validDelivery.lng];
     if (validPickups.length > 0 && validPickups[0])
       return [validPickups[0].lat, validPickups[0].lng];
     return [21.9588, 82.9588]; // Sakti, Chhattisgarh default
-  }, [validDriver, validDelivery, validPickups, isSelfPickup, customerLiveLocation, pickupPoint]);
+  }, [validDriver, validDelivery, validPickups, validCustomer, validPickupPoint]);
 
-  // Client-side real road network route calculation if backend did not supply detailed road points
-  const [clientRoadRoute, setClientRoadRoute] = useState<[number, number][]>([]);
-  const [clientRoadMeta, setClientRoadMeta] = useState<{ distanceKm: number; durationMinutes: number } | null>(null);
-
-  // A real road route contains curves and street geometry (more than 3 points)
-  const hasDetailedBackendRoute = Boolean(routePoints && routePoints.length > 3);
-
+  // Follow mode for self-pickup tracks the customer's live GPS dot cleanly
   useEffect(() => {
-    if (hasDetailedBackendRoute) return;
+    if (!isSelfPickup || !autoFollow || !validCustomer || !mapRef.current) return;
+    try {
+      mapRef.current.panTo([validCustomer.lat, validCustomer.lng], { animate: false });
+    } catch {
+      // Ignore map transition errors
+    }
+  }, [isSelfPickup, autoFollow, validCustomer?.lat, validCustomer?.lng]);
 
-    let active = true;
+  // Client-side real road network route calculation if backend did not supply verified road geometry
+  const [clientRouteState, setClientRouteState] = useState<{
+    coordinates: [number, number][];
+    distanceKm: number;
+    durationMinutes: number;
+    provider: string;
+    routeType: "idle" | "loading" | "road" | "doorstep" | "approximate" | "unavailable";
+    isVerifiedRoad: boolean;
+    isApproximate: boolean;
+    straightLineDistanceKm?: number;
+  }>({
+    coordinates: [],
+    distanceKm: 0,
+    durationMinutes: 0,
+    provider: "",
+    routeType: "idle",
+    isVerifiedRoad: false,
+    isApproximate: false,
+  });
+
+  const lastFetchedEndpointsRef = useRef<{
+    destKey: string;
+    startLat: number;
+    startLng: number;
+    endLat: number;
+    endLng: number;
+  } | null>(null);
+  const routeRequestIdRef = useRef(0);
+
+  // Accept backend route when explicitly verified (>= 2 pts), or legacy multi-point routes (> 3 pts) if not flagged haversine/unavailable.
+  const hasDetailedBackendRoute = useMemo(() => {
+    if (isSelfPickup) return false;
+    if (!Array.isArray(routePoints) || routePoints.length < 2) return false;
+    if (routeIsVerified === false || routeType === "unavailable" || routeProvider === "haversine") {
+      return false;
+    }
+    if (routeIsVerified === true) return true;
+    return routePoints.length > 3;
+  }, [isSelfPickup, routePoints, routeIsVerified, routeType, routeProvider]);
+
+  const routeTargetCoords = useMemo(() => {
+    if (isSelfPickup) {
+      if (validPickupPoint) return { lat: validPickupPoint.lat, lng: validPickupPoint.lng };
+      if (validPickups[0]) return { lat: validPickups[0].lat, lng: validPickups[0].lng };
+      return null;
+    }
+    if (validDelivery) return { lat: validDelivery.lat, lng: validDelivery.lng };
+    return null;
+  }, [isSelfPickup, validPickupPoint, validPickups, validDelivery]);
+
+  const routeWaypoints = useMemo<Array<{ lat: number; lng: number }>>(() => {
     const waypoints: Array<{ lat: number; lng: number }> = [];
     const isOutForDelivery = status === "out_for_delivery" || status === "delivered";
 
-    if (isSelfPickup && customerLiveLocation && validPickups[0]) {
-      waypoints.push({ lat: customerLiveLocation.lat, lng: customerLiveLocation.lng });
-      waypoints.push({ lat: validPickups[0].lat, lng: validPickups[0].lng });
-    } else if (isOutForDelivery) {
-      // In delivery phase, the rider already picked up the order! Target is ONLY customer doorstep.
-      if (validDriver && validDelivery) {
-        const dist = getDistanceMeters(validDriver.lat, validDriver.lng, validDelivery.lat, validDelivery.lng);
-        if (dist <= 45) {
-          // Rider is already at the doorstep (< 45m). Clear road route to eliminate phantom OSRM loops.
-          setClientRoadRoute([]);
-          setClientRoadMeta({ distanceKm: 0, durationMinutes: 1 });
-          return;
-        }
+    if (isSelfPickup) {
+      if (validCustomer && routeTargetCoords) {
+        waypoints.push({ lat: validCustomer.lat, lng: validCustomer.lng });
+        waypoints.push({ lat: routeTargetCoords.lat, lng: routeTargetCoords.lng });
       }
+      return waypoints;
+    }
 
+    if (isOutForDelivery) {
+      // In delivery phase, the rider already picked up the order. Target is ONLY customer doorstep.
       if (validDriver) {
         waypoints.push({ lat: validDriver.lat, lng: validDriver.lng });
       } else if (validPickups[0]) {
@@ -380,37 +515,187 @@ export function OrderLiveTrackingMap({
       }
     }
 
-    if (waypoints.length >= 2) {
-      fetchRoadRoute(waypoints).then((res) => {
-        if (active && res && res.coordinates.length > 3) {
-          setClientRoadRoute(res.coordinates);
-          setClientRoadMeta({ distanceKm: res.distanceKm, durationMinutes: res.durationMinutes });
-        }
-      });
+    return waypoints;
+  }, [
+    isSelfPickup,
+    status,
+    validCustomer?.lat,
+    validCustomer?.lng,
+    routeTargetCoords?.lat,
+    routeTargetCoords?.lng,
+    validDriver?.lat,
+    validDriver?.lng,
+    validDelivery?.lat,
+    validDelivery?.lng,
+    validPickups,
+  ]);
+
+  const routeQueryKey = useMemo(
+    () =>
+      `${isSelfPickup ? "pickup" : status}:${routeWaypoints
+        .map((w) => `${w.lat.toFixed(4)},${w.lng.toFixed(4)}`)
+        .join(";")}`,
+    [isSelfPickup, status, routeWaypoints]
+  );
+
+  const routeDestinationKey = useMemo(
+    () =>
+      `${isSelfPickup ? "pickup" : status}:${routeWaypoints
+        .slice(1)
+        .map((w) => `${w.lat.toFixed(4)},${w.lng.toFixed(4)}`)
+        .join(";")}`,
+    [isSelfPickup, status, routeWaypoints]
+  );
+
+  useEffect(() => {
+    if (hasDetailedBackendRoute) return;
+
+    if (routeWaypoints.length < 2) {
+      lastFetchedEndpointsRef.current = null;
+      setClientRouteState((prev) =>
+        prev.routeType === "idle" && prev.coordinates.length === 0
+          ? prev
+          : {
+              coordinates: [],
+              distanceKm: 0,
+              durationMinutes: 0,
+              provider: "",
+              routeType: "idle",
+              isVerifiedRoad: false,
+              isApproximate: false,
+            }
+      );
+      return;
     }
 
-    return () => {
-      active = false;
+    const start = routeWaypoints[0]!;
+    const end = routeWaypoints[routeWaypoints.length - 1]!;
+    const straightDistMeters = getDistanceMeters(start.lat, start.lng, end.lat, end.lng);
+
+    if (straightDistMeters < 45 && routeWaypoints.length === 2) {
+      lastFetchedEndpointsRef.current = {
+        destKey: routeDestinationKey,
+        startLat: start.lat,
+        startLng: start.lng,
+        endLat: end.lat,
+        endLng: end.lng,
+      };
+      setClientRouteState({
+        coordinates: [],
+        distanceKm: 0,
+        durationMinutes: 1,
+        provider: "doorstep",
+        routeType: "doorstep",
+        isVerifiedRoad: false,
+        isApproximate: true,
+        straightLineDistanceKm: Math.round((straightDistMeters / 1000) * 10) / 10,
+      });
+      return;
+    }
+
+    // Throttle recalculation during minor GPS jitter (< 25m movement on same destination)
+    const prevFetch = lastFetchedEndpointsRef.current;
+    if (prevFetch && prevFetch.destKey === routeDestinationKey) {
+      const startMove = getDistanceMeters(prevFetch.startLat, prevFetch.startLng, start.lat, start.lng);
+      const endMove = getDistanceMeters(prevFetch.endLat, prevFetch.endLng, end.lat, end.lng);
+      if (startMove < 25 && endMove < 25 && clientRouteState.routeType !== "idle") {
+        return;
+      }
+    }
+
+    // Clear stale road polyline only when destination changed meaningfully
+    if (prevFetch && prevFetch.destKey !== routeDestinationKey) {
+      setClientRouteState((prev) => ({
+        ...prev,
+        coordinates: [],
+        routeType: "loading",
+        isVerifiedRoad: false,
+      }));
+    } else if (clientRouteState.routeType === "idle") {
+      setClientRouteState((prev) => ({ ...prev, routeType: "loading" }));
+    }
+
+    const requestId = ++routeRequestIdRef.current;
+    const controller = new AbortController();
+    lastFetchedEndpointsRef.current = {
+      destKey: routeDestinationKey,
+      startLat: start.lat,
+      startLng: start.lng,
+      endLat: end.lat,
+      endLng: end.lng,
     };
-  }, [hasDetailedBackendRoute, isSelfPickup, customerLiveLocation, validDriver, validPickups, validDelivery, status]);
+
+    fetchRoadRoute(routeWaypoints, { signal: controller.signal }).then((res) => {
+      if (controller.signal.aborted || requestId !== routeRequestIdRef.current || !res) {
+        return;
+      }
+
+      if (res.routeType === "doorstep") {
+        setClientRouteState({
+          coordinates: [],
+          distanceKm: 0,
+          durationMinutes: 1,
+          provider: res.provider || "doorstep",
+          routeType: "doorstep",
+          isVerifiedRoad: false,
+          isApproximate: true,
+          straightLineDistanceKm: res.straightLineDistanceKm,
+        });
+        return;
+      }
+
+      if (res.isVerifiedRoad && res.coordinates.length >= 2) {
+        setClientRouteState({
+          coordinates: res.coordinates,
+          distanceKm: res.distanceKm,
+          durationMinutes: res.durationMinutes,
+          provider: res.provider || "osrm",
+          routeType: "road",
+          isVerifiedRoad: true,
+          isApproximate: false,
+          straightLineDistanceKm: res.straightLineDistanceKm,
+        });
+        return;
+      }
+
+      setClientRouteState({
+        coordinates: [],
+        distanceKm: res.distanceKm,
+        durationMinutes: res.durationMinutes,
+        provider: res.provider || "haversine",
+        routeType: "unavailable",
+        isVerifiedRoad: false,
+        isApproximate: true,
+        straightLineDistanceKm: res.straightLineDistanceKm,
+      });
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [hasDetailedBackendRoute, routeQueryKey, routeDestinationKey, routeRefreshCounter]);
 
   // Points for map bounds fitting
   const allPoints = useMemo<[number, number][]>(() => {
     const pts: [number, number][] = [];
     if (validDriver) pts.push([validDriver.lat, validDriver.lng]);
     if (validDelivery) pts.push([validDelivery.lat, validDelivery.lng]);
-    if (isSelfPickup && customerLiveLocation) pts.push([customerLiveLocation.lat, customerLiveLocation.lng]);
-    if (pickupPoint) pts.push([pickupPoint.lat, pickupPoint.lng]);
+    if (validCustomer) pts.push([validCustomer.lat, validCustomer.lng]);
+    if (validPickupPoint) pts.push([validPickupPoint.lat, validPickupPoint.lng]);
     validPickups.forEach((p) => pts.push([p.lat, p.lng]));
     return pts;
-  }, [validDriver, validDelivery, validPickups, isSelfPickup, customerLiveLocation, pickupPoint]);
+  }, [validDriver, validDelivery, validPickups, validCustomer, validPickupPoint]);
 
-  // Real active road route (must contain real street network >3 points)
+  // Real verified road route (>= 2 points; never Haversine straight lines masquerading as roads)
   const activeRoadRoute = useMemo<[number, number][]>(() => {
     if (hasDetailedBackendRoute) return routePoints;
-    if (clientRoadRoute && clientRoadRoute.length > 3) return clientRoadRoute;
+    if (clientRouteState.isVerifiedRoad && clientRouteState.coordinates.length >= 2) {
+      return clientRouteState.coordinates;
+    }
     return [];
-  }, [hasDetailedBackendRoute, routePoints, clientRoadRoute]);
+  }, [hasDetailedBackendRoute, routePoints, clientRouteState.isVerifiedRoad, clientRouteState.coordinates]);
+
+  const effectiveRouteStatus = hasDetailedBackendRoute ? "road" : clientRouteState.routeType;
 
   // Split road route polyline into "Shrinking Trail" (already passed) and "Path Ahead" (upcoming)
   // Snaps driver position perpendicularly to the road so the line NEVER loops backwards across fields!
@@ -544,55 +829,96 @@ export function OrderLiveTrackingMap({
     return R * c;
   };
 
-  // Real Road Distance computation
-  const displayDistance = useMemo(() => {
-    if (remainingMeters != null && remainingMeters > 0) {
-      if (remainingMeters >= 1000) {
-        return `${(remainingMeters / 1000).toFixed(1)} km`;
-      }
-      return `${Math.round(remainingMeters)} m`;
+  // Real Road Distance computation (explicitly flags approximate straight-line estimates)
+  const { displayDistance, isDistanceApproximate } = useMemo(() => {
+    if (!isSelfPickup && remainingMeters != null && remainingMeters > 0) {
+      const approx = routeType === "unavailable" || routeIsVerified === false;
+      const formatted =
+        remainingMeters >= 1000
+          ? `${(remainingMeters / 1000).toFixed(1)} km`
+          : `${Math.round(remainingMeters)} m`;
+      return { displayDistance: formatted, isDistanceApproximate: approx };
     }
-    if (clientRoadMeta?.distanceKm && clientRoadMeta.distanceKm > 0) {
-      return `${clientRoadMeta.distanceKm.toFixed(1)} km`;
+    if (effectiveRouteStatus === "doorstep") {
+      return { displayDistance: "At store", isDistanceApproximate: false };
     }
-    if (isSelfPickup && customerLiveLocation && validPickups[0]) {
-      const direct = getHaversineKm(customerLiveLocation, validPickups[0]);
-      return `${(direct * 1.3).toFixed(1)} km`;
+    if (clientRouteState.isVerifiedRoad && clientRouteState.distanceKm > 0) {
+      return {
+        displayDistance: `${clientRouteState.distanceKm.toFixed(1)} km`,
+        isDistanceApproximate: false,
+      };
+    }
+    if (isSelfPickup && validCustomer && routeTargetCoords) {
+      const direct = getHaversineKm(validCustomer, routeTargetCoords);
+      return {
+        displayDistance: direct < 1 ? `${Math.round(direct * 1000)} m` : `${direct.toFixed(1)} km`,
+        isDistanceApproximate: true,
+      };
+    }
+    if (clientRouteState.routeType === "unavailable" && clientRouteState.distanceKm > 0) {
+      return {
+        displayDistance: `${clientRouteState.distanceKm.toFixed(1)} km`,
+        isDistanceApproximate: true,
+      };
     }
     const origin = validDriver || validPickups[0];
     const destination = validDelivery;
     if (origin && destination) {
       const direct = getHaversineKm(origin, destination);
-      return `${(direct * 1.3).toFixed(1)} km`;
+      return {
+        displayDistance: direct < 1 ? `${Math.round(direct * 1000)} m` : `${direct.toFixed(1)} km`,
+        isDistanceApproximate: true,
+      };
     }
-    return null;
-  }, [remainingMeters, clientRoadMeta, isSelfPickup, customerLiveLocation, validPickups, validDriver, validDelivery]);
+    return { displayDistance: null, isDistanceApproximate: false };
+  }, [
+    isSelfPickup,
+    remainingMeters,
+    routeType,
+    routeIsVerified,
+    effectiveRouteStatus,
+    clientRouteState.isVerifiedRoad,
+    clientRouteState.routeType,
+    clientRouteState.distanceKm,
+    validCustomer,
+    routeTargetCoords,
+    validPickups,
+    validDriver,
+    validDelivery,
+  ]);
 
   // Dynamic ETA display formatting
   const displayEta = useMemo(() => {
-    if (etaSeconds != null && etaSeconds > 0) {
+    if (!isSelfPickup && etaSeconds != null && etaSeconds > 0) {
       const mins = Math.ceil(etaSeconds / 60);
       return mins <= 1 ? "1 min" : `${mins} min`;
     }
-    if (etaMinutes != null && etaMinutes > 0) {
+    if (!isSelfPickup && etaMinutes != null && etaMinutes > 0) {
       return etaMinutes <= 1 ? "1 min" : `${etaMinutes} min`;
     }
-    if (clientRoadMeta?.durationMinutes && clientRoadMeta.durationMinutes > 0) {
-      const mins = Math.ceil(clientRoadMeta.durationMinutes);
+    if (effectiveRouteStatus === "doorstep") {
+      return "You're here";
+    }
+    if (clientRouteState.isVerifiedRoad && clientRouteState.durationMinutes > 0) {
+      const mins = Math.ceil(clientRouteState.durationMinutes);
       return mins <= 1 ? "1 min" : `${mins} min`;
     }
-    if (displayDistance) {
-      const km = parseFloat(displayDistance);
+    if (displayDistance && displayDistance !== "At store") {
+      const num = parseFloat(displayDistance);
+      const km = displayDistance.endsWith(" m") ? num / 1000 : num;
       if (!isNaN(km) && km > 0) {
-        const mins = Math.max(3, Math.ceil((km / 20) * 60) + 3);
-        return `${mins} min`;
+        const mins = isSelfPickup
+          ? Math.max(1, Math.ceil((km / 20) * 60))
+          : Math.max(3, Math.ceil((km / 20) * 60) + 3);
+        return `~${mins} min`;
       }
     }
     return null;
-  }, [etaSeconds, etaMinutes, clientRoadMeta, displayDistance]);
+  }, [isSelfPickup, etaSeconds, etaMinutes, effectiveRouteStatus, clientRouteState.isVerifiedRoad, clientRouteState.durationMinutes, displayDistance]);
 
-  // Active rider normalization (VegaMart fleet or in-house shop rider)
+  // Active rider normalization (hidden during self-pickup orders)
   const activeRider = useMemo(() => {
+    if (isSelfPickup) return null;
     if (driverInfo) return driverInfo;
     if (inHouseRider) {
       return {
@@ -605,7 +931,7 @@ export function OrderLiveTrackingMap({
       };
     }
     return null;
-  }, [driverInfo, inHouseRider]);
+  }, [isSelfPickup, driverInfo, inHouseRider]);
 
   // Traffic / Railway Crossing pause detection
   const [stationarySeconds, setStationarySeconds] = useState(0);
@@ -898,52 +1224,105 @@ export function OrderLiveTrackingMap({
       ? envTileUrl
       : "https://tile.openstreetmap.de/{z}/{x}/{y}.png";
 
+  const resolvedGpsStatus: CustomerGpsStatus =
+    gpsStatus ?? (isStale ? "stale" : validCustomer ? "active" : "idle");
+
+  const headerTitle = isSelfPickup
+    ? resolvedGpsStatus === "denied"
+      ? "Location Access Blocked"
+      : resolvedGpsStatus === "unavailable"
+      ? "GPS Signal Unavailable"
+      : isStale
+      ? "Location Signal Paused"
+      : effectiveRouteStatus === "doorstep"
+      ? "At Store Counter"
+      : validCustomer
+      ? "Self Pickup Navigation"
+      : "Self Pickup Active"
+    : isStale
+    ? "Waiting for rider signal…"
+    : displayEta
+    ? `Arriving in ~${displayEta}${displayDistance ? ` • ${isDistanceApproximate ? "~" : ""}${displayDistance} away` : ""}`
+    : "Live Tracking Active";
+
+  const statusBadgeText = isSelfPickup
+    ? resolvedGpsStatus === "denied"
+      ? "GPS Denied"
+      : resolvedGpsStatus === "unavailable"
+      ? "GPS Unavailable"
+      : resolvedGpsStatus === "locating"
+      ? "Locating GPS…"
+      : isStale
+      ? "Signal Stale"
+      : validCustomer
+      ? "GPS Live"
+      : "Awaiting GPS"
+    : isStale
+    ? "Signal paused"
+    : validDriver
+    ? "60 FPS Live"
+    : "Awaiting GPS";
+
+  const isWarningBadge = isSelfPickup
+    ? resolvedGpsStatus === "denied" || resolvedGpsStatus === "unavailable" || isStale || !validCustomer
+    : isStale || !validDriver;
+
   return (
-    <div className="rounded-3xl border bg-card overflow-hidden shadow-soft flex flex-col">
+    <div
+      className="rounded-3xl border bg-card overflow-hidden shadow-soft flex flex-col"
+      data-route-status={effectiveRouteStatus}
+      data-gps-status={isSelfPickup ? resolvedGpsStatus : validDriver ? (isStale ? "stale" : "active") : "idle"}
+    >
       {/* Top Blinkit-style Live Radar Header Bar */}
       <div className="p-4 bg-emerald-50/90 dark:bg-emerald-950/40 border-b border-emerald-100 dark:border-emerald-900/40 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-3">
           <span className="relative flex h-3.5 w-3.5">
-            {!isStale && (
+            {!isWarningBadge && (
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
             )}
             <span
               className={`relative inline-flex rounded-full h-3.5 w-3.5 ${
-                isStale ? "bg-amber-500" : "bg-emerald-500"
+                isWarningBadge ? "bg-amber-500" : "bg-emerald-500"
               }`}
             ></span>
           </span>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-sm font-black text-foreground">
-                {isStale
-                  ? "Waiting for rider signal…"
-                  : isSelfPickup
-                  ? "Self Pickup Active"
-                  : displayEta
-                  ? `Arriving in ~${displayEta}${displayDistance ? ` • ${displayDistance} away` : ""}`
-                  : "Live Tracking Active"}
+                {headerTitle}
               </span>
               <span
                 className={`px-2 py-0.5 rounded-full font-extrabold text-[10px] uppercase tracking-wider ${
-                  isStale
+                  isWarningBadge
                     ? "bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300"
                     : "bg-emerald-500/20 text-emerald-800 dark:text-emerald-300"
                 }`}
               >
-                {isStale
-                  ? "Signal paused"
-                  : validDriver
-                  ? "60 FPS Live"
-                  : "Awaiting GPS"}
+                {statusBadgeText}
               </span>
             </div>
             <p className="text-[11px] font-medium text-muted-foreground flex items-center gap-1.5 mt-0.5">
               <Clock className="h-3 w-3 inline text-emerald-600 dark:text-emerald-400" />
-              {secondsAgo <= 3
-                ? "Updated just now"
-                : `Updated ${secondsAgo}s ago`}
-              {speedKmh != null && speedKmh > 0 && (
+              {hasTimestamp
+                ? secondsAgo <= 3
+                  ? "Updated just now"
+                  : `Updated ${secondsAgo}s ago`
+                : isSelfPickup
+                ? resolvedGpsStatus === "denied"
+                  ? "Allow browser location to draw road route"
+                  : resolvedGpsStatus === "unavailable"
+                  ? "GPS unavailable — use Walk / Drive below"
+                  : resolvedGpsStatus === "locating"
+                  ? "Acquiring customer GPS fix…"
+                  : "Waiting for customer GPS…"
+                : "Awaiting live GPS ping…"}
+              {hasTimestamp && accuracy != null && Number.isFinite(accuracy) && (
+                <>
+                  <span>•</span>
+                  <span>±{Math.round(accuracy)}m</span>
+                </>
+              )}
+              {!isSelfPickup && speedKmh != null && speedKmh > 0 && (
                 <>
                   <span>•</span>
                   <span>{Math.round(speedKmh)} km/h</span>
@@ -954,7 +1333,7 @@ export function OrderLiveTrackingMap({
         </div>
 
         <div className="flex items-center gap-2">
-          {googleMapsDirectionsUrl && (
+          {!isSelfPickup && googleMapsDirectionsUrl && (
             <a
               href={googleMapsDirectionsUrl}
               target="_blank"
@@ -967,29 +1346,31 @@ export function OrderLiveTrackingMap({
             </a>
           )}
 
-          {/* Audio Chime Alert Toggle */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              const next = !soundEnabled;
-              setSoundEnabled(next);
-              if (next) playArrivalChime();
-            }}
-            className={`h-8 px-2.5 text-xs font-bold rounded-xl transition-all ${
-              soundEnabled
-                ? "border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-700 dark:bg-card dark:border-emerald-800"
-                : "border-muted bg-muted/40 text-muted-foreground"
-            }`}
-            title={soundEnabled ? "Audio Chime Enabled (Plays on arrival)" : "Audio Chime Muted"}
-          >
-            {soundEnabled ? (
-              <Volume2 className="h-3.5 w-3.5 mr-1 text-emerald-600" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-            )}
-            {soundEnabled ? "Chime On" : "Muted"}
-          </Button>
+          {/* Audio Chime Alert Toggle (delivery orders only) */}
+          {!isSelfPickup && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const next = !soundEnabled;
+                setSoundEnabled(next);
+                if (next) playArrivalChime();
+              }}
+              className={`h-8 px-2.5 text-xs font-bold rounded-xl transition-all ${
+                soundEnabled
+                  ? "border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-700 dark:bg-card dark:border-emerald-800"
+                  : "border-muted bg-muted/40 text-muted-foreground"
+              }`}
+              title={soundEnabled ? "Audio Chime Enabled (Plays on arrival)" : "Audio Chime Muted"}
+            >
+              {soundEnabled ? (
+                <Volume2 className="h-3.5 w-3.5 mr-1 text-emerald-600" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+              )}
+              {soundEnabled ? "Chime On" : "Muted"}
+            </Button>
+          )}
 
           {/* Map Layer Mode Toggle (Roads / Satellite) */}
           <Button
@@ -1007,17 +1388,32 @@ export function OrderLiveTrackingMap({
             {currentLayer === "satellite" ? "🛰️ Satellite" : "🛣️ Roads"}
           </Button>
 
-          {/* Follow Rider Toggle */}
+          {/* Follow Location Toggle */}
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setAutoFollow(!autoFollow)}
+            onClick={() => {
+              const next = !autoFollow;
+              setAutoFollow(next);
+              if (next && mapRef.current) {
+                const target = isSelfPickup ? validCustomer : validDriver;
+                if (target) {
+                  mapRef.current.panTo([target.lat, target.lng], { animate: false });
+                }
+              }
+            }}
             className={`h-8 px-2.5 text-xs font-bold rounded-xl transition-all ${
               autoFollow
                 ? "bg-emerald-600 text-white hover:bg-emerald-500 border-emerald-600"
                 : "border-emerald-200 bg-white hover:bg-emerald-50 dark:bg-card dark:border-emerald-900"
             }`}
-            title={autoFollow ? "Disable Follow Mode" : "Auto-follow Rider"}
+            title={
+              autoFollow
+                ? "Disable Follow Mode"
+                : isSelfPickup
+                ? "Auto-follow your location"
+                : "Auto-follow Rider"
+            }
           >
             <Compass
               className={`h-3.5 w-3.5 mr-1 ${autoFollow ? "animate-spin" : ""}`}
@@ -1029,7 +1425,11 @@ export function OrderLiveTrackingMap({
             <Button
               variant="outline"
               size="sm"
-              onClick={onRefresh}
+              onClick={() => {
+                lastFetchedEndpointsRef.current = null;
+                setRouteRefreshCounter((c) => c + 1);
+                onRefresh();
+              }}
               disabled={isRefreshing}
               className="h-8 px-2.5 text-xs font-bold rounded-xl border-emerald-200 bg-white hover:bg-emerald-100 dark:bg-emerald-900/30 dark:border-emerald-800"
               title="Refresh GPS"
@@ -1083,6 +1483,20 @@ export function OrderLiveTrackingMap({
         </div>
       )}
 
+      {/* Road Route Unavailable Notice — placed above map canvas so zoom controls and markers are never covered */}
+      {effectiveRouteStatus === "unavailable" && (isSelfPickup ? validCustomer : Boolean(validDelivery)) && (
+        <div
+          role="status"
+          className="px-4 py-2.5 bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100 text-xs font-semibold flex items-start gap-2"
+        >
+          <span className="shrink-0 mt-0.5">⚠️</span>
+          <span className="leading-snug">
+            Road route unavailable — showing approximate distance.
+            {isSelfPickup ? " Use Walk or Drive below for turn-by-turn navigation." : " Use Google Maps above for live directions."}
+          </span>
+        </div>
+      )}
+
       {/* Main Map Canvas */}
       <div className="relative h-80 sm:h-96 w-full bg-muted">
         <MapContainer
@@ -1108,8 +1522,8 @@ export function OrderLiveTrackingMap({
             onUserInteract={() => setAutoFollow(false)}
           />
 
-          {/* Shrinking Trail (already travelled route) */}
-          {pathTrail.length >= 2 && (
+          {/* Shrinking Trail (already travelled delivery route) */}
+          {!isSelfPickup && pathTrail.length >= 2 && (
             <Polyline
               positions={pathTrail}
               color="#94a3b8"
@@ -1119,8 +1533,8 @@ export function OrderLiveTrackingMap({
             />
           )}
 
-          {/* Upcoming Road Route Ahead (vibrant emerald line with road casing) */}
-          {pathAhead.length >= 2 && (
+          {/* Upcoming Road Route Ahead (vibrant emerald line with road casing for delivery orders) */}
+          {!isSelfPickup && pathAhead.length >= 2 && (
             <>
               {/* Outer road border/casing */}
               <Polyline
@@ -1144,7 +1558,7 @@ export function OrderLiveTrackingMap({
           )}
 
           {/* Off-Road Connector from Rider to Street (Google Maps style dotted access pathway) */}
-          {riderOffRoadConnector && (
+          {!isSelfPickup && riderOffRoadConnector && (
             <Polyline
               positions={riderOffRoadConnector}
               color="#0284c7"
@@ -1156,7 +1570,7 @@ export function OrderLiveTrackingMap({
           )}
 
           {/* Dotted Footpath Connector to Doorstep (Google Maps style off-road access line) */}
-          {doorstepConnector && (
+          {!isSelfPickup && doorstepConnector && (
             <Polyline
               positions={doorstepConnector}
               color="#059669"
@@ -1260,9 +1674,9 @@ export function OrderLiveTrackingMap({
           )}
 
           {/* Customer Live GPS Marker (for Store Pickup / Advance Booking) */}
-          {isSelfPickup && customerLiveLocation && (
+          {isSelfPickup && validCustomer && (
             <Marker
-              position={[customerLiveLocation.lat, customerLiveLocation.lng]}
+              position={[validCustomer.lat, validCustomer.lng]}
               icon={customerDivIcon}
             >
               <Popup>
@@ -1278,8 +1692,8 @@ export function OrderLiveTrackingMap({
             </Marker>
           )}
 
-          {/* Real Road Route for Self Pickup & Advance Booking (True street network) */}
-          {isSelfPickup && activeRoadRoute.length > 3 && (
+          {/* Real Verified Road Route for Self Pickup & Advance Booking (accepts valid >= 2 point road segments) */}
+          {isSelfPickup && activeRoadRoute.length >= 2 && (
             <>
               <Polyline
                 positions={activeRoadRoute}
@@ -1301,18 +1715,18 @@ export function OrderLiveTrackingMap({
           )}
 
           {/* Store Entrance / Pickup Bay Marker */}
-          {pickupPoint && (
-            <Marker position={[pickupPoint.lat, pickupPoint.lng]} icon={pickupPointDivIcon}>
+          {validPickupPoint && (
+            <Marker position={[validPickupPoint.lat, validPickupPoint.lng]} icon={pickupPointDivIcon}>
               <Popup>
                 <div className="p-1 space-y-0.5 text-xs">
                   <div className="font-bold text-emerald-700 flex items-center gap-1">
-                    🚪 Entrance: {pickupPoint.name}
+                    🚪 Entrance: {validPickupPoint.name}
                   </div>
-                  {pickupPoint.instructions && (
-                    <p className="text-[11px] text-muted-foreground">{pickupPoint.instructions}</p>
+                  {validPickupPoint.instructions && (
+                    <p className="text-[11px] text-muted-foreground">{validPickupPoint.instructions}</p>
                   )}
                   <a
-                    href={`https://www.google.com/maps/dir/?api=1&destination=${pickupPoint.lat},${pickupPoint.lng}&travelmode=walking`}
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${validPickupPoint.lat},${validPickupPoint.lng}&travelmode=walking`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-block mt-1 font-bold text-[11px] text-emerald-600 hover:underline"
@@ -1325,8 +1739,8 @@ export function OrderLiveTrackingMap({
           )}
         </MapContainer>
 
-        {/* 🚦 Live Traffic / Railway Crossing Alert Banner */}
-        {isStationaryInTraffic && (
+        {/* 🚦 Live Traffic / Railway Crossing Alert Banner (delivery orders only) */}
+        {!isSelfPickup && isStationaryInTraffic && (
           <div className="absolute top-3 left-3 right-3 sm:right-auto z-[400] max-w-sm bg-amber-500/95 text-white backdrop-blur-md px-3.5 py-2.5 rounded-2xl shadow-xl border border-amber-300 text-xs font-bold flex items-center gap-2.5 animate-in fade-in slide-in-from-top-2">
             <span className="text-lg shrink-0">🚦</span>
             <span className="leading-snug">Rider railway crossing / traffic signal par ruka hua hai, chinta na karein.</span>
@@ -1334,7 +1748,7 @@ export function OrderLiveTrackingMap({
         )}
 
         {/* 📡 Network Re-connecting Indicator */}
-        {secondsAgo > 18 && !isSelfPickup && (
+        {hasTimestamp && secondsAgo > 18 && !isSelfPickup && (
           <div className="absolute bottom-16 left-4 z-[400] bg-zinc-950/85 text-amber-300 backdrop-blur-md px-3 py-1.5 rounded-xl text-xs font-semibold shadow-lg border border-amber-500/30 flex items-center gap-2 animate-in fade-in">
             <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
             <span>Network re-connecting... Last seen {secondsAgo}s ago</span>
@@ -1370,7 +1784,11 @@ export function OrderLiveTrackingMap({
                 <>
                   <span className="text-xs text-muted-foreground/60">•</span>
                   <span className="text-xs font-bold text-muted-foreground">
-                    {displayDistance} away
+                    {displayDistance === "At store"
+                      ? displayDistance
+                      : `${isDistanceApproximate ? "~" : ""}${displayDistance} away${
+                          isDistanceApproximate ? " (approx.)" : ""
+                        }`}
                   </span>
                 </>
               )}

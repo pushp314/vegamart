@@ -22,6 +22,9 @@ export interface DecodedRoadRoute {
   version: number;
   updatedAt: number;
   provider: "google" | "ors" | "osrm" | "haversine";
+  routeType?: "road" | "doorstep" | "approximate" | "unavailable";
+  isVerifiedRoad?: boolean;
+  isApproximate?: boolean;
 }
 
 export interface LiveTrackingState {
@@ -76,6 +79,10 @@ export interface LiveTrackingSnapshot {
     distance_meters: number;
     duration_seconds: number;
     version: number;
+    provider?: "google" | "ors" | "osrm" | "haversine";
+    routeType?: "road" | "doorstep" | "approximate" | "unavailable";
+    isVerifiedRoad?: boolean;
+    isApproximate?: boolean;
   } | null;
   pickup_locations: Array<{
     id: string;

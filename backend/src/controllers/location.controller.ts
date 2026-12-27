@@ -172,13 +172,36 @@ export const reverseGeocode = asyncHandler(async (req: Request, res: Response) =
   return sendSuccess(res, result);
 });
 
+function isFiniteCoord(lat: number | undefined, lng: number | undefined): boolean {
+  return (
+    lat !== undefined &&
+    lng !== undefined &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
 export const getDirections = asyncHandler(async (req: Request, res: Response) => {
   const originStr = req.query.origin as string;
   const destStr = req.query.destination as string;
   const waypointsStr = req.query.waypoints as string;
 
   if (!originStr || !destStr) {
-    return sendSuccess(res, { coordinates: [], distanceKm: 0, durationMinutes: 0 });
+    return sendSuccess(res, {
+      coordinates: [],
+      distanceKm: 0,
+      durationMinutes: 0,
+      provider: "haversine",
+      routeType: "unavailable",
+      isVerifiedRoad: false,
+      isApproximate: true,
+      status: "unavailable",
+    });
   }
 
   const origParts = originStr.split(",").map(Number);
@@ -189,20 +212,20 @@ export const getDirections = asyncHandler(async (req: Request, res: Response) =>
   const destLat = destParts[0];
   const destLng = destParts[1];
 
-  if (
-    origLat === undefined ||
-    origLng === undefined ||
-    destLat === undefined ||
-    destLng === undefined ||
-    Number.isNaN(origLat) ||
-    Number.isNaN(origLng) ||
-    Number.isNaN(destLat) ||
-    Number.isNaN(destLng)
-  ) {
-    return sendSuccess(res, { coordinates: [], distanceKm: 0, durationMinutes: 0 });
+  if (!isFiniteCoord(origLat, origLng) || !isFiniteCoord(destLat, destLng)) {
+    return sendSuccess(res, {
+      coordinates: [],
+      distanceKm: 0,
+      durationMinutes: 0,
+      provider: "haversine",
+      routeType: "unavailable",
+      isVerifiedRoad: false,
+      isApproximate: true,
+      status: "unavailable",
+    });
   }
 
-  const waypoints: Array<{ lat: number; lng: number }> = [{ lat: origLat, lng: origLng }];
+  const waypoints: Array<{ lat: number; lng: number }> = [{ lat: origLat!, lng: origLng! }];
 
   if (waypointsStr) {
     const rawPts = waypointsStr.split(";");
@@ -210,21 +233,45 @@ export const getDirections = asyncHandler(async (req: Request, res: Response) =>
       const parts = p.split(",").map(Number);
       const wLat = parts[0];
       const wLng = parts[1];
-      if (wLat !== undefined && wLng !== undefined && !Number.isNaN(wLat) && !Number.isNaN(wLng)) {
-        waypoints.push({ lat: wLat, lng: wLng });
+      if (isFiniteCoord(wLat, wLng)) {
+        waypoints.push({ lat: wLat!, lng: wLng! });
       }
     }
   }
 
-  waypoints.push({ lat: destLat, lng: destLng });
+  waypoints.push({ lat: destLat!, lng: destLng! });
 
   const result = await routingService.calculateRoute(waypoints);
+  const routeType =
+    result.routeType || (result.provider === "haversine" ? "unavailable" : "road");
+  const isVerifiedRoad =
+    typeof result.isVerifiedRoad === "boolean"
+      ? result.isVerifiedRoad
+      : result.provider !== "haversine" && result.points.length >= 2;
+  const isApproximate =
+    typeof result.isApproximate === "boolean" ? result.isApproximate : !isVerifiedRoad;
+  const distanceKm = Math.round((result.distanceMeters / 1000) * 10) / 10;
+  const straightLineDistanceKm =
+    result.straightLineDistanceMeters != null
+      ? Math.round((result.straightLineDistanceMeters / 1000) * 10) / 10
+      : undefined;
 
   return sendSuccess(res, {
-    coordinates: result.points,
-    distanceKm: Math.round((result.distanceMeters / 1000) * 10) / 10,
-    durationMinutes: Math.max(1, Math.round(result.durationSeconds / 60)),
+    // Only return polyline coordinates for verified road routes or explicit doorstep pairs.
+    // Returning [] on unavailable/haversine prevents clients from caching or drawing a fake straight line as a road.
+    coordinates: isVerifiedRoad || routeType === "doorstep" ? result.points : [],
+    distanceKm,
+    durationMinutes:
+      result.distanceMeters > 0 || routeType === "doorstep"
+        ? Math.max(1, Math.round(result.durationSeconds / 60))
+        : 0,
     provider: result.provider,
+    routeType,
+    isVerifiedRoad,
+    isApproximate,
+    status: isVerifiedRoad ? "ok" : routeType,
+    ...(straightLineDistanceKm != null ? { straightLineDistanceKm } : {}),
+    ...(result.attemptedProviders ? { attemptedProviders: result.attemptedProviders } : {}),
   });
 });
 

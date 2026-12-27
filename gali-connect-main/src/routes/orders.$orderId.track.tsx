@@ -227,41 +227,128 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
 
   // Real-time Customer Geolocation for Live Proximity & Dual-Pin Map
   const [customerLiveCoords, setCustomerLiveCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [isLocatingCustomer, setIsLocatingCustomer] = useState(false);
+  const [customerGpsAccuracy, setCustomerGpsAccuracy] = useState<number | null>(null);
+  const [customerGpsUpdatedAt, setCustomerGpsUpdatedAt] = useState<number | null>(null);
+  const [customerGpsStatus, setCustomerGpsStatus] = useState<
+    "idle" | "locating" | "active" | "stale" | "denied" | "unavailable"
+  >("idle");
+  const [customerGpsError, setCustomerGpsError] = useState<string | null>(null);
+  const [gpsRefreshTick, setGpsRefreshTick] = useState(0);
+  const isLocatingCustomer = customerGpsStatus === "locating";
 
   useEffect(() => {
-    if (!isStorePickup || typeof window === "undefined" || !navigator.geolocation) return;
+    if (!isStorePickup || typeof window === "undefined") {
+      return;
+    }
 
-    setIsLocatingCustomer(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setCustomerLiveCoords({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-        });
-        setIsLocatingCustomer(false);
-      },
-      () => {
-        setIsLocatingCustomer(false);
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
-    );
+    if (!navigator.geolocation) {
+      setCustomerGpsStatus("unavailable");
+      setCustomerGpsError("GPS geolocation is not supported on this device/browser.");
+      return;
+    }
 
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        setCustomerLiveCoords({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
+    let cancelled = false;
+    setCustomerGpsStatus((prev) => (prev === "active" || prev === "stale" ? prev : "locating"));
+    setCustomerGpsError(null);
+
+    const handleSuccess = (pos: GeolocationPosition) => {
+      if (cancelled) return;
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        setCustomerGpsStatus("unavailable");
+        setCustomerGpsError("Device returned invalid GPS coordinates.");
+        return;
+      }
+      setCustomerLiveCoords({ lat, lng });
+      setCustomerGpsAccuracy(
+        Number.isFinite(pos.coords.accuracy) ? Math.round(pos.coords.accuracy) : null
+      );
+      setCustomerGpsUpdatedAt(
+        typeof pos.timestamp === "number" && Number.isFinite(pos.timestamp)
+          ? pos.timestamp
+          : Date.now()
+      );
+      setCustomerGpsStatus("active");
+      setCustomerGpsError(null);
+    };
+
+    const handleError = (err: GeolocationPositionError) => {
+      if (cancelled) return;
+      if (err.code === 1) {
+        setCustomerGpsStatus("denied");
+        setCustomerGpsError(
+          "Location permission denied. Enable location access in your browser settings to see live route and distance."
+        );
+      } else if (err.code === 2) {
+        setCustomerGpsStatus("unavailable");
+        setCustomerGpsError("Your device location is currently unavailable. Check that GPS is turned on.");
+      } else {
+        setCustomerGpsStatus("unavailable");
+        setCustomerGpsError("Timed out waiting for a GPS fix. Move to an open area or tap Refresh.");
+      }
+    };
+
+    const requestFix = () => {
+      try {
+        navigator.geolocation.getCurrentPosition(handleSuccess, handleError, {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 15000,
         });
-      },
-      undefined,
-      { enableHighAccuracy: true, maximumAge: 15000 }
-    );
+      } catch {
+        setCustomerGpsStatus("unavailable");
+        setCustomerGpsError("Unable to access device location.");
+      }
+    };
+
+    requestFix();
+
+    let watchId: number | null = null;
+    try {
+      watchId = navigator.geolocation.watchPosition(handleSuccess, handleError, {
+        enableHighAccuracy: true,
+        timeout: 15000,
+        maximumAge: 10000,
+      });
+    } catch {
+      // Initial getCurrentPosition already reports status
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible" && !cancelled) {
+        requestFix();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     return () => {
-      navigator.geolocation.clearWatch(watchId);
+      cancelled = true;
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+      }
     };
-  }, [isStorePickup]);
+  }, [isStorePickup, gpsRefreshTick]);
+
+  // Mark customer GPS stale if no fresh fix has arrived for > 45 seconds
+  useEffect(() => {
+    if (!isStorePickup || !customerGpsUpdatedAt) return;
+    const checkStale = () => {
+      const ageMs = Date.now() - customerGpsUpdatedAt;
+      if (ageMs > 45000) {
+        setCustomerGpsStatus((prev) => (prev === "active" ? "stale" : prev));
+      }
+    };
+    checkStale();
+    const interval = setInterval(checkStale, 5000);
+    return () => clearInterval(interval);
+  }, [isStorePickup, customerGpsUpdatedAt]);
+
+  const handleRefreshSelfPickup = () => {
+    setGpsRefreshTick((t) => t + 1);
+    refetchTracking();
+  };
 
   const storeCoord = useMemo(() => {
     const v = order?.vendor || order?.vendors?.[0] || order?.orders?.[0]?.vendor;
@@ -450,6 +537,9 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
     trackingData?.heading,
     trackingData?.speed_kmh,
     trackingData?.eta_seconds,
+    trackingData?.remaining_meters,
+    trackingData?.last_updated_at,
+    trackingData?.lastUpdatedAt,
     trackingData?.route_index,
     trackingData?.route?.version,
   ]);
@@ -509,6 +599,7 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
           try {
             const msg = JSON.parse(event.data);
             if (msg.type === "location_update" && msg.data) {
+              if (isStorePickup) return;
               const data = msg.data;
               setLiveTrackingState({
                 lat: Number(data.lat),
@@ -1162,24 +1253,59 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
                       {/* Live Customer-to-Store Distance Badge */}
                       {customerDistanceKm != null ? (
                         <div className="mt-2.5 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-900 dark:text-blue-200 text-xs font-bold">
-                          <span className="h-2 w-2 rounded-full bg-blue-600 animate-ping" />
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              customerGpsStatus === "stale"
+                                ? "bg-amber-500"
+                                : "bg-blue-600 animate-ping"
+                            }`}
+                          />
                           <span>
                             {customerDistanceKm < 0.05
                               ? "🎉 You have arrived at the store! Collect order at counter."
-                              : `📍 You are ${
+                              : `📍 ~${
                                   customerDistanceKm < 1
-                                    ? `${Math.round(customerDistanceKm * 1000)} meters`
+                                    ? `${Math.round(customerDistanceKm * 1000)} m`
                                     : `${customerDistanceKm.toFixed(1)} km`
-                                } away (~${Math.round((customerDistanceKm / 4.5) * 60)} mins walk • ~${Math.max(
+                                } direct (approx. • ~${Math.max(
+                                  1,
+                                  Math.round((customerDistanceKm / 4.5) * 60)
+                                )} min walk • ~${Math.max(
                                   1,
                                   Math.round((customerDistanceKm / 25) * 60)
-                                )} mins drive)`}
+                                )} min drive)${
+                                  customerGpsStatus === "stale" ? " • signal paused" : ""
+                                }`}
                           </span>
                         </div>
                       ) : (
-                        <div className="mt-2 text-[11px] text-muted-foreground flex items-center gap-1.5 font-medium">
-                          <Navigation className="h-3 w-3 text-blue-600 animate-pulse" />
-                          <span>{isLocatingCustomer ? "Locating your GPS distance…" : "Turn on device location to see live distance"}</span>
+                        <div
+                          className={`mt-2 text-[11px] flex items-center gap-1.5 font-medium ${
+                            customerGpsStatus === "denied"
+                              ? "text-rose-600 dark:text-rose-400"
+                              : customerGpsStatus === "unavailable"
+                              ? "text-amber-700 dark:text-amber-400"
+                              : "text-muted-foreground"
+                          }`}
+                        >
+                          <Navigation
+                            className={`h-3 w-3 shrink-0 ${
+                              customerGpsStatus === "locating"
+                                ? "text-blue-600 animate-pulse"
+                                : customerGpsStatus === "denied"
+                                ? "text-rose-500"
+                                : "text-amber-600"
+                            }`}
+                          />
+                          <span>
+                            {customerGpsStatus === "denied"
+                              ? customerGpsError || "Location permission denied. Enable GPS in browser settings."
+                              : customerGpsStatus === "unavailable"
+                              ? customerGpsError || "Location unavailable. Turn on GPS or use Walk / Drive below."
+                              : isLocatingCustomer
+                              ? "Locating your GPS position…"
+                              : "Turn on device location to see live route and distance"}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -1295,12 +1421,15 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
                       : null
                   }
                   routePoints={!isStorePickup ? trackingData?.route?.points || [] : []}
+                  routeProvider={!isStorePickup ? trackingData?.route?.provider : undefined}
+                  routeType={!isStorePickup ? trackingData?.route?.routeType : undefined}
+                  routeIsVerified={!isStorePickup ? trackingData?.route?.isVerifiedRoad : undefined}
                   routeIndex={!isStorePickup ? liveTrackingState.routeIndex || trackingData?.route_index || 0 : 0}
                   pickupLocations={pickupLocations}
                   deliveryLocation={!isStorePickup ? deliveryLocation : null}
                   customerLiveLocation={customerLiveCoords}
                   driverInfo={!isStorePickup ? driverInfo : null}
-                  inHouseRider={order?.in_house_rider || (trackingData as any)?.in_house_rider || null}
+                  inHouseRider={isStorePickup ? null : order?.in_house_rider || (trackingData as any)?.in_house_rider || null}
                   pickupPoint={order?.vendor?.pickup_point || order?.orders?.[0]?.vendor?.pickup_point || null}
                   status={status}
                   etaMinutes={!isStorePickup ? trackingData?.eta_minutes : null}
@@ -1308,12 +1437,17 @@ export function OrderTrackContent({ orderId }: { orderId: string }) {
                   remainingMeters={!isStorePickup ? liveTrackingState.remainingMeters ?? trackingData?.remaining_meters : null}
                   heading={!isStorePickup ? liveTrackingState.heading ?? trackingData?.heading : null}
                   speedKmh={!isStorePickup ? liveTrackingState.speedKmh ?? trackingData?.speed_kmh ?? trackingData?.speed : null}
-                  accuracy={!isStorePickup ? liveTrackingState.accuracy ?? trackingData?.accuracy : null}
-                  lastUpdatedAt={!isStorePickup ? liveTrackingState.ts || trackingData?.last_updated_at || trackingData?.lastUpdatedAt : null}
-                  isLive={!isStorePickup ? trackingData?.is_live ?? true : false}
-                  isStale={!isStorePickup ? trackingData?.isStale ?? false : false}
-                  onRefresh={() => refetchTracking()}
-                  isRefreshing={isFetchingTracking}
+                  accuracy={isStorePickup ? customerGpsAccuracy : liveTrackingState.accuracy ?? trackingData?.accuracy}
+                  lastUpdatedAt={
+                    isStorePickup
+                      ? customerGpsUpdatedAt
+                      : liveTrackingState.ts || trackingData?.last_updated_at || trackingData?.lastUpdatedAt
+                  }
+                  isLive={isStorePickup ? customerGpsStatus === "active" : trackingData?.is_live ?? true}
+                  isStale={isStorePickup ? customerGpsStatus === "stale" : trackingData?.isStale ?? false}
+                  gpsStatus={isStorePickup ? customerGpsStatus : undefined}
+                  onRefresh={isStorePickup ? handleRefreshSelfPickup : () => refetchTracking()}
+                  isRefreshing={isStorePickup ? isLocatingCustomer || isFetchingTracking : isFetchingTracking}
                   isSelfPickup={isStorePickup}
                   storeDirectionsUrl={driveDirectionsUrl || selfPickupDirectionsUrl}
                   walkDirectionsUrl={walkDirectionsUrl}

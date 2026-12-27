@@ -16,16 +16,89 @@ export interface ManeuverStep {
   location: [number, number]; // [lat, lng]
 }
 
+export type RouteType = "road" | "doorstep" | "approximate" | "unavailable";
+
 export interface RoadRoute {
   coordinates: [number, number][]; // [lat, lng]
   distanceKm: number;
   durationMinutes: number;
   steps: ManeuverStep[];
+  provider?: "google" | "ors" | "osrm" | "haversine" | "none";
+  routeType?: RouteType;
+  isVerifiedRoad?: boolean;
+  isApproximate?: boolean;
+  straightLineDistanceKm?: number;
+  attemptedProviders?: string[];
 }
 
-// In-memory route cache to prevent redundant network calls during minor GPS jitter
+export interface FetchRoadRouteOptions {
+  signal?: AbortSignal;
+  forceRefresh?: boolean;
+}
+
+// In-memory route cache for verified road / doorstep results to prevent redundant calls during GPS jitter
 const routeCache = new Map<string, { route: RoadRoute; timestamp: number }>();
 const CACHE_TTL_MS = 30000; // 30 seconds cache
+const CACHE_MAX_ENTRIES = 150;
+const REQUEST_TIMEOUT_MS = 5000;
+const DOORSTEP_THRESHOLD_KM = 0.045;
+const EXTREME_DETOUR_STRAIGHT_LIMIT_KM = 1.2;
+const EXTREME_DETOUR_RATIO = 4.0;
+const MAX_PLAUSIBLE_DETOUR_RATIO = 6.0;
+const MAX_PLAUSIBLE_SHORT_DETOUR_KM = 8;
+
+export function clearRoadRouteCache(): void {
+  routeCache.clear();
+}
+
+function isValidWaypoint(w: { lat: number; lng: number } | null | undefined): w is { lat: number; lng: number } {
+  if (!w) return false;
+  if (typeof w.lat !== "number" || typeof w.lng !== "number") return false;
+  if (!Number.isFinite(w.lat) || !Number.isFinite(w.lng)) return false;
+  if (w.lat < -90 || w.lat > 90 || w.lng < -180 || w.lng > 180) return false;
+  if (w.lat === 0 && w.lng === 0) return false;
+  return true;
+}
+
+function setCachedRoute(key: string, route: RoadRoute): void {
+  if (routeCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = routeCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      routeCache.delete(oldestKey);
+    }
+  }
+  routeCache.set(key, { route, timestamp: Date.now() });
+}
+
+function createLinkedAbortController(timeoutMs: number, outerSignal?: AbortSignal): {
+  controller: AbortController;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const onOuterAbort = () => {
+    controller.abort();
+  };
+
+  if (outerSignal) {
+    if (outerSignal.aborted) {
+      controller.abort();
+    } else {
+      outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+  }
+
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (outerSignal) {
+        outerSignal.removeEventListener("abort", onOuterAbort);
+      }
+    },
+  };
+}
 
 function getCacheKey(waypoints: Array<{ lat: number; lng: number }>): string {
   // Round to ~10 meters resolution to group nearby GPS pings
@@ -117,59 +190,70 @@ function decodeGooglePolyline(encoded: string): [number, number][] {
  * Fetch true road route along real street network.
  * Priority:
  * 1. Google Directions API (if VITE_GOOGLE_MAPS_API_KEY configured)
- * 2. Backend /locations/directions proxy (uses Google or high-accuracy server routing)
- * 3. OpenStreetMap multi-profile (bike, motorcycle, car) with abnormal detour rejection
+ * 2. Backend /locations/directions proxy (uses configured server routing chain)
+ * 3. OpenStreetMap multi-profile (car, bike, OSRM demo) allowing valid rural detours
+ *
+ * Returns `null` if aborted by caller or given fewer than 2 valid waypoints.
+ * Returns an explicit `routeType: "unavailable"` object (with empty coordinates and approximate straight-line metrics)
+ * when all road routing providers fail, so callers never mistake a Haversine line for a real road.
  */
 export async function fetchRoadRoute(
-  waypoints: Array<{ lat: number; lng: number }>
+  waypoints: Array<{ lat: number; lng: number }>,
+  options?: FetchRoadRouteOptions
 ): Promise<RoadRoute | null> {
-  const valid = waypoints.filter(
-    (w) =>
-      typeof w.lat === "number" &&
-      typeof w.lng === "number" &&
-      !isNaN(w.lat) &&
-      !isNaN(w.lng) &&
-      w.lat > 5 &&
-      w.lng > 60 // Valid coordinates in India bounds
-  );
+  const outerSignal = options?.signal;
+  if (outerSignal?.aborted) return null;
 
+  const valid = waypoints.filter(isValidWaypoint);
   if (valid.length < 2) return null;
 
   const cacheKey = getCacheKey(valid);
-  const cached = routeCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-    return cached.route;
+  if (!options?.forceRefresh) {
+    const cached = routeCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+      return cached.route;
+    }
   }
 
+  const straightDistKm = calculateTotalDistanceKm(valid);
+  const roundedStraightKm = Math.round(straightDistKm * 10) / 10;
   const first = valid[0]!;
   const last = valid[valid.length - 1]!;
 
-  // Straight line distance
-  const dLat = ((last.lat - first.lat) * Math.PI) / 180;
-  const dLon = ((last.lng - first.lng) * Math.PI) / 180;
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((first.lat * Math.PI) / 180) *
-      Math.cos((last.lat * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const straightDistKm = 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
   // If start and destination are already at the doorstep (< 45 meters), avoid road routing loops
-  if (straightDistKm < 0.045) {
+  if (straightDistKm < DOORSTEP_THRESHOLD_KM) {
     const directResult: RoadRoute = {
-      coordinates: [[first.lat, first.lng], [last.lat, last.lng]],
+      coordinates: [
+        [first.lat, first.lng],
+        [last.lat, last.lng],
+      ],
       distanceKm: 0,
       durationMinutes: 1,
       steps: [],
+      provider: "haversine",
+      routeType: "doorstep",
+      isVerifiedRoad: false,
+      isApproximate: true,
+      straightLineDistanceKm: roundedStraightKm,
+      attemptedProviders: [],
     };
-    routeCache.set(cacheKey, { route: directResult, timestamp: Date.now() });
+    setCachedRoute(cacheKey, directResult);
     return directResult;
   }
 
+  const attemptedProviders: string[] = [];
+
   // 1. Direct Google Directions if VITE_GOOGLE_MAPS_API_KEY is configured
-  const googleApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY;
+  let googleApiKey: string | undefined;
+  try {
+    googleApiKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY;
+  } catch {
+    googleApiKey = undefined;
+  }
+
   if (googleApiKey && typeof googleApiKey === "string" && googleApiKey.trim().length > 10) {
+    attemptedProviders.push("google");
+    const { controller, cleanup } = createLinkedAbortController(REQUEST_TIMEOUT_MS, outerSignal);
     try {
       const intermediates = valid.slice(1, -1);
       const waypointsParam =
@@ -178,50 +262,68 @@ export async function fetchRoadRoute(
           : "";
       const googleUrl = `https://maps.googleapis.com/maps/api/directions/json?origin=${first.lat},${first.lng}&destination=${last.lat},${last.lng}${waypointsParam}&mode=driving&key=${googleApiKey.trim()}`;
 
-      const res = await fetch(googleUrl);
+      const res = await fetch(googleUrl, { signal: controller.signal });
       if (res.ok) {
         const data = await res.json();
         if (data.status === "OK" && data.routes?.[0]?.overview_polyline?.points) {
           const coordinates = decodeGooglePolyline(data.routes[0].overview_polyline.points);
-          let distMeters = 0;
-          let durSeconds = 0;
-          const steps: ManeuverStep[] = [];
+          if (coordinates.length >= 2) {
+            let distMeters = 0;
+            let durSeconds = 0;
+            const steps: ManeuverStep[] = [];
 
-          if (Array.isArray(data.routes[0].legs)) {
-            for (const leg of data.routes[0].legs) {
-              distMeters += leg.distance?.value || 0;
-              durSeconds += leg.duration?.value || 0;
-              if (Array.isArray(leg.steps)) {
-                for (const s of leg.steps) {
-                  steps.push({
-                    instruction: (s.html_instructions || "").replace(/<[^>]*>?/gm, ""),
-                    type: s.maneuver || "turn",
-                    distanceMeters: s.distance?.value || 0,
-                    durationSeconds: s.duration?.value || 0,
-                    streetName: "",
-                    location: [s.end_location?.lat || 0, s.end_location?.lng || 0],
-                  });
+            if (Array.isArray(data.routes[0].legs)) {
+              for (const leg of data.routes[0].legs) {
+                distMeters += leg.distance?.value || 0;
+                durSeconds += leg.duration?.value || 0;
+                if (Array.isArray(leg.steps)) {
+                  for (const s of leg.steps) {
+                    steps.push({
+                      instruction: (s.html_instructions || "").replace(/<[^>]*>?/gm, ""),
+                      type: s.maneuver || "turn",
+                      distanceMeters: s.distance?.value || 0,
+                      durationSeconds: s.duration?.value || 0,
+                      streetName: "",
+                      location: [s.end_location?.lat || 0, s.end_location?.lng || 0],
+                    });
+                  }
                 }
               }
             }
-          }
 
-          const result: RoadRoute = {
-            coordinates,
-            distanceKm: Math.round((distMeters / 1000) * 10) / 10,
-            durationMinutes: Math.max(1, Math.round(durSeconds / 60)),
-            steps,
-          };
-          routeCache.set(cacheKey, { route: result, timestamp: Date.now() });
-          return result;
+            const result: RoadRoute = {
+              coordinates,
+              distanceKm: Math.round((distMeters / 1000) * 10) / 10,
+              durationMinutes: Math.max(1, Math.round(durSeconds / 60)),
+              steps,
+              provider: "google",
+              routeType: "road",
+              isVerifiedRoad: true,
+              isApproximate: false,
+              straightLineDistanceKm: roundedStraightKm,
+              attemptedProviders: [...attemptedProviders],
+            };
+            setCachedRoute(cacheKey, result);
+            return result;
+          }
         }
       }
     } catch {
+      if (outerSignal?.aborted) return null;
       // Fallback to next engine
+    } finally {
+      cleanup();
     }
   }
 
+  if (outerSignal?.aborted) return null;
+
   // 2. Try Backend Directions Proxy
+  attemptedProviders.push("backend");
+  const { controller: proxyController, cleanup: cleanupProxy } = createLinkedAbortController(
+    REQUEST_TIMEOUT_MS + 1500,
+    outerSignal
+  );
   try {
     const intermediates = valid.slice(1, -1);
     const waypointsQuery =
@@ -229,41 +331,95 @@ export async function fetchRoadRoute(
         ? `&waypoints=${intermediates.map((w) => `${w.lat},${w.lng}`).join(";")}`
         : "";
     const proxyRes = await api.get<any>(
-      `/locations/directions?origin=${first.lat},${first.lng}&destination=${last.lat},${last.lng}${waypointsQuery}`
+      `/locations/directions?origin=${first.lat},${first.lng}&destination=${last.lat},${last.lng}${waypointsQuery}`,
+      { signal: proxyController.signal }
     );
+    if (outerSignal?.aborted) return null;
+
     const pData = proxyRes?.data?.data || proxyRes?.data;
-    if (pData?.coordinates && Array.isArray(pData.coordinates) && pData.coordinates.length >= 2) {
+    const provider: RoadRoute["provider"] =
+      pData?.provider === "google" ||
+      pData?.provider === "ors" ||
+      pData?.provider === "osrm" ||
+      pData?.provider === "haversine"
+        ? pData.provider
+        : undefined;
+    const isDoorstep = pData?.routeType === "doorstep";
+    const isVerifiedRoad =
+      typeof pData?.isVerifiedRoad === "boolean"
+        ? pData.isVerifiedRoad
+        : provider !== undefined && provider !== "haversine" && Array.isArray(pData?.coordinates) && pData.coordinates.length >= 2;
+
+    if (isDoorstep && Array.isArray(pData?.coordinates) && pData.coordinates.length >= 2) {
       const result: RoadRoute = {
         coordinates: pData.coordinates,
-        distanceKm: pData.distanceKm || Math.round(straightDistKm * 10) / 10,
-        durationMinutes: pData.durationMinutes || Math.max(1, Math.round((straightDistKm / 25) * 60)),
+        distanceKm: 0,
+        durationMinutes: 1,
         steps: [],
+        provider: "haversine",
+        routeType: "doorstep",
+        isVerifiedRoad: false,
+        isApproximate: true,
+        straightLineDistanceKm: pData.straightLineDistanceKm ?? roundedStraightKm,
+        attemptedProviders: [...attemptedProviders],
       };
-      routeCache.set(cacheKey, { route: result, timestamp: Date.now() });
+      setCachedRoute(cacheKey, result);
+      return result;
+    }
+
+    // Only accept verified real road routes (>= 2 points). Ignore backend Haversine fallbacks so OSRM mirrors run!
+    if (
+      isVerifiedRoad &&
+      Array.isArray(pData?.coordinates) &&
+      pData.coordinates.length >= 2
+    ) {
+      const result: RoadRoute = {
+        coordinates: pData.coordinates,
+        distanceKm: pData.distanceKm ?? roundedStraightKm,
+        durationMinutes:
+          pData.durationMinutes || Math.max(1, Math.round((straightDistKm / 20) * 60)),
+        steps: [],
+        provider: provider ?? "osrm",
+        routeType: "road",
+        isVerifiedRoad: true,
+        isApproximate: false,
+        straightLineDistanceKm: pData.straightLineDistanceKm ?? roundedStraightKm,
+        attemptedProviders: [...attemptedProviders],
+      };
+      setCachedRoute(cacheKey, result);
       return result;
     }
   } catch {
+    if (outerSignal?.aborted) return null;
     // Continue to OSRM
+  } finally {
+    cleanupProxy();
   }
 
-  // 3. OpenStreetMap multi-profile routing with detour check
+  if (outerSignal?.aborted) return null;
+
+  // 3. OpenStreetMap multi-profile routing (deduplicated mirrors, allowing valid rural detours)
   const coordsQuery = valid.map((w) => `${w.lng},${w.lat}`).join(";");
   const endpoints = [
-    `https://routing.openstreetmap.de/routed-bike/route/v1/bicycle/${coordsQuery}?overview=full&geometries=geojson&steps=true`,
-    `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coordsQuery}?overview=full&geometries=geojson&steps=true&continue_straight=false`,
-    `https://router.project-osrm.org/route/v1/driving/${coordsQuery}?overview=full&geometries=geojson&steps=true&continue_straight=false`,
+    ...new Set([
+      `https://routing.openstreetmap.de/routed-car/route/v1/driving/${coordsQuery}?overview=full&geometries=geojson&steps=true&continue_straight=false`,
+      `https://routing.openstreetmap.de/routed-bike/route/v1/bicycle/${coordsQuery}?overview=full&geometries=geojson&steps=true`,
+      `https://router.project-osrm.org/route/v1/driving/${coordsQuery}?overview=full&geometries=geojson&steps=true&continue_straight=false`,
+    ]),
   ];
 
-  for (const url of endpoints) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
+  let shortestDetourCandidate: RoadRoute | null = null;
 
+  for (const url of endpoints) {
+    if (outerSignal?.aborted) return null;
+    attemptedProviders.push(url.includes("routed-bike") ? "osrm-bike" : url.includes("routed-car") ? "osrm-car" : "osrm");
+
+    const { controller, cleanup } = createLinkedAbortController(REQUEST_TIMEOUT_MS, outerSignal);
+    try {
       const res = await fetch(url, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
       });
-      clearTimeout(timer);
 
       if (!res.ok) continue;
       const data = await res.json();
@@ -273,21 +429,15 @@ export async function fetchRoadRoute(
         continue;
       }
 
-      const distanceKm = Math.round((route.distance / 1000) * 10) / 10;
-
-      // Reject phantom detours on short distances (where OSM lacks a local village lane and loops 3km on a highway)
-      if (straightDistKm > 0 && straightDistKm < 2.5 && distanceKm > 1.8 * straightDistKm) {
-        continue;
-      }
-
       // Convert GeoJSON [lon, lat] to Leaflet [lat, lon]
-      const coordinates: [number, number][] = route.geometry.coordinates.map(
-        (c: [number, number]) => [c[1], c[0]]
-      );
+      const coordinates: [number, number][] = route.geometry.coordinates
+        .filter((c: unknown) => Array.isArray(c) && Number.isFinite(c[0]) && Number.isFinite(c[1]))
+        .map((c: [number, number]) => [c[1], c[0]]);
 
       if (coordinates.length < 2) continue;
 
-      const durationMinutes = Math.max(1, Math.round(route.duration / 60));
+      const distanceKm = Math.round(((route.distance || 0) / 1000) * 10) / 10;
+      const durationMinutes = Math.max(1, Math.round((route.duration || 0) / 60));
 
       const steps: ManeuverStep[] = [];
       if (Array.isArray(route.legs)) {
@@ -315,21 +465,64 @@ export async function fetchRoadRoute(
         }
       }
 
-      const result: RoadRoute = {
+      const candidate: RoadRoute = {
         coordinates,
         distanceKm,
         durationMinutes,
         steps,
+        provider: "osrm",
+        routeType: "road",
+        isVerifiedRoad: true,
+        isApproximate: false,
+        straightLineDistanceKm: roundedStraightKm,
+        attemptedProviders: [...attemptedProviders],
       };
 
-      routeCache.set(cacheKey, { route: result, timestamp: Date.now() });
-      return result;
+      const isExtremeDetour =
+        straightDistKm > 0 &&
+        straightDistKm < EXTREME_DETOUR_STRAIGHT_LIMIT_KM &&
+        distanceKm > EXTREME_DETOUR_RATIO * straightDistKm;
+
+      if (isExtremeDetour) {
+        const withinPlausibleCap =
+          distanceKm <= Math.max(MAX_PLAUSIBLE_SHORT_DETOUR_KM, straightDistKm * MAX_PLAUSIBLE_DETOUR_RATIO);
+        if (
+          withinPlausibleCap &&
+          (!shortestDetourCandidate || candidate.distanceKm < shortestDetourCandidate.distanceKm)
+        ) {
+          shortestDetourCandidate = candidate;
+        }
+        continue;
+      }
+
+      setCachedRoute(cacheKey, candidate);
+      return candidate;
     } catch {
+      if (outerSignal?.aborted) return null;
       // Continue to next mirror endpoint
+    } finally {
+      cleanup();
     }
   }
 
-  return null;
+  if (shortestDetourCandidate) {
+    setCachedRoute(cacheKey, shortestDetourCandidate);
+    return shortestDetourCandidate;
+  }
+
+  // Do not cache unavailable responses so transient outages recover promptly on next check.
+  return {
+    coordinates: [],
+    distanceKm: roundedStraightKm,
+    durationMinutes: roundedStraightKm > 0 ? Math.max(1, Math.round((roundedStraightKm / 20) * 60)) : 0,
+    steps: [],
+    provider: "haversine",
+    routeType: "unavailable",
+    isVerifiedRoad: false,
+    isApproximate: true,
+    straightLineDistanceKm: roundedStraightKm,
+    attemptedProviders,
+  };
 }
 
 /**
