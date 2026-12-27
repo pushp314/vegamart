@@ -85,8 +85,11 @@ export function AdminProducts() {
   const pagination = productsRes?.pagination as PaginationMeta | undefined;
 
   const toggleFeatureMutation = useMutation({
-    mutationFn: ({ id, is_featured }: { id: string; is_featured: boolean }) =>
-      api.put(`/admin/products/${id}/feature`, { is_featured }),
+    mutationFn: async ({ id, is_featured }: { id: string; is_featured: boolean }) => {
+      const res = await api.put(`/admin/products/${id}/feature`, { is_featured });
+      if (!res.success) throw new Error(res.error?.message || "Failed to update product");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminProducts"] });
       toast.success("Product updated");
@@ -95,7 +98,11 @@ export function AdminProducts() {
   });
 
   const deleteProductMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/products/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/products/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete product");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminProducts"] });
       toast.success("Product deleted successfully");

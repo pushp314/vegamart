@@ -66,7 +66,11 @@ function AddressesPage() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/users/me/addresses/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/users/me/addresses/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete address");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["addresses"] });
       toast.success("Address deleted");
@@ -77,7 +81,11 @@ function AddressesPage() {
   });
 
   const setDefaultMutation = useMutation({
-    mutationFn: (id: string) => api.put(`/users/me/addresses/${id}/default`),
+    mutationFn: async (id: string) => {
+      const res = await api.put(`/users/me/addresses/${id}/default`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to update default address");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["addresses"] });
       toast.success("Default address updated");

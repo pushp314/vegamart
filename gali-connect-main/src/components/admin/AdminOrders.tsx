@@ -190,8 +190,11 @@ export function AdminOrders() {
   const queryClient = useQueryClient();
 
   const updateStatusMutation = useMutation({
-    mutationFn: ({ orderId, status }: { orderId: string; status: string }) =>
-      api.patch(`/admin/orders/${orderId}/status`, { status }),
+    mutationFn: async ({ orderId, status }: { orderId: string; status: string }) => {
+      const res = await api.patch(`/admin/orders/${orderId}/status`, { status });
+      if (!res.success) throw new Error(res.error?.message || "Failed to update order status");
+      return res;
+    },
     onSuccess: (res: any) => {
       queryClient.invalidateQueries({ queryKey: ["adminOrders"] });
       queryClient.invalidateQueries({ queryKey: ["adminOrderDetail"] });

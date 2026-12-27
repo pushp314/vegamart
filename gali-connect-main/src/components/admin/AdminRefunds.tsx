@@ -153,6 +153,37 @@ export function AdminRefunds() {
       ),
   });
 
+  // Fetch pending / manual-review refund attempts (VEGAMART-023 reconciliation workflow)
+  const { data: attemptsRes, refetch: refetchAttempts } = useQuery({
+    queryKey: ["adminRefundAttempts"],
+    queryFn: () => api.get<any[]>("/admin/refunds/attempts?status=active"),
+  });
+  const activeAttempts: any[] = Array.isArray(attemptsRes?.data) ? attemptsRes.data : [];
+
+  const reconcileMutation = useMutation({
+    mutationFn: async (attemptId: string) => {
+      const res = await api.post<any>(`/admin/refunds/attempts/${encodeURIComponent(attemptId)}/reconcile`);
+      if (!res.success) {
+        throw new Error(formatErrorMessage(res.error, "Failed to reconcile refund attempt."));
+      }
+      return res.data;
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["adminRefundAttempts"] });
+      queryClient.invalidateQueries({ queryKey: ["adminDisputes"] });
+      if (data?.status === "PROCESSED") {
+        toast.success(data?.message || "Refund confirmed as PROCESSED.");
+      } else if (data?.status === "FAILED_DEFINITIVE") {
+        toast.info(data?.message || "Refund failed at Razorpay; lock released.");
+      } else {
+        toast.info(data?.message || "Refund is still pending confirmation at Razorpay.");
+      }
+    },
+    onError: (err: any) => {
+      toast.error(err?.message || "Unable to reconcile refund attempt.");
+    },
+  });
+
   const disputes: DisputeItem[] = Array.isArray(disputesRes?.data?.data)
     ? disputesRes.data.data
     : Array.isArray(disputesRes?.data)
@@ -163,35 +194,46 @@ export function AdminRefunds() {
   const stats = disputesRes?.data?.stats;
 
   // Process refund mutation
+  const [disputeIdempotencyKey, setDisputeIdempotencyKey] = useState("");
   const refundMutation = useMutation({
     mutationFn: async ({
       orderId,
       amount,
       reason,
+      idempotencyKey,
     }: {
       orderId: string;
       amount: number;
       reason: string;
+      idempotencyKey: string;
     }) => {
-      const res = await api.post(`/payments/${encodeURIComponent(orderId)}/refund`, {
+      const res = await api.post<any>(`/payments/${encodeURIComponent(orderId)}/refund`, {
         amount,
         confirm_amount: amount,
         reason,
+        idempotency_key: idempotencyKey,
       });
       if (!res.success) {
         throw new Error(formatErrorMessage(res.error, "Failed to process refund"));
       }
       return res.data;
     },
-    onSuccess: () => {
+    onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["adminDisputes"] });
-      toast.success("Refund processed successfully via Razorpay gateway!");
+      queryClient.invalidateQueries({ queryKey: ["adminRefundAttempts"] });
+      if (data?.pending_confirmation || String(data?.status || "").toLowerCase() === "pending") {
+        toast.info("Refund submitted and is pending Razorpay confirmation.");
+      } else {
+        toast.success("Refund processed successfully via Razorpay gateway!");
+      }
       setIsRefundModalOpen(false);
       setSelectedDispute(null);
       setCustomRefundAmount("");
       setRefundReason("");
+      setDisputeIdempotencyKey("");
     },
     onError: (err: any) => {
+      queryClient.invalidateQueries({ queryKey: ["adminRefundAttempts"] });
       toast.error(err?.message || "Failed to process refund");
     },
   });
@@ -206,6 +248,11 @@ export function AdminRefunds() {
     setCustomRefundAmount(type === "FULL" ? maxRefund.toFixed(2) : "");
     setRefundReasonCategory("Order Cancelled");
     setRefundReason(dispute.refund_reason || "");
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `adm_dsp_${crypto.randomUUID()}`
+        : `adm_dsp_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    setDisputeIdempotencyKey(generated);
     setIsRefundModalOpen(true);
   };
 
@@ -592,6 +639,80 @@ export function AdminRefunds() {
           </div>
         )}
       </div>
+
+      {/* Active Pending / Manual Review Refund Reconciliation Queue (VEGAMART-023) */}
+      {activeAttempts.length > 0 && (
+        <div className="rounded-3xl border border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/20 p-6 shadow-sm space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <ShieldAlert className="h-5 w-5 text-amber-600 shrink-0" />
+              <div>
+                <h3 className="font-bold text-sm text-foreground">
+                  Pending &amp; Manual Review Refunds ({activeAttempts.length})
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Check live Razorpay status instead of retrying blindly. Uncertain refunds remain locked until reconciled.
+                </p>
+              </div>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => refetchAttempts()} className="rounded-xl text-xs">
+              <RefreshCw className="h-3.5 w-3.5 mr-1" /> Refresh
+            </Button>
+          </div>
+          <div className="space-y-2.5">
+            {activeAttempts.map((att) => {
+              const isUnknown = att.status === "UNKNOWN_REVIEW";
+              const isPending = att.status === "GATEWAY_PENDING";
+              const label = isUnknown
+                ? "Manual Review Required"
+                : isPending
+                  ? "Pending at Gateway"
+                  : "Reserved / In Flight";
+              return (
+                <div
+                  key={att.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-border bg-card p-4"
+                >
+                  <div className="space-y-1 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-foreground">
+                        #{att.order?.order_number || att.order_id.slice(0, 8)}
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={
+                          isUnknown
+                            ? "bg-rose-500/10 text-rose-700 border-rose-300"
+                            : "bg-amber-500/10 text-amber-700 border-amber-300"
+                        }
+                      >
+                        {label}
+                      </Badge>
+                      <span className="font-bold text-foreground">₹{Number(att.amount || 0).toFixed(2)}</span>
+                    </div>
+                    {att.razorpay_refund_id && (
+                      <div className="text-muted-foreground">Razorpay Refund ID: {att.razorpay_refund_id}</div>
+                    )}
+                    {att.error_message && (
+                      <div className="text-rose-600 dark:text-rose-400">{att.error_message}</div>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={reconcileMutation.isPending}
+                    onClick={() => reconcileMutation.mutate(att.id)}
+                    className="rounded-xl text-xs font-semibold shrink-0"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${reconcileMutation.isPending ? "animate-spin" : ""}`} />
+                    Check Status with Razorpay
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Verified Manual Order Refund Card */}
       <div className="rounded-3xl border border-border bg-card p-6 shadow-sm max-w-2xl space-y-5">
@@ -1023,6 +1144,11 @@ export function AdminRefunds() {
                   orderId: selectedDispute.id,
                   amount: Math.round(amt * 100) / 100,
                   reason: combinedReason,
+                  idempotencyKey:
+                    disputeIdempotencyKey ||
+                    (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                      ? `adm_dsp_${crypto.randomUUID()}`
+                      : `adm_dsp_${Date.now()}`),
                 });
               }}
               disabled={!customRefundAmount || refundMutation.isPending}

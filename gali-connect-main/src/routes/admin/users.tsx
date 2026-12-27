@@ -52,12 +52,12 @@ function AdminUsersPage() {
   };
 
   const toggleUserStatusMutation = useMutation({
-    mutationFn: ({ id, is_active }: { id: string; is_active: boolean }) => {
-      if (is_active) {
-        return api.post(`/admin/users/${id}/activate`, {});
-      } else {
-        return api.post(`/admin/users/${id}/suspend`, {});
-      }
+    mutationFn: async ({ id, is_active }: { id: string; is_active: boolean }) => {
+      const res = is_active
+        ? await api.post(`/admin/users/${id}/activate`, {})
+        : await api.post(`/admin/users/${id}/suspend`, {});
+      if (!res.success) throw new Error(res.error?.message || "Failed to update user status");
+      return res;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminUsers"] });
@@ -67,7 +67,11 @@ function AdminUsersPage() {
   });
 
   const deleteUserMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/users/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/users/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete user");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminUsers"] });
       toast.success("User deleted successfully");

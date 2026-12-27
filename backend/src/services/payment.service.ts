@@ -365,6 +365,20 @@ export const paymentService = {
       }
     }
 
+    // VEGAMART-023: Handle delayed, duplicated, and out-of-order Razorpay refund webhooks.
+    if (event === "refund.created" || event === "refund.processed" || event === "refund.failed") {
+      const refundEntity = (payload.payload as any)?.refund?.entity as Record<string, any> | undefined;
+      if (refundEntity?.id) {
+        const dedupeKey = `${event}:${String(refundEntity.id)}:${String(refundEntity.status ?? "")}`;
+        const alreadyHandled = await cacheService.get<boolean>("webhook", dedupeKey);
+        if (alreadyHandled === true) {
+          return { handled: `${event}:replayed` };
+        }
+        await this.handleRefundWebhook(event, refundEntity, req);
+        await cacheService.set("webhook", dedupeKey, true, env.CACHE_TTL_SECONDS_DEFAULT * 60);
+      }
+    }
+
     await auditService.record(
       { actorType: "system", action: AUDIT_ACTIONS.PAYMENT_VERIFIED, entityType: "webhook", newValues: { event } },
       req
@@ -1144,6 +1158,346 @@ export const paymentService = {
       remaining_refundable: Math.max(0, paidPaise - cumulativeRefundedPaise) / 100,
       attempt_id: attempt.id,
       payment: updatedPayment,
+    };
+  },
+
+  /**
+   * Idempotently applies a confirmed refund outcome from either webhook or admin reconciliation.
+   * Never creates a new provider refund; strictly resolves existing durable refund_attempts.
+   */
+  async finalizeRefundAttempt(
+    attempt: any,
+    refundEntity: Record<string, any>,
+    actorId: string,
+    req: Request,
+  ): Promise<{ status: string; updated: boolean; payment?: any }> {
+    const gatewayStatus = String(refundEntity?.status || "").toLowerCase();
+    if (!attempt || attempt.status === "PROCESSED") {
+      return { status: "PROCESSED", updated: false };
+    }
+    if (
+      gatewayStatus === "processed" &&
+      typeof refundEntity?.amount === "number" &&
+      refundEntity.amount > 0 &&
+      Math.round(refundEntity.amount) !== attempt.amount_paise
+    ) {
+      log.error("[ALERT][REFUND_AMOUNT_MISMATCH] Gateway refund amount differs from refund_attempt amount_paise", {
+        attemptId: attempt.id,
+        expectedPaise: attempt.amount_paise,
+        gatewayPaise: refundEntity.amount,
+        razorpayRefundId: refundEntity.id ?? null,
+      });
+      return { status: attempt.status, updated: false };
+    }
+
+    if (gatewayStatus === "failed") {
+      const updated = await prisma.$transaction(async (tx) => {
+        const res = await tx.refundAttempt.updateMany({
+          where: { id: attempt.id, status: { in: ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] } },
+          data: {
+            status: "FAILED_DEFINITIVE",
+            razorpay_refund_id: refundEntity.id ?? attempt.razorpay_refund_id ?? null,
+            raw_response: refundEntity as any,
+            error_message: String(refundEntity.error_description || "Razorpay reported refund failed.").slice(0, 500),
+          },
+        });
+        if (res.count === 0) return false;
+        const otherActive = await tx.refundAttempt.count({
+          where: {
+            payment_id: attempt.payment_id,
+            id: { not: attempt.id },
+            status: { in: ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] },
+          },
+        });
+        if (otherActive === 0) {
+          await tx.payment.updateMany({
+            where: { id: attempt.payment_id, refund_status: { in: ["INITIATED", "pending"] } },
+            data: { refund_status: null },
+          });
+        }
+        return true;
+      });
+      return { status: "FAILED_DEFINITIVE", updated };
+    }
+
+    if (gatewayStatus !== "processed") {
+      const res = await prisma.refundAttempt.updateMany({
+        where: { id: attempt.id, status: { in: ["RESERVED", "UNKNOWN_REVIEW"] } },
+        data: {
+          status: "GATEWAY_PENDING",
+          razorpay_refund_id: refundEntity.id ?? attempt.razorpay_refund_id ?? null,
+          raw_response: refundEntity as any,
+        },
+      });
+      if (res.count > 0) {
+        await prisma.payment.updateMany({
+          where: { id: attempt.payment_id, status: { in: ["PAID", "PARTIALLY_REFUNDED"] } },
+          data: {
+            refund_id: refundEntity.id ?? attempt.razorpay_refund_id ?? null,
+            refund_status: "pending",
+          },
+        });
+      }
+      return { status: "GATEWAY_PENDING", updated: res.count > 0 };
+    }
+
+    // Confirmed PROCESSED — settle payment, ledger CREDIT, and earning reversal exactly once.
+    const payment = await paymentRepo.findById(attempt.payment_id);
+    const order = await findOrderById(attempt.order_id);
+    if (!payment || !order) {
+      log.error("[ALERT][REFUND_RECONCILE_ORPHAN] Missing payment or order for processed refund attempt", {
+        attemptId: attempt.id,
+        paymentId: attempt.payment_id,
+        orderId: attempt.order_id,
+      });
+      return { status: attempt.status, updated: false };
+    }
+
+    const paidPaise = Math.round(payment.amount.toNumber() * 100);
+    const refundAmount = attempt.amount_paise / 100;
+    const isSharedMasterPayment = Boolean(payment.master_order_id && !payment.order_id);
+    const orderTotal = order.total.toNumber();
+    const childTotalPaise = Math.round(orderTotal * 100);
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.refundAttempt.updateMany({
+        where: { id: attempt.id, status: { in: ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] } },
+        data: {
+          status: "PROCESSED",
+          razorpay_refund_id: refundEntity.id ?? attempt.razorpay_refund_id ?? null,
+          raw_response: refundEntity as any,
+          error_message: null,
+        },
+      });
+      if (claimed.count === 0) {
+        return { updated: false, updatedPay: null as any };
+      }
+
+      const freshPay = await tx.payment.findUnique({ where: { id: payment.id } });
+      const prevRefundedPaise = Math.round(Number(freshPay?.refund_amount ?? 0) * 100);
+      const cumulativeRefundedPaise = prevRefundedPaise + attempt.amount_paise;
+      const cumulativeRefunded = cumulativeRefundedPaise / 100;
+      const fullyRefunded = cumulativeRefundedPaise >= paidPaise;
+
+      const updatedPay = await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          refund_id: refundEntity.id ?? attempt.razorpay_refund_id ?? null,
+          refund_amount: cumulativeRefunded,
+          refund_status: "processed",
+          status: fullyRefunded ? "REFUNDED" : "PARTIALLY_REFUNDED",
+        },
+      });
+
+      const refId = String(refundEntity.id ?? attempt.razorpay_refund_id ?? attempt.id);
+      const existingTx = await tx.transaction.findFirst({
+        where: { payment_id: payment.id, type: "CREDIT", reference: refId },
+      });
+      if (!existingTx) {
+        await tx.transaction.create({
+          data: {
+            order_id: order.id,
+            payment_id: payment.id,
+            user_id: order.user_id,
+            type: "CREDIT",
+            amount: refundAmount,
+            status: "success",
+            reference: refId,
+            metadata: {
+              reason: attempt.reason ?? null,
+              idempotency_key: attempt.idempotency_key,
+              attempt_id: attempt.id,
+              reconciled_by: actorId,
+            },
+          },
+        });
+      }
+
+      let childCumulativePaise = cumulativeRefundedPaise;
+      if (isSharedMasterPayment) {
+        const processedChild = await tx.refundAttempt.findMany({
+          where: { payment_id: payment.id, order_id: order.id, status: "PROCESSED" },
+          select: { amount_paise: true },
+        });
+        childCumulativePaise = processedChild.reduce((sum, a) => sum + a.amount_paise, 0);
+      }
+      const effectiveBasis = isSharedMasterPayment
+        ? childTotalPaise
+        : orderTotal > 0
+          ? orderTotal * 100
+          : paidPaise;
+      const reversalFraction = effectiveBasis > 0 ? Math.min(1, childCumulativePaise / effectiveBasis) : 0;
+
+      await reverseOrderEarnings(
+        {
+          id: order.id,
+          vendor_id: order.vendor_id,
+          delivery_partner_id: order.delivery_partner_id,
+          total: orderTotal,
+        },
+        reversalFraction,
+        refId,
+        tx,
+      );
+
+      return { updated: true, updatedPay };
+    });
+
+    if (outcome.updated) {
+      await notificationService
+        .payment(
+          order.user_id,
+          "Refund processed",
+          `A refund of ₹${refundAmount.toFixed(2)} has been processed for ${order.order_number}.`,
+          { order_id: order.id, refund_id: refundEntity.id ?? attempt.razorpay_refund_id },
+        )
+        .catch(() => {});
+
+      await auditService
+        .record(
+          {
+            userId: actorId,
+            action: AUDIT_ACTIONS.PAYMENT_REFUNDED,
+            entityType: "refund_attempt",
+            entityId: attempt.id,
+            newValues: {
+              status: "PROCESSED",
+              order_id: order.id,
+              payment_id: payment.id,
+              razorpay_refund_id: refundEntity.id ?? attempt.razorpay_refund_id ?? null,
+              amount: refundAmount,
+            },
+          },
+          req,
+        )
+        .catch(() => {});
+    }
+
+    return { status: "PROCESSED", updated: outcome.updated, payment: outcome.updatedPay };
+  },
+
+  async handleRefundWebhook(event: string, refundEntity: Record<string, any>, req: Request): Promise<void> {
+    const rzpRefundId = String(refundEntity.id || "");
+    const receipt = typeof refundEntity.receipt === "string" ? refundEntity.receipt : null;
+    const noteAttemptId = typeof refundEntity.notes?.attempt_id === "string" ? refundEntity.notes.attempt_id : null;
+
+    let attempt = rzpRefundId
+      ? await prisma.refundAttempt.findFirst({ where: { razorpay_refund_id: rzpRefundId } })
+      : null;
+    if (!attempt && noteAttemptId && /^[0-9a-f-]{36}$/i.test(noteAttemptId)) {
+      attempt = await prisma.refundAttempt.findUnique({ where: { id: noteAttemptId } });
+    }
+    if (!attempt && receipt?.startsWith("rf_")) {
+      const compact = receipt.slice(3);
+      if (/^[0-9a-f]{32}$/i.test(compact)) {
+        const reconstructed = `${compact.slice(0, 8)}-${compact.slice(8, 12)}-${compact.slice(12, 16)}-${compact.slice(16, 20)}-${compact.slice(20, 32)}`;
+        attempt = await prisma.refundAttempt.findUnique({ where: { id: reconstructed } });
+      }
+      if (!attempt) {
+        const candidates = await prisma.refundAttempt.findMany({
+          where: { status: { in: ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] } },
+          take: 50,
+        });
+        attempt = candidates.find((c) => c.id.replace(/-/g, "").slice(0, 36) === compact) ?? null;
+      }
+    }
+
+    if (!attempt) {
+      log.warn("[webhook] Refund webhook matched no tracked refund_attempt", {
+        event,
+        razorpayRefundId: rzpRefundId,
+        receipt,
+      });
+      return;
+    }
+
+    await this.finalizeRefundAttempt(attempt, refundEntity, attempt.actor_id || "system", req);
+  },
+
+  async listRefundAttempts(options: { status?: string; limit?: number } = {}) {
+    const limit = Math.min(100, Math.max(1, options.limit ?? 50));
+    const where: any = {};
+    if (options.status === "active") {
+      where.status = { in: ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"] };
+    } else if (options.status && options.status !== "ALL") {
+      where.status = options.status;
+    }
+    const rows = await prisma.refundAttempt.findMany({
+      where,
+      orderBy: { updated_at: "desc" },
+      take: limit,
+    });
+    const orderIds = Array.from(new Set(rows.map((r) => r.order_id).filter((id): id is string => Boolean(id))));
+    const orders = orderIds.length
+      ? await prisma.order.findMany({
+          where: { id: { in: orderIds } },
+          select: { id: true, order_number: true, invoice_number: true, payment_status: true, status: true },
+        })
+      : [];
+    const orderMap = new Map(orders.map((o) => [o.id, o]));
+    return rows.map((r) => ({
+      ...r,
+      amount: r.amount_paise / 100,
+      order: r.order_id ? orderMap.get(r.order_id) ?? null : null,
+    }));
+  },
+
+  async reconcileRefundAttempt(adminUserId: string, attemptId: string, req: Request) {
+    const attempt = await prisma.refundAttempt.findUnique({ where: { id: attemptId } });
+    if (!attempt) {
+      throw new NotFoundError("Refund attempt not found.");
+    }
+    if (attempt.status === "PROCESSED" || attempt.status === "FAILED_DEFINITIVE") {
+      return { attempt_id: attempt.id, status: attempt.status, updated: false, message: `Attempt is already ${attempt.status}.` };
+    }
+
+    const payment = await paymentRepo.findById(attempt.payment_id);
+    if (!payment || !payment.razorpay_payment_id) {
+      throw new ApiError(HttpStatus.BAD_REQUEST, "Payment is missing a Razorpay payment ID.", {
+        code: "MISSING_GATEWAY_ID",
+      });
+    }
+
+    let remoteRefund: Record<string, any> | null = null;
+    const receipt = `rf_${attempt.id.replace(/-/g, "").slice(0, 36)}`;
+    try {
+      if (attempt.razorpay_refund_id && typeof razorpayGateway.fetchRefund === "function") {
+        remoteRefund = (await razorpayGateway.fetchRefund(attempt.razorpay_refund_id)) as unknown as Record<string, any>;
+      } else if (typeof razorpayGateway.fetchPaymentRefunds === "function") {
+        const history = await razorpayGateway.fetchPaymentRefunds(payment.razorpay_payment_id);
+        remoteRefund =
+          (history?.items?.find((r: any) => r?.receipt === receipt || r?.notes?.attempt_id === attempt.id) as Record<string, any>) ??
+          null;
+      }
+    } catch (err) {
+      throw new ApiError(
+        HttpStatus.BAD_GATEWAY,
+        "Unable to reach Razorpay to reconcile this refund attempt. Reservation remains locked.",
+        { code: "RECONCILE_GATEWAY_ERROR", details: { error: err instanceof Error ? err.message : String(err) } },
+      );
+    }
+
+    if (!remoteRefund) {
+      return {
+        attempt_id: attempt.id,
+        status: attempt.status,
+        updated: false,
+        message: "No matching refund found on Razorpay yet. Do not retry blindly; verify directly in the Razorpay Dashboard.",
+      };
+    }
+
+    const outcome = await this.finalizeRefundAttempt(attempt, remoteRefund, adminUserId, req);
+    return {
+      attempt_id: attempt.id,
+      razorpay_refund_id: remoteRefund.id ?? null,
+      status: outcome.status,
+      updated: outcome.updated,
+      message:
+        outcome.status === "PROCESSED"
+          ? "Refund confirmed as PROCESSED and ledger updated."
+          : outcome.status === "FAILED_DEFINITIVE"
+            ? "Refund confirmed as FAILED on Razorpay; lock released."
+            : "Refund is still pending confirmation at Razorpay.",
     };
   },
 

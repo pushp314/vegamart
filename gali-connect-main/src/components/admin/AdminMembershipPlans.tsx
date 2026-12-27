@@ -24,7 +24,11 @@ export function AdminMembershipPlans() {
       : [];
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => api.post("/admin/membership-plans", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/admin/membership-plans", data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to create plan");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminMembershipPlans"] });
       setIsModalOpen(false);
@@ -34,8 +38,11 @@ export function AdminMembershipPlans() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) =>
-      api.patch(`/admin/membership-plans/${id}`, data),
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const res = await api.patch(`/admin/membership-plans/${id}`, data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to update plan");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminMembershipPlans"] });
       setIsModalOpen(false);
@@ -45,7 +52,11 @@ export function AdminMembershipPlans() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/membership-plans/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/membership-plans/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete plan");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminMembershipPlans"] });
       toast.success("Membership plan deleted");

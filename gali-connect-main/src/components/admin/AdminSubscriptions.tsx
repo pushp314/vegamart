@@ -11,7 +11,7 @@ export function AdminSubscriptions() {
 
   const { data: vendorsRes, isLoading: isLoadingVendors } = useQuery({
     queryKey: ["adminVendorsList"],
-    queryFn: () => api.get<any>("/admin/vendors"),
+    queryFn: () => api.get<any>("/admin/vendors?per_page=100"),
   });
 
   const plans = plansRes?.data?.data || plansRes?.data || [];
@@ -29,9 +29,18 @@ export function AdminSubscriptions() {
     (v: any) => v.membership_tier && v.membership_tier !== "basic" && v.membership_tier !== "free"
   );
   
-  const totalRevenue = subscribedVendors.reduce((acc: number, v: any) => {
-    const plan = plans.find((p: any) => p.slug === v.membership_tier);
-    return acc + (plan ? Number(plan.price) : 0);
+  const findPlanForVendor = (v: any) =>
+    plans.find((p: any) => (v.membership_plan_id && p.id === v.membership_plan_id) || p.slug === v.membership_tier);
+
+  const monthlyMrr = subscribedVendors.reduce((acc: number, v: any) => {
+    const plan = findPlanForVendor(v);
+    if (!plan) return acc;
+    const price = Number(plan.price || 0);
+    const period = String(plan.billing_period || "month").toLowerCase();
+    if (period === "lifetime") return acc;
+    if (period === "year" || period === "yearly") return acc + price / 12;
+    if (period === "quarter" || period === "quarterly") return acc + price / 3;
+    return acc + price;
   }, 0);
 
   return (
@@ -58,11 +67,11 @@ export function AdminSubscriptions() {
         </Card>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Monthly ARR (Est)</CardTitle>
+            <CardTitle className="text-sm font-medium">Monthly MRR (Est)</CardTitle>
             <Wallet className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">₹{totalRevenue.toLocaleString("en-IN")}</div>
+            <div className="text-2xl font-bold">₹{Math.round(monthlyMrr).toLocaleString("en-IN")}</div>
             <p className="text-xs text-muted-foreground">From active plans</p>
           </CardContent>
         </Card>
@@ -114,7 +123,7 @@ export function AdminSubscriptions() {
                 </tr>
               ) : (
                 subscribedVendors.map((vendor: any) => {
-                  const plan = plans.find((p: any) => p.slug === vendor.membership_tier) || {};
+                  const plan = findPlanForVendor(vendor) || {};
                   return (
                     <tr key={vendor.id} className="border-b border-border last:border-0 hover:bg-muted/30">
                       <td className="px-6 py-4 font-bold">{vendor.business_name}</td>

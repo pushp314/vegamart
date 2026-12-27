@@ -83,8 +83,11 @@ export function AdminVendors({
   const queryClient = useQueryClient();
 
   const updateCommissionMutation = useMutation({
-    mutationFn: ({ id, commission_rate }: { id: string; commission_rate: number }) =>
-      api.patch(`/admin/vendors/${id}/commission`, { commission_rate }),
+    mutationFn: async ({ id, commission_rate }: { id: string; commission_rate: number }) => {
+      const res = await api.patch(`/admin/vendors/${id}/commission`, { commission_rate });
+      if (!res.success) throw new Error(res.error?.message || "Failed to update commission rate");
+      return res;
+    },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       queryClient.invalidateQueries({ queryKey: ["adminVendorEarnings"] });
@@ -97,8 +100,11 @@ export function AdminVendors({
   });
 
   const updateMembershipMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) =>
-      api.patch(`/admin/vendors/${id}/membership`, data),
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const res = await api.patch(`/admin/vendors/${id}/membership`, data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to update vendor settings");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       queryClient.invalidateQueries({ queryKey: ["adminVendorEarnings"] });

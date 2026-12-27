@@ -36,7 +36,11 @@ export function AdminCategories() {
   const pagination = categoriesRes?.pagination as PaginationMeta | undefined;
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => api.post("/categories", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/categories", data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to create category");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminCategories"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
@@ -48,7 +52,11 @@ export function AdminCategories() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) => api.patch(`/categories/${id}`, data),
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const res = await api.patch(`/categories/${id}`, data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to update category");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminCategories"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
@@ -61,7 +69,11 @@ export function AdminCategories() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/categories/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/categories/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete category");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminCategories"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });

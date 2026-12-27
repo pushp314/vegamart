@@ -142,10 +142,13 @@ export function AdminCMS() {
   }, [settingsRes]);
 
   const saveSectionsMutation = useMutation({
-    mutationFn: (newSections: HomePageSectionItem[]) =>
-      api.patch("/admin/settings", {
+    mutationFn: async (newSections: HomePageSectionItem[]) => {
+      const res = await api.patch("/admin/settings", {
         "platform.homepage_sections": JSON.stringify(newSections),
-      }),
+      });
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to save section arrangement"));
+      return res;
+    },
     onSuccess: () => {
       toast.success("Home page section arrangement saved successfully!");
       setHasSectionsChanges(false);
@@ -206,7 +209,11 @@ export function AdminCMS() {
 
   // Banner Mutations
   const createSlideMutation = useMutation({
-    mutationFn: (data: any) => api.post("/admin/hero-slides", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/admin/hero-slides", data);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to create banner slide"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminHeroSlides"] });
       queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
@@ -225,8 +232,11 @@ export function AdminCMS() {
   });
 
   const updateSlideMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) =>
-      api.patch(`/admin/hero-slides/${id}`, data),
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const res = await api.patch(`/admin/hero-slides/${id}`, data);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to update banner"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminHeroSlides"] });
       queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
@@ -259,7 +269,11 @@ export function AdminCMS() {
   };
 
   const deleteSlideMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/hero-slides/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/hero-slides/${id}`);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to delete banner"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminHeroSlides"] });
       queryClient.invalidateQueries({ queryKey: ["hero-slides"] });
@@ -272,7 +286,11 @@ export function AdminCMS() {
 
   // Video Ad Mutations
   const createVideoAdMutation = useMutation({
-    mutationFn: (data: any) => api.post("/admin/video-ads", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/admin/video-ads", data);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to create video ad"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVideoAds"] });
       queryClient.invalidateQueries({ queryKey: ["publicVideoAds"] });
@@ -290,8 +308,11 @@ export function AdminCMS() {
   });
 
   const updateVideoAdMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string; data: any }) =>
-      api.patch(`/admin/video-ads/${id}`, data),
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const res = await api.patch(`/admin/video-ads/${id}`, data);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to update video ad"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVideoAds"] });
       queryClient.invalidateQueries({ queryKey: ["publicVideoAds"] });
@@ -302,7 +323,11 @@ export function AdminCMS() {
   });
 
   const deleteVideoAdMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/video-ads/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/video-ads/${id}`);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to delete video ad"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVideoAds"] });
       queryClient.invalidateQueries({ queryKey: ["publicVideoAds"] });

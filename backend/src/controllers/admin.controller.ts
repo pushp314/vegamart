@@ -12,6 +12,7 @@ import { productService } from "../services/product.service";
 import { membershipPlanService } from "../services/membership-plan.service";
 import { maintenanceService } from "../services/maintenance.service";
 import { payoutService } from "../services/payout.service";
+import { paymentService } from "../services/payment.service";
 import { deliveryService } from "../services/delivery.service";
 import { getStorageMetrics } from "../storage/r2.client";
 import { sendSuccess } from "../utils/ApiResponse";
@@ -1115,6 +1116,22 @@ export const getDisputesQueue = asyncHandler(async (req: Request, res: Response)
 export const lookupRefundOrder = asyncHandler(async (req: Request, res: Response) => {
   const q = String((req.query as Record<string, unknown>).q || "");
   const data = await adminOrderService.lookupOrderForRefund(q);
+  return sendSuccess(res, data);
+});
+
+export const listRefundAttempts = asyncHandler(async (req: Request, res: Response) => {
+  const status = typeof req.query.status === "string" ? req.query.status : "active";
+  const limit = req.query.limit ? Number(req.query.limit) : 50;
+  const data = await paymentService.listRefundAttempts({ status, limit });
+  return sendSuccess(res, data);
+});
+
+export const reconcileRefundAttempt = asyncHandler(async (req: Request, res: Response) => {
+  const data = await paymentService.reconcileRefundAttempt(
+    req.user!.id,
+    req.params.attempt_id as string,
+    req,
+  );
   return sendSuccess(res, data);
 });
 

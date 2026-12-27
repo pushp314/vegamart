@@ -1,4 +1,4 @@
-const CACHE_NAME = "vegamart-v9";
+const CACHE_NAME = "vegamart-v10";
 const MAP_CACHE_NAME = "vegamart-map-tiles-v1";
 const STORE_ICON_CACHE = "vegamart-store-icons-v1";
 
@@ -14,6 +14,7 @@ const PRECACHE_URLS = [
 ];
 
 const SENSITIVE_PATH_PREFIXES = [
+  "/auth",
   "/cart",
   "/checkout",
   "/orders",

@@ -86,7 +86,11 @@ export function AdminCustomerFees() {
   }, [settingsRes]);
 
   const updateMutation = useMutation({
-    mutationFn: (data: string) => api.patch("/admin/settings", { "platform.customer_fees_config": data }),
+    mutationFn: async (data: string) => {
+      const res = await api.patch("/admin/settings", { "platform.customer_fees_config": data });
+      if (!res.success) throw new Error(res.error?.message || "Failed to update fees");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminSettings"] });
       queryClient.invalidateQueries({ queryKey: ["publicSettings"] });

@@ -10,6 +10,7 @@ import { HttpStatus } from "../utils/httpStatus";
 import { parseDateParam } from "../utils/time";
 import { generateInvoiceNumber } from "../utils/order";
 import * as orderRepo from "../repositories/order.repository";
+import * as paymentRepo from "../repositories/payment.repository";
 import {
   assertOrderTransition,
   cancelOrderLifecycle,
@@ -1064,15 +1065,19 @@ export const adminOrderService = {
     const isMultiSubOrder =
       resolved.matchType === "master_order" && resolved.siblingOrders.length > 1;
 
-    const payment = await prisma.payment.findFirst({
-      where: {
-        OR: [
-          { order_id: order.id },
-          ...(order.master_order_id ? [{ master_order_id: order.master_order_id }] : []),
-        ],
-      },
-      orderBy: { created_at: "desc" },
-    });
+    const payment = await paymentRepo.findByOrderId(order.id, order.master_order_id ?? undefined);
+
+    const activeAttempts =
+      payment && typeof prisma.refundAttempt?.findMany === "function"
+        ? await prisma.refundAttempt.findMany({
+            where: { payment_id: payment.id },
+            orderBy: { updated_at: "desc" },
+            take: 10,
+          })
+        : [];
+    const activeReservedPaise = activeAttempts
+      .filter((a) => ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"].includes(a.status))
+      .reduce((sum, a) => sum + a.amount_paise, 0);
 
     const [customer, vendor] = await Promise.all([
       prisma.user.findUnique({
@@ -1089,7 +1094,10 @@ export const adminOrderService = {
     const refundedPaise = payment?.refund_amount
       ? Math.round(Number(payment.refund_amount) * 100)
       : 0;
-    const remainingPaise = Math.max(0, paidPaise - refundedPaise);
+    const remainingPaise = Math.max(0, paidPaise - refundedPaise - activeReservedPaise);
+    const hasBlockingAttempt = activeAttempts.some((a) =>
+      ["RESERVED", "GATEWAY_PENDING", "UNKNOWN_REVIEW"].includes(a.status),
+    );
 
     let eligible = true;
     let ineligibilityReason: string | null = null;
@@ -1103,9 +1111,10 @@ export const adminOrderService = {
     } else if (payment.status === "REFUNDED" || remainingPaise <= 0) {
       eligible = false;
       ineligibilityReason = "This payment has already been fully refunded.";
-    } else if (payment.refund_status === "INITIATED") {
+    } else if (hasBlockingAttempt || payment.refund_status === "INITIATED" || payment.refund_status === "pending") {
       eligible = false;
-      ineligibilityReason = "A refund for this payment is currently in progress.";
+      ineligibilityReason =
+        "A previous refund attempt for this payment is pending or requires manual reconciliation before issuing another refund.";
     } else if (payment.status !== "PAID" && payment.status !== "PARTIALLY_REFUNDED") {
       eligible = false;
       ineligibilityReason = `Only paid orders can be refunded (current payment status: ${payment.status}).`;
@@ -1142,12 +1151,21 @@ export const adminOrderService = {
             method: payment.method,
             amount: paidPaise / 100,
             refund_amount: refundedPaise / 100,
+            reserved_amount: activeReservedPaise / 100,
             remaining_refundable: remainingPaise / 100,
             refund_status: payment.refund_status,
             refund_id: payment.refund_id,
             has_gateway_payment_id: Boolean(payment.razorpay_payment_id),
           }
         : null,
+      refund_attempts: activeAttempts.map((a) => ({
+        id: a.id,
+        status: a.status,
+        amount: a.amount_paise / 100,
+        razorpay_refund_id: a.razorpay_refund_id,
+        error_message: a.error_message,
+        updated_at: a.updated_at,
+      })),
     };
   },
 };

@@ -53,6 +53,8 @@ import {
   exportPayoutsCsv,
   getDisputesQueue,
   lookupRefundOrder,
+  listRefundAttempts,
+  reconcileRefundAttempt,
   getStorageHealthMetrics,
   listPayoutRequests,
   processPayoutRequest,
@@ -241,6 +243,8 @@ router.post("/razorpay/settlement/instant", triggerRazorpaySettlement);
 // Customer Disputes & Refunds Hub
 router.get("/disputes", getDisputesQueue);
 router.get("/refunds/lookup", requirePermission(PERMISSIONS.PAYMENTS_REFUND), lookupRefundOrder);
+router.get("/refunds/attempts", requirePermission(PERMISSIONS.PAYMENTS_REFUND), listRefundAttempts);
+router.post("/refunds/attempts/:attempt_id/reconcile", requirePermission(PERMISSIONS.PAYMENTS_REFUND), reconcileRefundAttempt);
 
 // Delivery partner management
 router.post(

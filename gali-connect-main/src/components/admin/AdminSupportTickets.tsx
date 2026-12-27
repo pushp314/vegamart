@@ -35,8 +35,11 @@ export function AdminSupportTickets() {
   });
 
   const updateStatusMutation = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) =>
-      api.patch(`/admin/support-tickets/${id}/status`, { status }),
+    mutationFn: async ({ id, status }: { id: string; status: string }) => {
+      const res = await api.patch(`/admin/support-tickets/${id}/status`, { status });
+      if (!res.success) throw new Error(res.error?.message || "Failed to update ticket status");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminSupportTickets"] });
       toast.success("Ticket status updated");

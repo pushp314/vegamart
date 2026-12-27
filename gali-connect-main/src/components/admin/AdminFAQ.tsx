@@ -23,7 +23,11 @@ export function AdminFAQ() {
   const faqs = res?.data || [];
 
   const createMutation = useMutation({
-    mutationFn: (data: any) => api.post("/faqs", data),
+    mutationFn: async (data: any) => {
+      const res = await api.post("/faqs", data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to create FAQ");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin_faqs"] });
       queryClient.invalidateQueries({ queryKey: ["faqs"] });
@@ -35,7 +39,11 @@ export function AdminFAQ() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, data }: { id: string, data: any }) => api.put(`/faqs/${id}`, data),
+    mutationFn: async ({ id, data }: { id: string, data: any }) => {
+      const res = await api.put(`/faqs/${id}`, data);
+      if (!res.success) throw new Error(res.error?.message || "Failed to update FAQ");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin_faqs"] });
       queryClient.invalidateQueries({ queryKey: ["faqs"] });
@@ -47,9 +55,14 @@ export function AdminFAQ() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/faqs/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/faqs/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete FAQ");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin_faqs"] });
+      queryClient.invalidateQueries({ queryKey: ["faqs"] });
       toast.success("FAQ deleted");
     },
     onError: () => toast.error("Failed to delete FAQ"),

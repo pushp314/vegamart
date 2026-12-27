@@ -77,11 +77,22 @@ export async function listByUser(
       read_at: null
     }));
 
-    rows = [...mappedAnnouncements, ...rows].sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+    const allNotifs = await prisma.notification.findMany({
+      where: {
+        user_id: userId,
+        ...(type ? { type: type as any } : {}),
+      },
+      orderBy: { created_at: "desc" },
+      take: skip + take,
+    });
+
+    rows = [...mappedAnnouncements, ...allNotifs].sort(
+      (a, b) => b.created_at.getTime() - a.created_at.getTime(),
+    );
     total += announcements.length;
-    
-    // Apply pagination properly to the merged array
-    rows = rows.slice(0, take);
+
+    // Apply offset + limit accurately across the merged feed so page 2+ never repeats page 1.
+    rows = rows.slice(skip, skip + take);
   }
 
   return { rows, total };

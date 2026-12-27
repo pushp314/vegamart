@@ -50,7 +50,11 @@ function AdminVendorsPage() {
   };
 
   const approveVendorMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/vendors/${id}/review`, { decision: "approve" }),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/vendors/${id}/review`, { decision: "approve" });
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to approve vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor approved successfully!");
@@ -59,8 +63,11 @@ function AdminVendorsPage() {
   });
 
   const rejectVendorMutation = useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      api.post(`/admin/vendors/${id}/review`, { decision: "reject", reason }),
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const res = await api.post(`/admin/vendors/${id}/review`, { decision: "reject", reason });
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to reject vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor rejected");
@@ -69,7 +76,11 @@ function AdminVendorsPage() {
   });
 
   const suspendVendorMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/vendors/${id}/suspend`, {}),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/vendors/${id}/suspend`, {});
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to suspend vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor suspended");
@@ -78,7 +89,11 @@ function AdminVendorsPage() {
   });
 
   const restoreVendorMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/vendors/${id}/restore`, {}),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/vendors/${id}/restore`, {});
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to unsuspend vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor unsuspended");
@@ -87,7 +102,11 @@ function AdminVendorsPage() {
   });
 
   const deleteVendorMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/vendors/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/vendors/${id}`);
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to delete vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor deleted successfully");
@@ -96,7 +115,7 @@ function AdminVendorsPage() {
   });
 
   const promoteVendorMutation = useMutation({
-    mutationFn: ({
+    mutationFn: async ({
       id,
       sponsored_until,
       sponsored_priority,
@@ -104,12 +123,15 @@ function AdminVendorsPage() {
       id: string;
       sponsored_until?: string | null;
       sponsored_priority?: number;
-    }) =>
-      api.patch(`/admin/vendors/${id}/promote`, {
+    }) => {
+      const res = await api.patch(`/admin/vendors/${id}/promote`, {
         is_sponsored: true,
         sponsored_until,
         sponsored_priority,
-      }),
+      });
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to promote vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor promoted to Top Search Placement");
@@ -118,7 +140,11 @@ function AdminVendorsPage() {
   });
 
   const unpromoteVendorMutation = useMutation({
-    mutationFn: (id: string) => api.patch(`/admin/vendors/${id}/promote`, { is_sponsored: false }),
+    mutationFn: async (id: string) => {
+      const res = await api.patch(`/admin/vendors/${id}/promote`, { is_sponsored: false });
+      if (!res.success) throw new Error(formatErrorMessage(res.error, "Failed to demote vendor"));
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminVendors"] });
       toast.success("Vendor demoted from Top Search Placement");

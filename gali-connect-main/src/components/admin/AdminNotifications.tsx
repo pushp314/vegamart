@@ -126,11 +126,16 @@ export function AdminNotifications() {
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.delete(`/admin/announcements/${id}`),
+    mutationFn: async (id: string) => {
+      const res = await api.delete(`/admin/announcements/${id}`);
+      if (!res.success) throw new Error(res.error?.message || "Failed to delete announcement");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminAnnouncements"] });
       toast.success("Broadcast deleted");
     },
+    onError: (err: any) => toast.error(err?.message || "Failed to delete announcement"),
   });
 
   const getAudienceBadge = (aud: string) => {
@@ -408,9 +413,9 @@ export function AdminNotifications() {
             </div>
 
             {/* Campaign Theme */}
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 opacity-60">
               <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                Campaign Theme
+                Campaign Theme (Pending backend support)
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {[
@@ -420,11 +425,12 @@ export function AdminNotifications() {
                   <button
                     key={th.id}
                     type="button"
+                    disabled
                     onClick={() => setNewTheme(th.id as any)}
-                    className={`p-2.5 rounded-2xl border text-left transition-all ${
+                    className={`p-2.5 rounded-2xl border text-left transition-all cursor-not-allowed ${
                       newTheme === th.id
-                        ? "border-primary bg-primary/5 font-bold ring-2 ring-primary/20"
-                        : "border-border hover:bg-muted/50"
+                        ? "border-primary/50 bg-primary/5 font-bold"
+                        : "border-border"
                     }`}
                   >
                     <div className="text-xs text-foreground font-bold">{th.label}</div>
@@ -459,12 +465,13 @@ export function AdminNotifications() {
               />
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 opacity-60">
               <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                Redirect Action URL (Optional)
+                Redirect Action URL (Optional — pending backend support)
               </label>
               <Input
-                placeholder="e.g. /categories/fruits or /vendor/orders"
+                disabled
+                placeholder="Not yet stored by announcements API"
                 value={newActionUrl}
                 onChange={(e) => setNewActionUrl(e.target.value)}
                 className="rounded-xl text-sm"

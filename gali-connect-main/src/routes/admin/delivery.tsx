@@ -52,8 +52,11 @@ function AdminDeliveryPage() {
   };
 
   const approveDeliveryMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/admin/delivery-partners/${id}/review`, { decision: "approve" }),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/delivery-partners/${id}/review`, { decision: "approve" });
+      if (!res.success) throw new Error(res.error?.message || "Failed to approve delivery partner");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminDelivery"] });
       toast.success("Delivery partner approved");
@@ -62,8 +65,11 @@ function AdminDeliveryPage() {
   });
 
   const rejectDeliveryMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/admin/delivery-partners/${id}/review`, { decision: "reject" }),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/delivery-partners/${id}/review`, { decision: "reject" });
+      if (!res.success) throw new Error(res.error?.message || "Failed to reject delivery partner");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminDelivery"] });
       toast.success("Delivery partner rejected");
@@ -72,7 +78,11 @@ function AdminDeliveryPage() {
   });
 
   const suspendDeliveryMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/delivery-partners/${id}/suspend`, {}),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/delivery-partners/${id}/suspend`, {});
+      if (!res.success) throw new Error(res.error?.message || "Failed to suspend delivery partner");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminDelivery"] });
       toast.success("Delivery partner suspended");
@@ -81,7 +91,11 @@ function AdminDeliveryPage() {
   });
 
   const restoreDeliveryMutation = useMutation({
-    mutationFn: (id: string) => api.post(`/admin/delivery-partners/${id}/restore`, {}),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/admin/delivery-partners/${id}/restore`, {});
+      if (!res.success) throw new Error(res.error?.message || "Failed to restore delivery partner");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["adminDelivery"] });
       toast.success("Delivery partner restored");
@@ -100,9 +114,14 @@ function AdminDeliveryPage() {
   const isFleetEnabled = optimisticFleet !== null ? optimisticFleet : serverFleetEnabled;
 
   const toggleFleetMutation = useMutation({
-    mutationFn: (enabled: boolean) => {
+    mutationFn: async (enabled: boolean) => {
       setOptimisticFleet(enabled);
-      return api.patch("/admin/settings", { "platform.vegamart_delivery_enabled": enabled });
+      const res = await api.patch("/admin/settings", { "platform.vegamart_delivery_enabled": enabled });
+      if (!res.success) {
+        setOptimisticFleet(null);
+        throw new Error(res.error?.message || "Failed to update fleet status");
+      }
+      return res;
     },
     onSuccess: (_, enabled) => {
       setOptimisticFleet(null);

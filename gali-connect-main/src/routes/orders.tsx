@@ -102,8 +102,11 @@ function OrdersList() {
   const cartPath = storefront ? storefront.storePath("/cart") : "/cart";
 
   const cancelMutation = useMutation({
-    mutationFn: (id: string) =>
-      api.post(`/orders/${id}/cancel`, { reason: "Customer requested cancellation" }),
+    mutationFn: async (id: string) => {
+      const res = await api.post(`/orders/${id}/cancel`, { reason: "Customer requested cancellation" });
+      if (!res.success) throw new Error(res.error?.message || "Failed to cancel order");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["orders"] });
       setCancelTarget(null);
@@ -121,8 +124,11 @@ function OrdersList() {
   };
 
   const refundMutation = useMutation({
-    mutationFn: (data: { id: string; reason: string }) =>
-      api.post(`/orders/${data.id}/refund`, { reason: data.reason }),
+    mutationFn: async (data: { id: string; reason: string }) => {
+      const res = await api.post(`/orders/${data.id}/refund`, { reason: data.reason });
+      if (!res.success) throw new Error(res.error?.message || "Failed to request refund");
+      return res;
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["orders"] });
       setRefundTarget(null);
