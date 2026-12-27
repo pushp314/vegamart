@@ -132,7 +132,7 @@ export function AddressPinMap({
   defaultCity,
   defaultCoords,
 }: AddressPinMapProps) {
-  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("satellite");
   const [locating, setLocating] = useState(false);
   const [localGps, setLocalGps] = useState<PreciseLocationReading | null>(null);
   const abortRef = useRef<AbortController | null>(null);

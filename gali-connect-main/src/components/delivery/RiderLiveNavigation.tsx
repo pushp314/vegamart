@@ -184,7 +184,7 @@ export function RiderLiveNavigation({
   defaultFullscreen = false,
 }: RiderLiveNavigationProps) {
   const [isFullscreen, setIsFullscreen] = useState(defaultFullscreen);
-  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("satellite");
   const [route, setRoute] = useState<RoadRoute | null>(null);
   const [autoFollow, setAutoFollow] = useState(true); // Default to locked navigation follow
   const [isFreeLook, setIsFreeLook] = useState(false);

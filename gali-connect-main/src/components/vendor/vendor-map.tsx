@@ -52,12 +52,12 @@ export default function VendorMap({
         center={[lat, lng]}
         zoom={CLOSE_UP_SHOP_ZOOM}
         zoomControl={PASSIVE_EMBED_MAP_OPTIONS.zoomControl}
-        dragging={PASSIVE_EMBED_MAP_OPTIONS.dragging}
-        scrollWheelZoom={PASSIVE_EMBED_MAP_OPTIONS.scrollWheelZoom}
-        touchZoom={PASSIVE_EMBED_MAP_OPTIONS.touchZoom}
-        doubleClickZoom={PASSIVE_EMBED_MAP_OPTIONS.doubleClickZoom}
-        boxZoom={PASSIVE_EMBED_MAP_OPTIONS.boxZoom}
-        keyboard={PASSIVE_EMBED_MAP_OPTIONS.keyboard}
+        dragging={true}
+        scrollWheelZoom={true}
+        touchZoom={true}
+        doubleClickZoom={true}
+        boxZoom={true}
+        keyboard={true}
         style={{ height: "100%", width: "100%" }}
       >
         <RecenterMap lat={lat} lng={lng} zoom={CLOSE_UP_SHOP_ZOOM} />

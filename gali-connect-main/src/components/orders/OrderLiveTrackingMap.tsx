@@ -300,7 +300,7 @@ export function OrderLiveTrackingMap({
   const [autoFollow, setAutoFollow] = useState(false);
   const [secondsAgo, setSecondsAgo] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("satellite");
   const hasChimedRef = useRef(false);
 
   // Proximity trigger: chime once when rider is within 500m or 2 mins of doorstep (delivery orders only)

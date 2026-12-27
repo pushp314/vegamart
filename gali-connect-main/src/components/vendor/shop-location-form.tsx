@@ -76,7 +76,7 @@ export function ShopLocationForm({ vendorProfile }: ShopLocationFormProps) {
   const [address, setAddress] = useState<string>("");
   const [mapLink, setMapLink] = useState("");
   const [isLocating, setIsLocating] = useState(false);
-  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("satellite");
 
   const reverseGeocodePoint = async (lat: number, lng: number) => {
     try {

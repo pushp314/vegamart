@@ -54,7 +54,7 @@ export const MAP_LAYERS: Record<MapLayerType, MapLayerConfig> = {
   },
 };
 
-export const DEFAULT_MAP_LAYER: MapLayerType = "streets";
+export const DEFAULT_MAP_LAYER: MapLayerType = "satellite";
 export const CLOSE_UP_SHOP_ZOOM = 18;
 
 export const PASSIVE_EMBED_MAP_OPTIONS = {

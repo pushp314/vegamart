@@ -187,7 +187,7 @@ export function DeliveryMapModal({
   status = "OUT_FOR_DELIVERY",
   isPickupPhase = false,
 }: DeliveryMapModalProps) {
-  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("streets");
+  const [currentLayer, setCurrentLayer] = useState<MapLayerType>("satellite");
   const [roadPolyline, setRoadPolyline] = useState<[number, number][]>([]);
   const [roadDistanceKm, setRoadDistanceKm] = useState<number | null>(null);
   const [roadEtaMinutes, setRoadEtaMinutes] = useState<number | null>(null);
