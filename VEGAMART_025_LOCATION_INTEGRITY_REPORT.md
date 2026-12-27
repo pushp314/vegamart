@@ -42,8 +42,8 @@
 | `gali-connect-main/src/components/marketplace/AddressPinMap.tsx` | Multi-reading `My GPS` via `acquirePreciseLocation`, Leaflet `<Circle>` accuracy radius + blue GPS dot separate from red draggable doorstep pin, accuracy readout (`±Xm • Good/Approximate/Poor`), viewing-center vs pinned-doorstep distinction, smarter `PanController`. |
 | `gali-connect-main/src/components/marketplace/address-modal.tsx` | Explicit **`Confirm Delivery Location`** action, `locationSource` provenance (`gps` / `manual_pin` / `link_explicit` / `legacy`), never overwrites manual pin or better confirmed reading with poorer GPS, poor-accuracy warning, strict `parseLocationInput` (no Nominatim lookup on raw URLs), optional reverse geocoding fills blank fields only, cleanup of active GPS `AbortController`. |
 | `gali-connect-main/src/hooks/use-location.ts` | Upgraded `detectLocation` to use `acquirePreciseLocation`. |
-| `gali-connect-main/src/routes/checkout.tsx` | Uses `addressNeedsReconfirmation` (blocks missing, invalid, and placeholder `21.9588, 82.9588` / `21.965, 82.965` delivery pins with reconfirmation prompt; inherited by `store.$vendorSlug.checkout.tsx`). |
-| `gali-connect-main/src/components/maps/map-layers.ts` | Replaced unofficial `mt{s}.google.com` tiles with OpenStreetMap (`tile.openstreetmap.de` / `tile.openstreetmap.org`) and Esri World Imagery satellite layer with required attribution, configurable via `VITE_MAP_TILE_URL` / `VITE_SATELLITE_TILE_URL`. |
+| `gali-connect-main/src/routes/checkout.tsx` | Uses `addressNeedsReconfirmation` for both the inline delivery warning banner and the saved-address badge (`Reconfirm Pin` / `Pin Required` instead of false `"GPS Pinned"`). Added dynamic `key` on `<AddressModal>` so reopening to edit/reconfirm always initializes fresh state. (Inherited by `store.$vendorSlug.checkout.tsx`.) |
+| `gali-connect-main/src/components/maps/map-layers.ts` | Replaced unofficial `mt{s}.google.com` tiles with OpenStreetMap (`tile.openstreetmap.de` / `tile.openstreetmap.org`) and Esri World Imagery satellite layer with required attribution, configurable via `VITE_MAP_TILE_URL` / `VITE_SATELLITE_TILE_URL`, keeping `subdomains: ["a", "b", "c"]` so Leaflet `TileLayer._getSubdomain()` never throws on `undefined`. |
 | `gali-connect-main/src/components/maps/MapLayerToggle.tsx` | Replaced hardcoded `mt1.google.com` CSS thumbnail URLs with self-contained SVG previews. |
 | `gali-connect-main/src/components/delivery/DeliveryMapModal.tsx` | Removed all Sakti / `±0.005` offsets; displays `"Delivery Location Unavailable"` and disables Google Maps nav link when destination coords are missing; renders verified road routes only. |
 | `gali-connect-main/src/lib/multistore-routing.ts` | Removed Sakti and `+0.008` customer coordinate fabrications; reads canonical `order.customer_lat`/`lng` first; exposes `hasValidCoords`/`hasValidCustomerCoords`; omits invalid waypoints and returns empty `googleMapsActiveUrl` when coords missing. |
@@ -96,6 +96,7 @@
 | `backend` `npx tsc --noEmit -p tsconfig.build.json` & `npm run build` | **PASS** | Zero errors |
 | `gali-connect-main` `npx tsc --noEmit` & `NITRO_PRESET=node-server npm run build` | **PASS** | Zero errors |
 | `node --check gali-connect-main/public/sw.js` & `bash -n deploy/*.sh deploy/lib/*.sh` | **PASS** | Zero syntax errors |
+| Interactive Playwright E2E — `rider.$orderId`, `checkout`, `AddressModal` & `AddressPinMap` (`e2e_vegamart025.py`) | **PASS** | **7/7 passed** (missing dest shows `Delivery Location Unavailable` with no fake link; legacy placeholder flagged with no false `"GPS Pinned"`; viewport-only URL warns; `!3d!4d` extracts exact place coords; Live GPS picks `10 m` over `500 m`, shows `±10 m` + `<Circle>`, requires `Confirm Delivery Location`; zero `mt*.google.com` tile requests). Caught and fixed 3 real bugs: checkout false `"GPS Pinned"` badge, stale `<AddressModal>` state without `key`, and Leaflet `subdomains: undefined` runtime crash in `map-layers.ts`. |
 | Unofficial Google tile URL audit (`git grep`) | **PASS** | `ZERO unofficial Google tile URLs!` in `gali-connect-main/src/` |
 
 ### Mandatory Scenario Coverage (Section 12)
@@ -128,7 +129,7 @@
 | Checkout, Razorpay, Advance, QR, refunds, payouts | **PASS** | Unmodified financial logic + `release-e2e.test.ts` & full Jest 94/94 |
 | Radius discovery, categories, filters, social media, Personal Store PWA | **PASS** | Unmodified + full Jest 94/94 |
 | Frontend & backend builds + `sw.js` + `deploy/*.sh` | **PASS** | Verified locally |
-| Interactive browser test of `AddressModal` / `DeliveryMapModal` | **NOT TESTED** | Automated unit/integration tests executed; Playwright UI flow for `AddressModal` not re-run in this pass |
+| Interactive browser test of `AddressModal` / `rider.$orderId` | **PASS** | 7/7 Playwright E2E passed (`e2e_vegamart025.py`); `DeliveryMapModal` visual click-through remains **NOT TESTED** |
 | Physical Android/iOS devices | **NOT TESTED** | No physical devices attached |
 
 ---
@@ -140,7 +141,7 @@
 3. **Physical GPS accuracy:** Application accuracy tiers (`<=20 m`, `20–50 m`, `>50 m`) reflect browser-reported `position.coords.accuracy`, which is not a guarantee of true doorstep position indoors or in rural areas — explicit customer pin confirmation remains mandatory.
 4. **Authorized mid-delivery destination corrections:** Existing order destinations are immutable snapshots; a dedicated audited admin/customer mid-delivery re-pinning workflow was not added in this change to avoid unintended schema/API surface expansion.
 5. **Minor remaining display center default:** `VendorDispatchRadar.tsx:84-85` still falls back to `21.9588, 82.9588` solely for radar initial map view center if the vendor profile itself lacks coordinates (never used as a customer destination or navigation target).
-6. **Written address snapshot:** `Order` currently snapshots numeric coordinates (`customer_lat`, `customer_lng`, `estimated_distance_km`) while still referencing `Address` for written text fields; adding immutable text-address columns would require a separate additive Prisma migration if desired in a future phase.
+6. **Written address snapshot & dedicated accuracy column:** `Order` currently snapshots numeric coordinates (`customer_lat`, `customer_lng`, `estimated_distance_km`) while still referencing `Address` for written text fields; GPS accuracy metadata is recorded inside `Address.exact_location` (e.g. `"GPS confirmed (±12m): ..."`) to stay zero-migration. Adding dedicated immutable text-address and `accuracy_meters` columns would require an optional future additive Prisma migration.
 
 ---
 

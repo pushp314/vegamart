@@ -229,6 +229,7 @@ export function AddressPinMap({
         {effectiveGps && isValidCoordPair(effectiveGps.lat, effectiveGps.lng) && (
           <>
             <Circle
+              key={`gps-circle-${effectiveGps.tier}-${Math.round(effectiveGps.accuracyMeters)}`}
               center={[effectiveGps.lat, effectiveGps.lng]}
               radius={Math.max(5, Math.min(2000, effectiveGps.accuracyMeters))}
               pathOptions={{

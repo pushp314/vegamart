@@ -6,7 +6,7 @@ export interface MapLayerConfig {
   url: string;
   attribution: string;
   maxZoom: number;
-  subdomains?: string[];
+  subdomains: string[];
 }
 
 function getEnvTileUrl(key: "VITE_MAP_TILE_URL" | "VITE_SATELLITE_TILE_URL"): string | undefined {
@@ -29,6 +29,7 @@ export const MAP_LAYERS: Record<MapLayerType, MapLayerConfig> = {
     url: customStreetTileUrl || "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
+    subdomains: ["a", "b", "c"],
   },
   // Esri World Imagery satellite layer with required attribution (configurable via VITE_SATELLITE_TILE_URL)
   satellite: {
@@ -40,6 +41,7 @@ export const MAP_LAYERS: Record<MapLayerType, MapLayerConfig> = {
     attribution:
       "Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community",
     maxZoom: 19,
+    subdomains: ["a", "b", "c"],
   },
   // Standard OpenStreetMap tile server
   osm: {
@@ -48,6 +50,7 @@ export const MAP_LAYERS: Record<MapLayerType, MapLayerConfig> = {
     url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
     maxZoom: 19,
+    subdomains: ["a", "b", "c"],
   },
 };
 
