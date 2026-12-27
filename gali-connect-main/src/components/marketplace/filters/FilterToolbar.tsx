@@ -89,14 +89,14 @@ export function FilterToolbar({
 
   return (
     <div className={`relative z-20 space-y-2.5 ${className}`}>
-      <div className="relative z-20 flex flex-wrap items-center gap-2 rounded-2xl border border-border/80 bg-card p-2.5 shadow-xs">
-        <span className="hidden sm:inline-flex items-center gap-1.5 pl-1 pr-1.5 text-xs font-bold text-muted-foreground">
+      <div className="relative z-20 flex flex-nowrap items-center gap-2 overflow-x-auto no-scrollbar rounded-2xl border border-border/80 bg-card p-2 shadow-xs sm:flex-wrap sm:overflow-visible sm:p-2.5">
+        <span className="hidden sm:inline-flex shrink-0 items-center gap-1.5 pl-1 pr-1.5 text-xs font-bold text-muted-foreground">
           <SlidersHorizontal className="h-3.5 w-3.5 text-emerald-600" />
           Filters
         </span>
 
         {categories && categories.length > 0 && onCategoryChange && (
-          <div ref={catRef} className="relative inline-block">
+          <div ref={catRef} className="relative inline-block shrink-0">
             <button
               type="button"
               onClick={() => setCatOpen((prev) => !prev)}
@@ -190,6 +190,7 @@ export function FilterToolbar({
             brand={brand}
             onChange={onBrandChange}
             options={brandOptions}
+            className="shrink-0"
           />
         )}
 
@@ -198,6 +199,7 @@ export function FilterToolbar({
           maxPrice={maxPrice}
           onRangeChange={onPriceRangeChange}
           isElectronicsMode={isElectronicsMode}
+          className="shrink-0"
         />
 
         <SortFilter
@@ -209,13 +211,14 @@ export function FilterToolbar({
           hideVegToggle={isElectronicsMode}
           openOnly={openOnly}
           onOpenOnlyChange={onOpenOnlyChange}
+          className="shrink-0"
         />
 
         {hasActiveFilters && onClearAll && (
           <button
             type="button"
             onClick={onClearAll}
-            className="ml-auto inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-600/10 transition-colors"
+            className="ml-auto shrink-0 inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-600/10 transition-colors whitespace-nowrap"
           >
             <X className="h-3.5 w-3.5" /> Reset
           </button>
