@@ -1,4 +1,4 @@
-const CACHE_NAME = "vegamart-v10";
+const CACHE_NAME = "vegamart-v11";
 const MAP_CACHE_NAME = "vegamart-map-tiles-v1";
 const STORE_ICON_CACHE = "vegamart-store-icons-v1";
 
@@ -253,7 +253,8 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  // Versioned static assets (JS/CSS/images/fonts) — safe to share across views
+  // Versioned static assets (JS/CSS/images/fonts) — strictly validate MIME before caching
+  // so a 200 HTML soft-404 or stale error response can never poison CSS/JS caches.
   if (
     request.destination === "image" ||
     request.destination === "font" ||
@@ -267,12 +268,20 @@ self.addEventListener("fetch", (event) => {
           fetch(request)
             .then((response) => {
               if (response.ok) {
-                const copy = response.clone();
-                caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+                const ct = (response.headers.get("content-type") || "").toLowerCase();
+                const validType =
+                  (request.destination === "style" && ct.includes("text/css")) ||
+                  (request.destination === "script" && (ct.includes("javascript") || ct.includes("ecmascript"))) ||
+                  (request.destination === "image" && ct.startsWith("image/")) ||
+                  (request.destination === "font" && (ct.includes("font") || ct.includes("octet-stream")));
+                if (validType) {
+                  const copy = response.clone();
+                  caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+                }
               }
               return response;
             })
-            .catch(() => new Response("", { status: 503, statusText: "Service Unavailable" })),
+            .catch(() => caches.match(request).then((fallback) => fallback || Response.error())),
       ),
     );
   }

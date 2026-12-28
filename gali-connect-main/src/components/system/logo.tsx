@@ -10,9 +10,16 @@ export function Logo({ className }: { className?: string }) {
   });
 
   const logoUrl = settingsRes?.data?.["platform.logo_url"];
-  const src = logoUrl || "/favicon.ico";
+  const src = logoUrl || "/icons/icon-192.png";
 
   return (
-    <img src={src} alt="Vegamart" className={cn("object-contain", className)} />
+    <img
+      src={src}
+      alt="Vegamart"
+      width={36}
+      height={36}
+      decoding="async"
+      className={cn("object-contain", className)}
+    />
   );
 }

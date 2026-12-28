@@ -518,7 +518,7 @@ function Hero() {
   if (slidesLoading || slides.length === 0) {
     return (
       <section className="pt-4 md:pt-8">
-        <div className="relative overflow-hidden rounded-3xl md:rounded-[32px] bg-emerald-800 text-white h-[260px] md:h-[320px] p-6 md:p-10 shadow-lg flex flex-col justify-center">
+        <div className="relative overflow-hidden rounded-3xl md:rounded-[32px] bg-emerald-800 text-white h-[190px] sm:h-[250px] md:h-[320px] p-5 sm:p-7 md:p-10 shadow-lg flex flex-col justify-center">
           {isBehindHeroVideo && activeVideoAd ? (
             <>
               <video
@@ -729,7 +729,7 @@ function Hero() {
                   </div>
                 ) : (
                   /* Pure Graphic Promotional Banner — 100% full image centered in the box with zero cropping */
-                  <div className="relative w-full overflow-hidden rounded-2xl sm:rounded-3xl bg-[#082a1d] text-white shadow-md border border-emerald-900/30 flex items-center justify-center">
+                  <div className="relative w-full min-h-[190px] sm:min-h-[250px] md:min-h-[320px] overflow-hidden rounded-2xl sm:rounded-3xl bg-[#082a1d] text-white shadow-md border border-emerald-900/30 flex items-center justify-center">
                     {slide.image_url ? (
                       <div className="relative w-full flex items-center justify-center overflow-hidden">
                         {/* Ambient subtle glow backdrop */}
@@ -1560,6 +1560,8 @@ function LiveVendors({ defaultAddress }: { defaultAddress?: any }) {
                       <img
                         src={logoUrl}
                         alt={v.business_name}
+                        loading="lazy"
+                        decoding="async"
                         className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-2 ring-background shadow-md bg-card"
                       />
                     ) : (
@@ -1785,6 +1787,8 @@ function ShopsNearYou({ defaultAddress }: { defaultAddress?: any }) {
                       <img
                         src={logoUrl}
                         alt={v.business_name}
+                        loading="lazy"
+                        decoding="async"
                         className="h-11 w-11 shrink-0 rounded-2xl object-cover ring-2 ring-background shadow-md bg-card"
                       />
                     ) : (
@@ -1926,6 +1930,7 @@ function RecentlyViewed({ defaultAddress }: { defaultAddress?: any }) {
                     alt={p.name}
                     className="h-full w-full object-cover"
                     loading="lazy"
+                    decoding="async"
                   />
                   {disc > 0 && (
                     <span className="absolute top-2 left-2 rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white">
@@ -2013,6 +2018,7 @@ function Trending({ defaultAddress }: { defaultAddress?: any }) {
                     alt={p.name}
                     className="h-full w-full object-cover"
                     loading="lazy"
+                    decoding="async"
                   />
                   {isStoreClosed ? (
                     <div className="absolute inset-x-0 bottom-0 z-[3] bg-zinc-950/85 px-2 py-1 text-center text-[10px] font-black uppercase tracking-wider text-white backdrop-blur-xs border-t border-white/10">
@@ -2368,6 +2374,7 @@ function Recommended({ defaultAddress }: { defaultAddress?: any }) {
                     alt={p.name}
                     className="h-full w-full object-cover"
                     loading="lazy"
+                    decoding="async"
                   />
                   {disc > 0 && (
                     <span className="absolute top-2 left-2 rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-bold text-white">

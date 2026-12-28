@@ -1,8 +1,10 @@
 import type { Request } from "express";
+import sharp from "sharp";
 import prisma from "../database/prisma";
 
 import { AUDIT_ACTIONS } from "../constants/auth";
 import { MAX_IMAGE_DIMENSION } from "../constants";
+import log from "../config/logger";
 import { auditService } from "./audit.service";
 import { deleteObject, uploadObject } from "../storage/r2.client";
 import { ApiError } from "../utils/ApiError";
@@ -14,6 +16,45 @@ import {
 import { HttpStatus } from "../utils/httpStatus";
 
 const ALLOWED_FOLDERS = ["products", "vendors", "profiles", "categories", "documents", "invoices", "hero", "cms", "videos", "ads"] as const;
+
+const FOLDER_MAX_WIDTH: Partial<Record<UploadFolder, number>> = {
+  categories: 400,
+  profiles: 400,
+  products: 1000,
+  vendors: 1200,
+  hero: 1400,
+  cms: 1400,
+  ads: 1400,
+};
+
+async function optimizeImageToWebp(
+  folder: UploadFolder,
+  mime: string,
+  buffer: Buffer
+): Promise<{ buffer: Buffer; mime: string; width: number | null; height: number | null }> {
+  if (mime === "image/gif" || mime === "image/svg+xml" || mime === "image/avif") {
+    return { buffer, mime, width: null, height: null };
+  }
+  const maxWidth = FOLDER_MAX_WIDTH[folder];
+  if (!maxWidth) {
+    return { buffer, mime, width: null, height: null };
+  }
+  try {
+    const { data, info } = await sharp(buffer)
+      .rotate()
+      .resize({ width: maxWidth, withoutEnlargement: true })
+      .webp({ quality: folder === "hero" || folder === "cms" || folder === "ads" ? 82 : 80 })
+      .toBuffer({ resolveWithObject: true });
+
+    if (data.length < buffer.length || info.format === "webp") {
+      return { buffer: data, mime: "image/webp", width: info.width, height: info.height };
+    }
+    return { buffer, mime, width: info.width, height: info.height };
+  } catch (err) {
+    log.warn(`[upload] sharp optimization skipped for ${folder} (${mime}): ${err instanceof Error ? err.message : String(err)}`);
+    return { buffer, mime, width: null, height: null };
+  }
+}
 
 export type UploadFolder = (typeof ALLOWED_FOLDERS)[number];
 
@@ -52,8 +93,9 @@ export const uploadService = {
       });
     }
 
-    const key = buildObjectKey(folder, originalName, mime);
-    const url = await uploadObject({ key, body: buffer, contentType: mime });
+    const optimized = await optimizeImageToWebp(folder, mime, buffer);
+    const key = buildObjectKey(folder, originalName, optimized.mime);
+    const url = await uploadObject({ key, body: optimized.buffer, contentType: optimized.mime });
 
     await auditService.record(
       {
@@ -61,12 +103,26 @@ export const uploadService = {
         action: AUDIT_ACTIONS.IMAGE_ADDED,
         entityType: "file",
         entityId: key,
-        newValues: { url, folder, mime, size_bytes: buffer.length },
+        newValues: {
+          url,
+          folder,
+          mime: optimized.mime,
+          size_bytes: optimized.buffer.length,
+          original_mime: mime,
+          original_size_bytes: buffer.length,
+        },
       },
       req
     );
 
-    return { url, key, width: null, height: null, mime, size_bytes: buffer.length };
+    return {
+      url,
+      key,
+      width: optimized.width,
+      height: optimized.height,
+      mime: optimized.mime,
+      size_bytes: optimized.buffer.length,
+    };
   },
 
   async uploadDocument(

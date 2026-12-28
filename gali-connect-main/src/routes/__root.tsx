@@ -193,6 +193,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { rel: "image_src", href: imageSrcHref },
         { rel: "stylesheet", href: appCss },
         { rel: "manifest", href: manifestHref },
+        { rel: "preconnect", href: "https://api.vegamart.in", crossOrigin: "anonymous" },
+        { rel: "preconnect", href: "https://pub-7425c4e364b24633924ab534ee57f4c6.r2.dev", crossOrigin: "anonymous" },
         { rel: "preconnect", href: "https://fonts.googleapis.com" },
         { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
         {

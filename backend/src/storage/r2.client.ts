@@ -50,6 +50,7 @@ export interface R2UploadInput {
   key: string;
   body: Buffer;
   contentType: string;
+  cacheControl?: string;
 }
 
 const FALLBACK_IMAGE_BASE = "https://placehold.co/600x400";
@@ -86,6 +87,7 @@ export async function uploadObject(input: R2UploadInput): Promise<string> {
         Key: input.key,
         Body: input.body,
         ContentType: input.contentType,
+        CacheControl: input.cacheControl ?? "public, max-age=31536000, immutable",
       })
     );
     log.info(`[r2] Uploaded ${input.key}`, { context: "storage", bytes: input.body.length });

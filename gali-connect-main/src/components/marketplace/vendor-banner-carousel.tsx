@@ -185,15 +185,21 @@ export function VendorCardBanner({
   const hasMultiple = slides.length > 1;
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [loadedIndexes, setLoadedIndexes] = useState<number[]>([0]);
 
   useEffect(() => {
     setActiveIndex(0);
+    setLoadedIndexes([0]);
   }, [slides.length, slides[0]]);
 
   useEffect(() => {
     if (!hasMultiple || isPaused || autoSlideMs <= 0) return;
     const timer = window.setInterval(() => {
-      setActiveIndex((prev) => (prev + 1) % slides.length);
+      setActiveIndex((prev) => {
+        const next = (prev + 1) % slides.length;
+        setLoadedIndexes((curr) => (curr.includes(next) ? curr : [...curr, next]));
+        return next;
+      });
     }, autoSlideMs);
     return () => {
       window.clearInterval(timer);
@@ -214,27 +220,31 @@ export function VendorCardBanner({
           alt={businessName}
           className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
           loading="lazy"
+          decoding="async"
           onError={(e) => {
             const img = e.target as HTMLImageElement;
             if (img.src !== fallbackBannerUrl) img.src = fallbackBannerUrl;
           }}
         />
       ) : (
-        slides.map((url, idx) => (
-          <img
-            key={`${url}-${idx}`}
-            src={url}
-            alt={idx === 0 ? businessName : `${businessName} banner ${idx + 1}`}
-            loading={idx === 0 ? "lazy" : "eager"}
-            onError={(e) => {
-              const img = e.target as HTMLImageElement;
-              if (img.src !== fallbackBannerUrl) img.src = fallbackBannerUrl;
-            }}
-            className={`absolute inset-0 h-full w-full object-cover transition-all duration-700 ease-in-out group-hover:scale-105 ${
-              idx === activeIndex ? "opacity-100" : "opacity-0 pointer-events-none"
-            }`}
-          />
-        ))
+        slides.map((url, idx) =>
+          loadedIndexes.includes(idx) ? (
+            <img
+              key={`${url}-${idx}`}
+              src={url}
+              alt={idx === 0 ? businessName : `${businessName} banner ${idx + 1}`}
+              loading="lazy"
+              decoding="async"
+              onError={(e) => {
+                const img = e.target as HTMLImageElement;
+                if (img.src !== fallbackBannerUrl) img.src = fallbackBannerUrl;
+              }}
+              className={`absolute inset-0 h-full w-full object-cover transition-all duration-700 ease-in-out group-hover:scale-105 ${
+                idx === activeIndex ? "opacity-100" : "opacity-0 pointer-events-none"
+              }`}
+            />
+          ) : null,
+        )
       )}
 
       {hasMultiple && (
