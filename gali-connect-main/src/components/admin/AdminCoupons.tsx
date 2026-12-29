@@ -364,7 +364,7 @@ export function AdminCoupons() {
     if (formExpiresAt) {
       const expDate = new Date(formExpiresAt);
       if (isNaN(expDate.getTime()) || expDate.getTime() <= Date.now()) {
-        toast.error("Expiry date & time must be in the future.");
+        toast.error("Expiry date & time must be in the future (or tap Clear to default to 30 days).");
         return;
       }
     }
@@ -1221,9 +1221,23 @@ export function AdminCoupons() {
                     Optional
                   </span>
                 </label>
+                {formExpiresAt && (
+                  <button
+                    type="button"
+                    onClick={() => setFormExpiresAt("")}
+                    className="text-[11px] font-semibold text-primary hover:underline"
+                  >
+                    Clear (use 30 days)
+                  </button>
+                )}
               </div>
               <Input
                 type="datetime-local"
+                min={(() => {
+                  const d = new Date(Date.now() + 60_000);
+                  const pad = (n: number) => String(n).padStart(2, "0");
+                  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                })()}
                 value={formExpiresAt}
                 onChange={(e) => setFormExpiresAt(e.target.value)}
                 className="bg-background text-xs"

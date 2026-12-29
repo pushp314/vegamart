@@ -92,7 +92,7 @@ export function VendorCustomCategoriesManager() {
       const preparedFile = await prepareImageForUpload(file);
       const formData = new FormData();
       formData.append("file", preparedFile);
-      formData.append("folder", "categories");
+      formData.append("folder", "vendors");
 
       const res = await api.post<{ data?: { url?: string }; url?: string; fileUrl?: string }>(
         "/uploads",
