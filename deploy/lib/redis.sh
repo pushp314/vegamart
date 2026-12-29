@@ -59,5 +59,5 @@ configure_redis() {
         log_warn "Redis config file not found at $redis_conf. Skipping configuration."
     fi
 
-    export REDIS_URL="redis://:${redis_password}@127.0.0.1:6379"
+    export REDIS_URL="redis://default:${redis_password}@127.0.0.1:6379"
 }
