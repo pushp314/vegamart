@@ -155,7 +155,7 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open && !isAddAddressOpen} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-lg max-w-[95vw] rounded-2xl p-5 overflow-hidden max-h-[90vh] flex flex-col">
           <DialogHeader className="text-left space-y-1 shrink-0 pb-1">
             <div className="flex items-center gap-2 text-primary">
@@ -169,7 +169,7 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
             </DialogDescription>
           </DialogHeader>
 
-          <div className="overflow-y-auto space-y-4 pr-1 flex-1 py-1">
+          <div className="overflow-y-auto overscroll-contain space-y-4 pr-1 flex-1 min-h-0 py-1">
             {/* 1. GPS Auto-detect Button */}
             <div>
               <Button
@@ -216,7 +216,7 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
 
               {isAuthenticated ? (
                 addresses.length > 0 ? (
-                  <div className="space-y-1.5 max-h-[190px] overflow-y-auto pr-0.5">
+                  <div className="space-y-1.5 max-h-[190px] overflow-y-auto overscroll-contain pr-0.5">
                     {addresses.map((addr: any) => {
                       const isSelected =
                         activeAddress?.id === addr.id ||
@@ -358,7 +358,7 @@ export function CitySelectorModal({ open, onOpenChange }: CitySelectorModalProps
               </div>
 
               {/* Cities List */}
-              <div className="space-y-1 max-h-[140px] overflow-y-auto pr-0.5">
+              <div className="space-y-1 max-h-[140px] overflow-y-auto overscroll-contain pr-0.5">
                 {filteredCities.length === 0 ? (
                   <div className="py-4 text-center text-xs text-muted-foreground">
                     No active cities match &quot;{searchTerm}&quot;. Try &quot;Use Current Location

@@ -5,6 +5,29 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 const THRESHOLD = 72;
 const MAX = 120;
 
+function hasScrollableAncestor(target: EventTarget | null, boundary: HTMLElement): boolean {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (
+      node.matches(
+        '[role="dialog"], [data-radix-portal], [data-no-ptr], .leaflet-container',
+      )
+    ) {
+      return true;
+    }
+    const style = window.getComputedStyle(node);
+    const overflowY = style.overflowY;
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      node.scrollHeight > node.clientHeight + 1
+    ) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
 export function PullToRefresh({
   onRefresh,
   children,
@@ -24,10 +47,20 @@ export function PullToRefresh({
     const el = wrapRef.current;
     if (!el) return;
 
-    const canPull = () => window.scrollY <= 0 && !refreshing;
+    const canPull = (target: EventTarget | null) => {
+      if (refreshing || window.scrollY > 0) return false;
+      if (
+        document.body.style.overflow === "hidden" ||
+        document.body.style.pointerEvents === "none"
+      ) {
+        return false;
+      }
+      if (hasScrollableAncestor(target, el)) return false;
+      return true;
+    };
 
     const onStart = (e: TouchEvent) => {
-      if (!canPull()) return;
+      if (!canPull(e.target)) return;
       start.current = e.touches[0].clientY;
       dragging.current = true;
     };

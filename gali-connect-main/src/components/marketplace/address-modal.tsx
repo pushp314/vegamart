@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense } from "react";
+import { createPortal } from "react-dom";
 import {
   X,
   MapPin,
@@ -117,7 +118,20 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
     };
   }, []);
 
-  if (!open) return null;
+  // Lock background page scroll while modal is open so touch scrolling stays inside the modal
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    const prevOverscrollY = document.body.style.overscrollBehaviorY;
+    document.body.style.overflow = "hidden";
+    document.body.style.overscrollBehaviorY = "contain";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.body.style.overscrollBehaviorY = prevOverscrollY;
+    };
+  }, [open]);
+
+  if (!open || typeof document === "undefined") return null;
 
   // Optional reverse geocode helper — fills blank fields only and never alters confirmed coordinates or overwrites typed details.
   const applyPinCoordinates = async (
@@ -340,9 +354,12 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
     }
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[150] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      data-no-ptr
+      className="fixed inset-0 z-[150] pointer-events-auto flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-fade-in overscroll-contain"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -374,7 +391,8 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
         {/* Scrollable Form Body */}
         <form
           id="address-form"
-          className="flex-1 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 space-y-4"
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-5 sm:px-6 py-4 space-y-4"
+          style={{ WebkitOverflowScrolling: "touch" }}
           onSubmit={handleSubmit}
         >
           {/* STEP 1: COMPULSORY LOCATION SETTER (3 Easy Options) */}
@@ -827,6 +845,7 @@ export function AddressModal({ open, onClose, onSave, initialData }: AddressModa
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

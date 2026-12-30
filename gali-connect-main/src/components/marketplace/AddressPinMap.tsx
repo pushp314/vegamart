@@ -208,7 +208,10 @@ export function AddressPinMap({
       : "#ef4444";
 
   return (
-    <div className="relative w-full h-[260px] sm:h-[300px] rounded-2xl overflow-hidden border border-border bg-muted shadow-inner">
+    <div
+      data-no-ptr
+      className="relative w-full h-[260px] sm:h-[300px] rounded-2xl overflow-hidden border border-border bg-muted shadow-inner"
+    >
       <MapContainer
         center={currentPos}
         zoom={hasExplicitPin ? 17 : 15}
@@ -273,9 +276,9 @@ export function AddressPinMap({
         <span>{locating ? "Locating…" : "My GPS"}</span>
       </button>
 
-      {/* Top instruction & accuracy badge */}
-      <div className="absolute top-2.5 left-2.5 right-2.5 z-[400] pointer-events-none flex flex-col items-center gap-1">
-        <div className="bg-card/95 backdrop-blur-md border border-border/80 px-3 py-1 rounded-full text-[11px] font-bold text-foreground shadow-md flex items-center gap-1.5">
+      {/* Top instruction & accuracy badge — offset left so Leaflet + / - zoom controls stay clickable */}
+      <div className="absolute top-2.5 left-12 right-2.5 z-[400] pointer-events-none flex flex-col items-center gap-1">
+        <div className="bg-card/95 backdrop-blur-md border border-border/80 px-2.5 py-1 rounded-full text-[10.5px] sm:text-[11px] font-bold text-foreground shadow-md flex items-center gap-1.5 text-center leading-tight">
           <MapPin className="h-3.5 w-3.5 text-rose-600 shrink-0" />
           <span>
             {hasExplicitPin

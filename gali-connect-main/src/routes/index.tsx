@@ -313,8 +313,8 @@ function Home() {
             renderSectionById(sec.id, activeAddress, platformSocialLinks),
           )}
         </main>
-        <CitySelectorModal open={isCityModalOpen} onOpenChange={setIsCityModalOpen} />
       </PullToRefresh>
+      <CitySelectorModal open={isCityModalOpen} onOpenChange={setIsCityModalOpen} />
     </div>
   );
 }
